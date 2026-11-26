@@ -11,7 +11,6 @@ if(NOORRAY_GAUSSIAN_TRACING)
     target_compile_definitions(DiffRenderer PUBLIC NOORRAY_GAUSSIAN_TRACING=1)
 endif()
 target_include_directories(DiffRenderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
-find_package(ZLIB REQUIRED)
 target_link_libraries(DiffRenderer PUBLIC NoorRHI::NoorRHI PRIVATE stb xatlas ZLIB::ZLIB)
 
 #! Every .slang file directly in <Group>/<Name>/Shaders is an entry file; the modules that they import are in Shaders/Modules, and the modules that every group shares are in Shaders.

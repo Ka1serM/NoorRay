@@ -1,5 +1,10 @@
 add_executable(DiffRenderer.Cli Main.cpp)
 diffrenderer_code_options(DiffRenderer.Cli)
 target_link_libraries(DiffRenderer.Cli PRIVATE DiffRenderer::DiffRenderer)
+#! Few Linux systems install libc++, so the tool carries its own C++ runtime.
+if(PLATFORM_LINUX)
+    target_link_options(DiffRenderer.Cli PRIVATE -nostdlib++ -static-libgcc)
+    target_link_libraries(DiffRenderer.Cli PRIVATE -l:libc++.a -l:libc++abi.a)
+endif()
 set_target_properties(DiffRenderer.Cli PROPERTIES OUTPUT_NAME diffrenderer)
 target_compile_definitions(DiffRenderer.Cli PRIVATE DIFFRENDERER_DATA_ROOT="${NOORRAY_DATASETS}")

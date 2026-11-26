@@ -42,11 +42,10 @@ if(PLATFORM_WEB OR NOORRHI_BACKEND STREQUAL "WebGpu")
     set(NOORRAY_OPENDLSS_RR OFF CACHE BOOL "" FORCE)
 endif()
 
-option(NOORRAY_BUILD_RECONSTRUCTION "Build DiffRenderer, its command line tool and tests, and the Differentiable Rendering plugin of NoorRay.App" ON)
+option(NOORRAY_BUILD_RECONSTRUCTION "Build DiffRenderer, its command line tool and tests, and on Linux the Differentiable Rendering plugin of NoorRay.App" ON)
 set(NOORRAY_DATASETS "${PROJECT_SOURCE_DIR}/data" CACHE PATH "The datasets folder of the DiffRenderer command line tool, with mip360/, nerf_synthetic/ and msd/.")
 set(NOORRAY_COLMAP_PREFIX "/usr/local" CACHE PATH "The install prefix of the COLMAP libraries and their CMake config, which the Differentiable Rendering plugin links.")
-#! The plugin links COLMAP, which needs libstdc++, through a bridge library that only Linux builds.
-if(NOT PLATFORM_LINUX)
+if(PLATFORM_WEB)
     set(NOORRAY_BUILD_RECONSTRUCTION OFF CACHE BOOL "" FORCE)
 endif()
 

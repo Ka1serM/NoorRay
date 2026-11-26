@@ -64,7 +64,11 @@ std::expected<bool, std::string> readValues(gzFile file, const Datatype datatype
 }
 
 std::expected<NiftiVolume, std::string> readNifti(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    const GzipFile file(gzopen_w(path.c_str(), "rb"));
+#else
     const GzipFile file(gzopen(path.c_str(), "rb"));
+#endif
     if (!file)
         return std::unexpected(std::format("{} does not open", path.string()));
     std::array<char, headerSize> header{};

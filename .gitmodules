@@ -41,3 +41,6 @@
 [submodule "external/xatlas"]
 	path = external/xatlas
 	url = https://github.com/jpcy/xatlas.git
+[submodule "external/zlib"]
+	path = external/zlib
+	url = https://github.com/madler/zlib.git

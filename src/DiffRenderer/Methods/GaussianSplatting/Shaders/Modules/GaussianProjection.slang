@@ -23,7 +23,6 @@ struct PoseDelta : IDifferentiable {
 
 struct ProjectionView {
     float4 intrinsics;
-    float3 position;
     float2 tanFov;
 }
 
@@ -124,7 +123,7 @@ float2 getMean2d(float3 mean, CameraPose pose, no_diff ProjectionView view) {
 }
 
 [Differentiable]
-float3 getColor(float3 mean, float3 sh[shCount], no_diff float3 cameraPosition, no_diff uint degree) {
+float3 getColor(float3 mean, float3 sh[shCount], float3 cameraPosition, no_diff uint degree) {
     const float3 direction = normalize(mean - cameraPosition);
     const float x = direction.x;
     const float y = direction.y;
@@ -164,7 +163,8 @@ Splat getSplat(GaussianInput gaussian, CameraPose pose, no_diff ProjectionView v
     splat.mean = getMean2d(gaussian.mean, pose, view);
     splat.conic = float3(covariance.z, -covariance.y, covariance.x) / determinant;
     splat.opacity = getOpacityScale(covariance) / (1.0 + exp(-gaussian.logitOpacity));
-    splat.color = getColor(gaussian.mean, gaussian.sh, view.position, degree);
+    //! The camera position follows the pose, so the view direction of the SH passes its gradient to the pose.
+    splat.color = getColor(gaussian.mean, gaussian.sh, -mul(transpose(pose.rotation), pose.translation), degree);
     splat.normal = refined ? getNormal(gaussian.mean, gaussian.logScale, gaussian.rotation, pose) : float3(0.0);
     return splat;
 }

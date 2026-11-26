@@ -1,7 +1,8 @@
-add_executable(DiffRenderer.Tests Main.cpp LossTests.cpp SortTests.cpp AdamTests.cpp ComparisonTests.cpp MeshTextureTests.cpp SdfMethodTests.cpp SpzTests.cpp)
+add_executable(DiffRenderer.Tests Main.cpp LossTests.cpp SortTests.cpp AdamTests.cpp ComparisonTests.cpp MeshTextureTests.cpp SdfMethodTests.cpp SpzTests.cpp
+                                  RefinedSplattingTests.cpp)
 diffrenderer_code_options(DiffRenderer.Tests)
 find_package(ZLIB REQUIRED)
-target_link_libraries(DiffRenderer.Tests PRIVATE DiffRenderer::DiffRenderer ZLIB::ZLIB)
+target_link_libraries(DiffRenderer.Tests PRIVATE DiffRenderer::DiffRenderer DiffRendererMethodsGaussianSplattingShaders ZLIB::ZLIB)
 if(NOORRAY_GAUSSIAN_TRACING)
     target_sources(DiffRenderer.Tests PRIVATE GaussianTracingTests.cpp GaussianMethodTests.cpp)
     target_link_libraries(DiffRenderer.Tests PRIVATE DiffRendererMethodsGaussianTracingShaders)

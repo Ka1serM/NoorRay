@@ -19,6 +19,7 @@ Result testComparison(NoorRHI::Device& device);
 Result testMeshTexture(NoorRHI::Device& device);
 Result testSdfMethod(NoorRHI::Device& device);
 Result testSpz(NoorRHI::Device& device);
+Result testRefinedSplatting(NoorRHI::Device& device);
 #ifdef NOORRAY_GAUSSIAN_TRACING
 Result testGaussianTracing(NoorRHI::Device& device);
 Result testGaussianMethod(NoorRHI::Device& device);

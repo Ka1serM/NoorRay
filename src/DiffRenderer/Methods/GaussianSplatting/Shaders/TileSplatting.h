@@ -18,7 +18,6 @@ struct Parameters {
 struct View {
     float4 worldToCamera[3];
     float4 intrinsics;
-    float4 position;
     float4 background;
     uint width;
     uint height;
@@ -29,7 +28,6 @@ struct View {
 //! The camera and the colour of one render after the refinement of the view: beginFrame writes it from the view, its pose delta and its exposure.
 struct Frame {
     float4 worldToCamera[3];
-    float4 position;
     //! The background over the gain, so that the gain of applyExposure restores it.
     float4 background;
     float4 gain;
@@ -123,3 +121,13 @@ struct DensifyArguments {
 };
 
 }
+
+#if !defined(__SLANG__)
+#include <cstddef>
+static_assert(sizeof(TileSplatting::View) == 96);
+static_assert(offsetof(TileSplatting::View, background) == 64);
+static_assert(offsetof(TileSplatting::View, width) == 80);
+static_assert(sizeof(TileSplatting::Frame) == 80);
+static_assert(offsetof(TileSplatting::Frame, background) == 48);
+static_assert(offsetof(TileSplatting::Frame, gain) == 64);
+#endif

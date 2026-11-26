@@ -37,7 +37,6 @@ ProjectionView getView(Arguments arguments) {
     const TileSplatting::View source = arguments.view;
     ProjectionView view;
     view.intrinsics = source.intrinsics;
-    view.position = refined ? arguments.frame[0].position.xyz : source.position.xyz;
     view.tanFov = 0.5 * float2(source.width, source.height) / source.intrinsics.xy;
     return view;
 }
@@ -460,7 +459,6 @@ void beginFrame() {
     [ForceUnroll]
     for (uint row = 0; row < 3; ++row)
         frame.worldToCamera[row] = float4(pose.rotation[row], pose.translation[row]);
-    frame.position = float4(-mul(transpose(pose.rotation), pose.translation), 0.0);
     frame.background = float4(arguments.view.background.xyz / gain, 0.0);
     frame.gain = float4(gain, 0.0);
     arguments.frame[0] = frame;

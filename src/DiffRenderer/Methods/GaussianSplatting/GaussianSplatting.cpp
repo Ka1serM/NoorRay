@@ -67,10 +67,8 @@ std::uint32_t toByte(const float value) {
 }
 
 TileSplatting::View getView(const Scenes::Camera& camera, const float4 background) {
-    const float3 position = camera.getPosition();
     return {{camera.worldToCamera[0], camera.worldToCamera[1], camera.worldToCamera[2]},
             camera.intrinsics,
-            {position.x, position.y, position.z, 0.0f},
             background,
             camera.width,
             camera.height,

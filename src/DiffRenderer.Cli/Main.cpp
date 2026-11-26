@@ -16,6 +16,7 @@
 #include "DiffRenderer/Core/ImageFile.h"
 #include "DiffRenderer/Methods/Catalog.h"
 #include "DiffRenderer/Methods/GaussianPly.h"
+#include "DiffRenderer/Methods/GaussianSpz.h"
 #include "DiffRenderer/Scenes/Dataset.h"
 #include "DiffRenderer/Scenes/Orbit.h"
 #include "DiffRenderer/Training/Comparison.h"
@@ -41,6 +42,7 @@ struct Options {
     std::filesystem::path output;
     std::optional<std::filesystem::path> colmap;
     std::optional<std::filesystem::path> ply;
+    std::optional<std::filesystem::path> spz;
     std::optional<std::filesystem::path> renders;
     std::uint32_t renderCount = 72;
     bool renderViews = false;
@@ -59,7 +61,7 @@ constexpr std::string_view usage =
     "       diffrenderer --scenario <dataset id> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
     "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--out <folder>]\n"
     "       diffrenderer --colmap <folder with sparse/0, images and normals> --ply <file.ply> [--method <id>] [--iterations <n>]\n"
-    "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>]\n"
+    "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>] [--spz <file.spz>]\n"
     "                    [--renders <folder> [--render-count <n>] [--render-views]]";
 
 template <class T>
@@ -120,6 +122,10 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
         }
         if (name == "--ply") {
             options.ply = value;
+            continue;
+        }
+        if (name == "--spz") {
+            options.spz = value;
             continue;
         }
         if (name == "--renders") {
@@ -404,6 +410,13 @@ int trainColmap(const Options& options) {
         return 1;
     }
     std::println("wrote {} Gaussians to {}", (*gaussians)->opacities.size(), options.ply->string());
+    if (options.spz) {
+        if (std::expected<void, std::string> written = Methods::writeGaussianSpz(**gaussians, *options.spz); !written) {
+            std::println(stderr, "{}", written.error());
+            return 1;
+        }
+        std::println("wrote {} Gaussians to {}", (*gaussians)->opacities.size(), options.spz->string());
+    }
     if (!options.renders)
         return 0;
     if (std::expected<void, std::string> written = writeRenders(*method, *dataset, options); !written) {

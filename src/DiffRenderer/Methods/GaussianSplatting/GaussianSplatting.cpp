@@ -387,7 +387,11 @@ std::expected<void, Error> GaussianSplatting::render(const Scenes::Camera& camer
 }
 
 std::expected<std::optional<TrainedGaussians>, Error> GaussianSplatting::readGaussians() {
-    return model.readGaussians();
+    std::expected<TrainedGaussians, Error> gaussians = model.readGaussians();
+    if (!gaussians)
+        return std::unexpected(std::move(gaussians.error()));
+    gaussians->antialiased = variant == SplattingVariant::Refined;
+    return std::move(*gaussians);
 }
 
 }

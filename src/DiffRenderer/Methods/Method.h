@@ -62,6 +62,8 @@ struct TrainedGaussians {
     //! Sixteen RGB coefficients per Gaussian, in the order Gaussian, coefficient, channel.
     std::vector<float> sh;
     std::uint32_t shDegree = 0;
+    //! The opacities carry the Mip-Splatting compensation of the screen filter, which SPZ readers apply when its antialiased flag is set.
+    bool antialiased = false;
 };
 
 //! A triangle mesh in the space of the dataset with the PBR materials of nvdiffrec: kd linear, ks as occlusion, roughness and metallic.

@@ -35,6 +35,7 @@ int main(const int count, char** arguments) {
         Test{"comparison", testComparison},
         Test{"mesh-texture", testMeshTexture},
         Test{"sdf-method", testSdfMethod},
+        Test{"spz", testSpz},
 #ifdef NOORRAY_GAUSSIAN_TRACING
         Test{"gaussian-tracing", testGaussianTracing},
         Test{"gaussian-method", testGaussianMethod},

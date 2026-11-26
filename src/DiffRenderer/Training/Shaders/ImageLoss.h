@@ -21,6 +21,10 @@ struct Arguments {
     uint groupCount;
     //! One over the number of values, width x height x 3.
     float scale;
+    //! The background of the image minus the background that the targets show; it changes the pixels that the target alpha does not cover.
+    float3 backgroundShift;
+    //! The weight of the edge loss over twice the number of interior pixels.
+    float edgeScale;
 };
 
 }

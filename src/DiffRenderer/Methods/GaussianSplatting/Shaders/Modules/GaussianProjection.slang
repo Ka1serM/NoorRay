@@ -1,5 +1,6 @@
 static const uint shCount = 16;
 static const float dilation = 0.3;
+static const float antialiasedDilation = 0.1;
 static const float frustumSlack = 1.3;
 static const float shC0 = 0.28209479177387814;
 static const float shC1 = 0.4886025119029199;
@@ -7,9 +8,20 @@ static const float shC2[5] = { 1.0925484305920792, -1.0925484305920792, 0.315391
 static const float shC3[7] = { -0.5900435899266435, 2.890611442640554, -0.4570457994644658, 0.3731763325901154,
                                -0.4570457994644658, 1.445305721320277, -0.5900435899266435 };
 
-struct ProjectionView {
+//! The variant that refines the camera poses, renders normals and filters as Mip-Splatting does; the entry file sets it.
+extern static const bool refined;
+
+struct CameraPose : IDifferentiable {
     float3x3 rotation;
     float3 translation;
+}
+
+struct PoseDelta : IDifferentiable {
+    float3 rotation;
+    float3 translation;
+}
+
+struct ProjectionView {
     float4 intrinsics;
     float3 position;
     float2 tanFov;
@@ -28,6 +40,7 @@ struct Splat : IDifferentiable {
     float3 conic;
     float opacity;
     float3 color;
+    float3 normal;
 }
 
 [Differentiable]
@@ -43,12 +56,41 @@ float3x3 getRotationMatrix(float4 quaternion) {
 }
 
 [Differentiable]
-float3 getCovariance2d(float3 mean, float3 logScale, float4 rotation, no_diff ProjectionView view) {
+float3x3 getSkew(float3 v) {
+    return float3x3(0.0, -v.z, v.y, v.z, 0.0, -v.x, -v.y, v.x, 0.0);
+}
+
+//! The Rodrigues formula with its Taylor series near zero, where the derivative of the angle is undefined.
+[Differentiable]
+float3x3 getExponential(float3 rotation) {
+    const float angleSquared = dot(rotation, rotation);
+    float first = 1.0 - angleSquared / 6.0;
+    float second = 0.5 - angleSquared / 24.0;
+    if (angleSquared > 1e-8) {
+        const float angle = sqrt(angleSquared);
+        first = sin(angle) / angle;
+        second = (1.0 - cos(angle)) / angleSquared;
+    }
+    const float3x3 skew = getSkew(rotation);
+    return float3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0) + first * skew + second * mul(skew, skew);
+}
+
+[Differentiable]
+CameraPose applyDelta(PoseDelta delta, no_diff CameraPose base) {
+    const float3x3 change = getExponential(delta.rotation);
+    CameraPose pose;
+    pose.rotation = mul(change, base.rotation);
+    pose.translation = mul(change, base.translation) + delta.translation;
+    return pose;
+}
+
+[Differentiable]
+float3 getCovariance2d(float3 mean, float3 logScale, float4 rotation, CameraPose pose, no_diff ProjectionView view) {
     const float3x3 r = getRotationMatrix(rotation);
     const float3 scale = exp(logScale);
     const float3x3 m = float3x3(r[0] * scale, r[1] * scale, r[2] * scale);
-    const float3x3 covariance = mul(view.rotation, mul(mul(m, transpose(m)), transpose(view.rotation)));
-    const float3 t = mul(view.rotation, mean) + view.translation;
+    const float3x3 covariance = mul(pose.rotation, mul(mul(m, transpose(m)), transpose(pose.rotation)));
+    const float3 t = mul(pose.rotation, mean) + pose.translation;
     const float2 limit = frustumSlack * view.tanFov;
     const float2 clamped = min(limit, max(-limit, t.xy / t.z)) * t.z;
     const float4 k = view.intrinsics;
@@ -56,12 +98,28 @@ float3 getCovariance2d(float3 mean, float3 logScale, float4 rotation, no_diff Pr
     const float3 jy = float3(0.0, k.y / t.z, -k.y * clamped.y / (t.z * t.z));
     const float3 cx = mul(covariance, jx);
     const float3 cy = mul(covariance, jy);
-    return float3(dot(jx, cx) + dilation, dot(jx, cy), dot(jy, cy) + dilation);
+    const float kernel = refined ? antialiasedDilation : dilation;
+    return float3(dot(jx, cx) + kernel, dot(jx, cy), dot(jy, cy) + kernel);
 }
 
 [Differentiable]
-float2 getMean2d(float3 mean, no_diff ProjectionView view) {
-    const float3 t = mul(view.rotation, mean) + view.translation;
+float getDeterminant(float3 covariance) {
+    return covariance.x * covariance.z - covariance.y * covariance.y;
+}
+
+//! Mip-Splatting scales the opacity by the ratio of the areas without and with the dilation.
+[Differentiable]
+float getOpacityScale(float3 covariance) {
+    if (!refined)
+        return 1.0;
+    const float kernel = antialiasedDilation;
+    const float undilated = (covariance.x - kernel) * (covariance.z - kernel) - covariance.y * covariance.y;
+    return sqrt(max(undilated, 0.0) / getDeterminant(covariance));
+}
+
+[Differentiable]
+float2 getMean2d(float3 mean, CameraPose pose, no_diff ProjectionView view) {
+    const float3 t = mul(pose.rotation, mean) + pose.translation;
     return view.intrinsics.xy * t.xy / t.z + view.intrinsics.zw - 0.5;
 }
 
@@ -88,14 +146,25 @@ float3 getColor(float3 mean, float3 sh[shCount], no_diff float3 cameraPosition, 
     return max(result + 0.5, float3(0.0));
 }
 
+//! The axis of the smallest scale in camera space, turned to face the camera.
 [Differentiable]
-Splat getSplat(GaussianInput gaussian, no_diff ProjectionView view, no_diff uint degree) {
-    const float3 covariance = getCovariance2d(gaussian.mean, gaussian.logScale, gaussian.rotation, view);
-    const float determinant = covariance.x * covariance.z - covariance.y * covariance.y;
+float3 getNormal(float3 mean, float3 logScale, float4 rotation, CameraPose pose) {
+    const float3x3 r = getRotationMatrix(rotation);
+    const uint axis = logScale.x <= logScale.y && logScale.x <= logScale.z ? 0 : (logScale.y <= logScale.z ? 1 : 2);
+    const float3 normal = mul(pose.rotation, float3(r[0][axis], r[1][axis], r[2][axis]));
+    const float3 t = mul(pose.rotation, mean) + pose.translation;
+    return dot(normal, t) > 0.0 ? -normal : normal;
+}
+
+[Differentiable]
+Splat getSplat(GaussianInput gaussian, CameraPose pose, no_diff ProjectionView view, no_diff uint degree) {
+    const float3 covariance = getCovariance2d(gaussian.mean, gaussian.logScale, gaussian.rotation, pose, view);
+    const float determinant = getDeterminant(covariance);
     Splat splat;
-    splat.mean = getMean2d(gaussian.mean, view);
+    splat.mean = getMean2d(gaussian.mean, pose, view);
     splat.conic = float3(covariance.z, -covariance.y, covariance.x) / determinant;
-    splat.opacity = 1.0 / (1.0 + exp(-gaussian.logitOpacity));
+    splat.opacity = getOpacityScale(covariance) / (1.0 + exp(-gaussian.logitOpacity));
     splat.color = getColor(gaussian.mean, gaussian.sh, view.position, degree);
+    splat.normal = refined ? getNormal(gaussian.mean, gaussian.logScale, gaussian.rotation, pose) : float3(0.0);
     return splat;
 }

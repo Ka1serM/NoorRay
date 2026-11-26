@@ -10,6 +10,12 @@ namespace DiffRenderer::Training {
 
 namespace {
 
+std::string_view getLossName(const LossKind kind) {
+    if (kind == LossKind::L2)
+        return "l2";
+    return kind == LossKind::L1SsimEdges ? "l1_ssim_edges" : "l1_ssim";
+}
+
 constexpr double bytesPerMegabyte = 1024.0 * 1024.0;
 
 std::string_view getKindName(const Scenes::Kind kind) {
@@ -76,7 +82,7 @@ std::string getComparisonJson(const Comparison& comparison) {
                        "  \"seed\": {},\n  \"loss\": {},\n  \"references\": {},\n  \"methods\": [\n{}\n  ]\n}}\n",
                        quote(dataset.id), quote(dataset.name), quote(getKindName(dataset.kind)), dataset.train.size(), dataset.test.size(), budget.iterations,
                        toJson(budget.seconds), budget.evaluateEvery, budget.testStride, comparison.getSettings().seed,
-                       quote(comparison.getLossKind() == LossKind::L2 ? "l2" : "l1_ssim"), quote(Comparison::getReferenceFolder().string()), methods);
+                       quote(getLossName(comparison.getLossKind())), quote(Comparison::getReferenceFolder().string()), methods);
 }
 
 std::string getComparisonTable(const Comparison& comparison) {

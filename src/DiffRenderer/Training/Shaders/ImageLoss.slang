@@ -13,6 +13,8 @@ static const uint groupWidth = 16;
 static const uint groupSize = groupWidth * groupWidth;
 static const uint momentCount = 5;
 static const uint partialCount = 3;
+static const float edgeEpsilon = 0.001;
+static const float3 luminance = float3(0.2126, 0.7152, 0.0722);
 
 groupshared float groupSums[groupSize];
 
@@ -21,7 +23,9 @@ float loadImage(Arguments arguments, uint2 pixel, uint channel) {
 }
 
 float loadTarget(Arguments arguments, uint2 pixel, uint channel) {
-    return float((arguments.target[pixel.y * arguments.width + pixel.x] >> (channel * 8)) & 0xff) / 255.0;
+    const uint packed = arguments.target[pixel.y * arguments.width + pixel.x];
+    const float transparency = 1.0 - float(packed >> 24) / 255.0;
+    return float((packed >> (channel * 8)) & 0xff) / 255.0 + transparency * arguments.backgroundShift[channel];
 }
 
 uint getPlane(Arguments arguments, uint index, uint channel) {
@@ -190,4 +194,64 @@ void sumLosses(uint3 id : SV_DispatchThreadID) {
     }
     if (id.x == 0)
         arguments.value[0] = arguments.value[0] + groupSums[0];
+}
+
+bool isInterior(Arguments arguments, int2 pixel) {
+    return all(pixel > int2(0)) && all(pixel < int2(arguments.width, arguments.height) - 1);
+}
+
+float loadResidual(Arguments arguments, int2 pixel) {
+    float residual = 0.0;
+    for (uint channel = 0; channel < 3; ++channel)
+        residual += luminance[channel] * (loadImage(arguments, uint2(pixel), channel) - loadTarget(arguments, uint2(pixel), channel));
+    return residual;
+}
+
+float2 getSobelWeights(int2 offset) {
+    return float2(float(offset.x) * (offset.y == 0 ? 2.0 : 1.0), float(offset.y) * (offset.x == 0 ? 2.0 : 1.0)) * 0.125;
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void edgeCoefficients(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
+    const Arguments arguments = rootArguments<Arguments>();
+    const int2 pixel = int2(id.xy);
+    float loss = 0.0;
+    float2 coefficient = float2(0.0);
+    if (isInterior(arguments, pixel)) {
+        float2 sobel = float2(0.0);
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x)
+                sobel += getSobelWeights(int2(x, y)) * loadResidual(arguments, pixel + int2(x, y));
+        const float2 charbonnier = sqrt(sobel * sobel + edgeEpsilon * edgeEpsilon);
+        loss = arguments.edgeScale * (charbonnier.x + charbonnier.y - 2.0 * edgeEpsilon);
+        coefficient = arguments.edgeScale * sobel / charbonnier;
+    }
+    if (isInside(arguments, id.xy)) {
+        const uint index = id.y * arguments.width + id.x;
+        arguments.rows[index * 2] = coefficient.x;
+        arguments.rows[index * 2 + 1] = coefficient.y;
+    }
+    addToLoss(arguments, group, thread, loss);
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void edgeGradient(uint3 id : SV_DispatchThreadID) {
+    const Arguments arguments = rootArguments<Arguments>();
+    if (!isInside(arguments, id.xy))
+        return;
+    const int2 pixel = int2(id.xy);
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const int2 centre = pixel - int2(x, y);
+            if (!isInterior(arguments, centre))
+                continue;
+            const uint index = uint(centre.y) * arguments.width + uint(centre.x);
+            sum += dot(float2(arguments.rows[index * 2], arguments.rows[index * 2 + 1]), getSobelWeights(int2(x, y)));
+        }
+    const uint index = id.y * arguments.width + id.x;
+    for (uint channel = 0; channel < 3; ++channel)
+        arguments.gradient[index * 3 + channel] += luminance[channel] * sum;
 }

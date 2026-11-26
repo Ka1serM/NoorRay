@@ -2,9 +2,12 @@
 
 #include <cstdint>
 #include <expected>
+#include <random>
+#include <vector>
 
 #include "DiffRenderer/Methods/GaussianSplatting/GaussianModel.h"
 #include "DiffRenderer/Methods/GaussianSplatting/Shaders/TileSplatting.h"
+#include "DiffRenderer/Methods/GaussianSplatting/ViewParameters.h"
 #include "DiffRenderer/Methods/Method.h"
 #include "DiffRenderer/Training/PrefixScan.h"
 #include "DiffRenderer/Training/RadixSort.h"
@@ -12,9 +15,11 @@
 
 namespace DiffRenderer::Methods {
 
-//! 3D Gaussian Splatting as in Kerbl et al. 2023 and its CUDA rasterizer diff-gaussian-rasterization.
+//! 3D Gaussian Splatting as in Kerbl et al. 2023 and diff-gaussian-rasterization, or its refined variant with MCMC, Mip-Splatting and view refinement.
 class GaussianSplatting final : public Method {
 public:
+    explicit GaussianSplatting(SplattingVariant variant = SplattingVariant::Original) : variant(variant) {}
+
     const Description& getDescription() const override;
     [[nodiscard]] std::expected<void, NoorRHI::Error> open(NoorRHI::Device& device, const Scenes::Dataset& dataset, const Settings& settings) override;
     [[nodiscard]] std::expected<double, NoorRHI::Error> step(const Target& target, Training::Loss& loss) override;
@@ -22,21 +27,30 @@ public:
     Statistics getStatistics() const override { return model.getStatistics(); }
     //! The SH of 3DGS were trained by alpha blending in the sRGB encoding, so a renderer that blends in linear radiance sees them a little differently.
     [[nodiscard]] std::expected<std::optional<TrainedGaussians>, NoorRHI::Error> readGaussians() override;
-    void close() override { *this = GaussianSplatting(); }
+    void close() override { *this = GaussianSplatting(variant); }
 
 private:
     [[nodiscard]] std::expected<void, NoorRHI::Error> openPipelines();
     [[nodiscard]] std::expected<void, NoorRHI::Error> openWorkBuffers(std::uint32_t capacity);
     [[nodiscard]] std::expected<void, NoorRHI::Error> openInstanceBuffers(std::uint32_t capacity);
     [[nodiscard]] std::expected<void, NoorRHI::Error> submit(NoorRHI::CommandList&& list) const;
-    [[nodiscard]] std::expected<void, NoorRHI::Error> recordForward(NoorRHI::CommandList& list, const Scenes::Camera& camera, bool accumulate);
+    [[nodiscard]] std::expected<void, NoorRHI::Error> openRefinement(const Scenes::Dataset& dataset);
+    //! The trained target refines its view; without one the refined variant renders the view as the dataset has it.
+    [[nodiscard]] std::expected<void, NoorRHI::Error> recordForward(NoorRHI::CommandList& list, const Scenes::Camera& camera, bool accumulate,
+                                                                    NoorRHI::float4 viewBackground, const Target* trained);
     void recordBackward(NoorRHI::CommandList& list) const;
+    void recordViewUpdate(NoorRHI::CommandList& list, std::uint32_t view);
+    TileSplatting::Refinement getRefinement(const Target* trained) const;
     [[nodiscard]] std::expected<void, NoorRHI::Error> readInstanceTotal();
     TileSplatting::Parameters getPointers(NoorRHI::Buffer<float> GaussianModel::GroupBuffers::* member) const;
 
     NoorRHI::Device* device = nullptr;
+    SplattingVariant variant = SplattingVariant::Original;
     GaussianModel model;
     NoorRHI::float4 background{};
+    int iteration = 0;
+    int iterations = 0;
+    std::mt19937 random;
     std::uint32_t workCapacity = 0;
     std::uint32_t instanceCapacity = 0;
     std::uint32_t instanceTotal = 0;
@@ -51,6 +65,12 @@ private:
     NoorRHI::ComputePipeline blend;
     NoorRHI::ComputePipeline blendBackward;
     NoorRHI::ComputePipeline preprocessBackward;
+    NoorRHI::ComputePipeline begin;
+    NoorRHI::ComputePipeline expose;
+    NoorRHI::ComputePipeline normalLoss;
+    NoorRHI::ComputePipeline exposeBackward;
+    NoorRHI::ComputePipeline finish;
+    Training::GpuAdam adam;
     Training::PrefixScan scan;
     Training::RadixSort sort;
 
@@ -71,6 +91,17 @@ private:
     NoorRHI::Buffer<NoorRHI::uint> lastContributors;
     NoorRHI::Buffer<float> imageGradient;
     NoorRHI::Readback<float> imageReadback;
+
+    NoorRHI::Buffer<float> normals;
+    NoorRHI::Buffer<float> normalImage;
+    NoorRHI::Buffer<float> normalGradient;
+    NoorRHI::Buffer<TileSplatting::Frame> frame;
+    NoorRHI::Buffer<NoorRHI::Atomic<float>> sums;
+    ViewParameters poses;
+    ViewParameters exposures;
+    //! The normal prior of each train view as RGBA8 with alpha zero where the prior has no normal, or closed.
+    std::vector<NoorRHI::Buffer<NoorRHI::uint>> normalTargets;
+    std::vector<float> normalScales;
     TileSplatting::Arguments arguments{};
 };
 

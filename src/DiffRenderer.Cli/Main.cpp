@@ -2,19 +2,25 @@
 #include <array>
 #include <charconv>
 #include <concepts>
+#include <cstdio>
 #include <expected>
 #include <filesystem>
+#include <numeric>
 #include <optional>
 #include <print>
+#include <random>
 #include <string_view>
 #include <vector>
 
 #include "DiffRenderer/Algorithms/Catalog.h"
 #include "DiffRenderer/Core/ImageFile.h"
 #include "DiffRenderer/Methods/Catalog.h"
+#include "DiffRenderer/Methods/GaussianPly.h"
 #include "DiffRenderer/Scenes/Dataset.h"
 #include "DiffRenderer/Training/Comparison.h"
 #include "DiffRenderer/Training/ComparisonReport.h"
+#include "DiffRenderer/Training/Loss.h"
+#include "DiffRenderer/Training/Targets.h"
 #include "DiffRenderer/Training/Report.h"
 
 namespace {
@@ -32,15 +38,23 @@ struct Options {
     std::vector<std::string_view> methods;
     Training::Budget budget;
     std::filesystem::path output;
+    std::optional<std::filesystem::path> colmap;
+    std::optional<std::filesystem::path> ply;
+    std::uint32_t maxGaussians = 0;
+    std::uint32_t shDegree = 3;
     bool list = false;
 };
+
+constexpr int progressInterval = 100;
 
 constexpr std::string_view usage =
     "usage: diffrenderer [--list] [--algorithm <id>|all]... [--iterations <n>] [--seed <n>] [--learning-rate-scale <x>]\n"
     "                    [--no-boundary-term] [--report <file.json>]\n"
     "       diffrenderer --dataset <id> [--downscale <n>]\n"
     "       diffrenderer --scenario <dataset id> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
-    "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--out <folder>]";
+    "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--out <folder>]\n"
+    "       diffrenderer --colmap <folder with sparse/0, images and normals> --ply <file.ply> [--method <id>] [--iterations <n>]\n"
+    "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>]";
 
 template <class T>
 std::optional<T> parse(const std::string_view text) {
@@ -90,6 +104,14 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
             options.output = value;
             continue;
         }
+        if (name == "--colmap") {
+            options.colmap = value;
+            continue;
+        }
+        if (name == "--ply") {
+            options.ply = value;
+            continue;
+        }
         bool parsed = false;
         if (name == "--iterations") {
             const std::optional<int> iterations = parse<int>(value);
@@ -119,6 +141,14 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
             const std::optional<std::uint32_t> stride = parse<std::uint32_t>(value);
             parsed = stride && *stride > 0;
             options.budget.testStride = stride.value_or(1);
+        } else if (name == "--max-gaussians") {
+            const std::optional<std::uint32_t> cap = parse<std::uint32_t>(value);
+            parsed = cap && *cap > 0;
+            options.maxGaussians = cap.value_or(0);
+        } else if (name == "--sh-degree") {
+            const std::optional<std::uint32_t> degree = parse<std::uint32_t>(value);
+            parsed = degree && *degree <= 3;
+            options.shDegree = degree.value_or(0);
         } else {
             return std::unexpected(std::format("unknown option {}", name));
         }
@@ -234,6 +264,93 @@ int runScenario(const Options& options) {
     return 0;
 }
 
+//! Trains one method on all views of a COLMAP folder without a test split and writes the Gaussians, as a pipeline calls it.
+int trainColmap(const Options& options) {
+    const std::filesystem::path& folder = *options.colmap;
+    const std::filesystem::path model = std::filesystem::exists(folder / "sparse" / "0") ? folder / "sparse" / "0" : folder / "sparse";
+    const std::filesystem::path normals = std::filesystem::exists(folder / "normals") ? folder / "normals" : std::filesystem::path();
+    Scenes::LoadOptions loadOptions = options.loadOptions;
+    loadOptions.testInterval = 0;
+    const std::expected<Scenes::Dataset, std::string> dataset = Scenes::loadColmap(model, folder / "images", normals, loadOptions);
+    if (!dataset) {
+        std::println(stderr, "{}", dataset.error());
+        return 1;
+    }
+    if (options.methods.size() > 1 || !options.ply) {
+        std::println(stderr, "--colmap trains one method and needs --ply\n{}", usage);
+        return 2;
+    }
+    const Methods::Catalog catalog;
+    Methods::Method* method = catalog.find(options.methods.empty() ? "3dgs-mcmc" : options.methods.front());
+    if (!method) {
+        std::println(stderr, "unknown method; --list shows the ids");
+        return 2;
+    }
+    NoorRHI::Device device;
+    if (std::expected<void, NoorRHI::Error> opened = device.open(); !opened) {
+        std::println(stderr, "the GPU device does not open: {}", opened.error().message);
+        return 1;
+    }
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    for (const Scenes::View& view : dataset->train) {
+        width = std::max(width, view.camera.width);
+        height = std::max(height, view.camera.height);
+    }
+    Training::Targets targets;
+    Training::Loss loss;
+    const Methods::Settings settings{.seed = options.settings.seed,
+                                     .learningRateScale = options.settings.learningRateScale,
+                                     .iterations = options.iterations,
+                                     .boundaryTerm = options.settings.boundaryTerm,
+                                     .maxGaussians = options.maxGaussians,
+                                     .shDegree = options.shDegree};
+    for (std::expected<void, NoorRHI::Error> step : {targets.open(device, *dataset), loss.open(device, width, height, Training::LossKind::L1SsimEdges)})
+        if (!step) {
+            std::println(stderr, "{}", step.error().message);
+            return 1;
+        }
+    if (std::expected<void, NoorRHI::Error> opened = method->open(device, *dataset, settings); !opened) {
+        std::println(stderr, "{} does not open: {}", method->getDescription().id, opened.error().message);
+        return 1;
+    }
+    std::println("{}: {} views, {} points, {} iterations of {}", folder.string(), dataset->train.size(), dataset->points.positions.size(), options.iterations,
+                 method->getDescription().id);
+    std::vector<std::size_t> order(targets.getCount());
+    std::iota(order.begin(), order.end(), 0);
+    std::mt19937_64 random(options.settings.seed);
+    double lossSum = 0.0;
+    int lossCount = 0;
+    for (int iteration = 0; iteration < options.iterations; ++iteration) {
+        if (iteration % static_cast<int>(order.size()) == 0)
+            std::ranges::shuffle(order, random);
+        const std::expected<double, NoorRHI::Error> value = method->step(targets.get(order[static_cast<std::size_t>(iteration) % order.size()]), loss);
+        if (!value) {
+            std::println(stderr, "iteration {} failed: {}", iteration + 1, value.error().message);
+            return 1;
+        }
+        lossSum += *value;
+        ++lossCount;
+        if ((iteration + 1) % progressInterval != 0 && iteration + 1 != options.iterations)
+            continue;
+        std::println("iter {}/{} loss {:.5f} gaussians {}", iteration + 1, options.iterations, lossSum / lossCount, method->getStatistics().primitives);
+        std::fflush(stdout);
+        lossSum = 0.0;
+        lossCount = 0;
+    }
+    const std::expected<std::optional<Methods::TrainedGaussians>, NoorRHI::Error> gaussians = method->readGaussians();
+    if (!gaussians || !*gaussians) {
+        std::println(stderr, "{} has no Gaussians to write", method->getDescription().id);
+        return 1;
+    }
+    if (std::expected<void, std::string> written = Methods::writeGaussianPly(**gaussians, *options.ply); !written) {
+        std::println(stderr, "{}", written.error());
+        return 1;
+    }
+    std::println("wrote {} Gaussians to {}", (*gaussians)->opacities.size(), options.ply->string());
+    return 0;
+}
+
 void drawPoints(const Scenes::PointCloud& points, const Scenes::Camera& camera, Core::Image& image) {
     const std::span<float> pixels = image.getPixels();
     const auto& [first, second, third] = camera.worldToCamera;
@@ -292,6 +409,8 @@ int main(const int count, char** arguments) {
         return checkDataset(*options->dataset, options->loadOptions);
     if (options->scenario)
         return runScenario(*options);
+    if (options->colmap)
+        return trainColmap(*options);
     Algorithms::Catalog catalog;
     if (options->list) {
         for (const Algorithms::Algorithm* algorithm : catalog.getAll()) {

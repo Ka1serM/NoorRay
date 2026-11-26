@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@ constexpr int referenceIterations = 30000;
 constexpr float shC0 = 0.28209479177387814f;
 constexpr std::uint32_t shCount = 16;
 constexpr float startOpacity = 0.1f;
+constexpr float refinedStartOpacity = 0.5f;
 constexpr float minSquaredDistance = 1e-7f;
 constexpr float positionLearningRate = 1.6e-4f;
 constexpr float positionFinalLearningRate = 1.6e-6f;
@@ -35,6 +37,20 @@ constexpr float pruneScaleFactor = 0.1f;
 constexpr float resetOpacityValue = 0.01f;
 constexpr int maxShDegree = 3;
 constexpr double capacityGrowth = 1.1;
+constexpr int refinedDensifyUntil = 25000;
+constexpr float deadOpacity = 0.005f;
+constexpr float maxOpacity = 1.0f - 1e-6f;
+constexpr double growthRate = 0.05;
+constexpr std::uint32_t maxCopies = 51;
+constexpr float noiseLearningRate = 5e5f;
+constexpr float opacityRegularization = 0.01f;
+constexpr float scaleRegularization = 0.01f;
+constexpr float effectiveRankRegularization = 0.01f;
+constexpr float shRestRegularization = 0.01f;
+
+float getSigmoid(const float logit) {
+    return 1.0f / (1.0f + std::exp(-logit));
+}
 
 float getLogit(const float probability) {
     return std::log(probability / (1.0f - probability));
@@ -44,33 +60,61 @@ std::uint32_t grown(const std::uint64_t needed, const double factor, const std::
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(static_cast<double>(needed) * factor) + 1, limit));
 }
 
+//! One Gaussian and its copies in n Gaussians that render as the one did, with the binomial formula of Kheradmand et al. 2024.
+struct Copy {
+    float opacity = 0.0f;
+    float scaleFactor = 1.0f;
+};
+
+Copy getCopy(const float opacity, const std::uint32_t copies) {
+    const std::uint32_t n = std::min(copies, maxCopies);
+    const float shared = std::clamp(1.0f - std::pow(1.0f - opacity, 1.0f / static_cast<float>(n)), deadOpacity, maxOpacity);
+    double sum = 0.0;
+    for (std::uint32_t i = 1; i <= n; ++i) {
+        double binomial = 1.0;
+        for (std::uint32_t k = 0; k < i; ++k) {
+            sum += binomial * (k % 2 == 0 ? 1.0 : -1.0) / std::sqrt(static_cast<double>(k + 1)) * std::pow(double{shared}, k + 1);
+            binomial = binomial * static_cast<double>(i - 1 - k) / static_cast<double>(k + 1);
+        }
+    }
+    return {shared, static_cast<float>(opacity / sum)};
+}
+
 }
 
 std::uint32_t GaussianModel::getThreads(const std::uint64_t total) {
     return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(total, 1, maxThreads));
 }
 
-std::expected<void, Error> GaussianModel::open(Device& target, const Scenes::Dataset& dataset, const Settings& chosen) {
+std::expected<void, Error> GaussianModel::open(Device& target, const Scenes::Dataset& dataset, const Settings& chosen, const SplattingVariant chosenVariant) {
     *this = GaussianModel();
     if (dataset.points.positions.empty())
         return fail(ErrorCode::InvalidArgument, "the Gaussians start from the point cloud of the dataset, and it is empty");
+    if (chosen.shDegree > maxShDegree)
+        return fail(ErrorCode::InvalidArgument, "3DGS has SH up to degree 3");
+    if (chosenVariant == SplattingVariant::Refined && chosen.maxGaussians == 0)
+        return fail(ErrorCode::InvalidArgument, "3DGS MCMC adds Gaussians up to a cap, so it needs maxGaussians");
     device = &target;
     settings = chosen;
+    variant = chosenVariant;
     const auto scale = [&](const int reference) {
         if (chosen.iterations == referenceIterations)
             return reference;
         return std::max(1, static_cast<int>(std::lround(static_cast<double>(reference) * chosen.iterations / referenceIterations)));
     };
-    schedule = {chosen.iterations, scale(1000), scale(500), scale(15000), scale(100), scale(3000)};
+    const bool refinedVariant = variant == SplattingVariant::Refined;
+    schedule = {chosen.iterations, scale(1000), scale(500), scale(refinedVariant ? refinedDensifyUntil : 15000), scale(100), scale(3000)};
     whiteBackground = dataset.background.x == 1.0f && dataset.background.y == 1.0f && dataset.background.z == 1.0f;
     extent = dataset.extent;
     count = static_cast<std::uint32_t>(dataset.points.positions.size());
-    for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 6>{{{&countOutputs, &SplatDensification::countOutputs},
+    for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 8>{{{&countOutputs, &SplatDensification::countOutputs},
                                                                                               {&totalOutputs, &SplatDensification::totalOutputs},
                                                                                               {&writeSources, &SplatDensification::writeSources},
                                                                                               {&splitChildren, &SplatDensification::splitChildren},
                                                                                               {&clearFloats, &SplatDensification::clearFloats},
-                                                                                              {&resetOpacities, &SplatDensification::resetOpacity}}})
+                                                                                              {&resetOpacities, &SplatDensification::resetOpacity},
+                                                                                              {&injectNoise, &SplatDensification::injectNoise},
+                                                                                              {&addRegularization, &SplatDensification::addRegularization}}})
         if (std::expected<void, Error> opened = pipeline->open(target, *shader); !opened)
             return opened;
     if (std::expected<void, Error> opened = adam.open(target); !opened)
@@ -116,7 +160,7 @@ std::expected<void, Error> GaussianModel::upload(const Scenes::Dataset& dataset)
             values[FeaturesDc][index * 3 + axis] = ((&color.x)[axis] - 0.5f) / shC0;
             values[Scales][index * 3 + axis] = logScale;
         }
-        values[Opacities][index] = getLogit(startOpacity);
+        values[Opacities][index] = getLogit(variant == SplattingVariant::Refined ? refinedStartOpacity : startOpacity);
         values[Rotations][index * 4] = 1.0f;
     }
     CommandList list(*device);
@@ -139,12 +183,19 @@ std::expected<void, Error> GaussianModel::submit(CommandList&& list) const {
 }
 
 std::uint32_t GaussianModel::getShDegree() const {
-    return static_cast<std::uint32_t>(std::min(maxShDegree, iteration / schedule.shInterval));
+    return static_cast<std::uint32_t>(std::min({maxShDegree, static_cast<int>(settings.shDegree), iteration / schedule.shInterval}));
 }
 
 GaussianModel::Phase GaussianModel::beginStep() {
     ++iteration;
     Phase phase;
+    if (variant == SplattingVariant::Refined) {
+        phase.densify = iteration >= schedule.densifyFrom && iteration < schedule.densifyUntil && iteration % schedule.densifyInterval == 0;
+        stepSizes = {};
+        if (iteration < schedule.iterations)
+            setOptimizer(true);
+        return phase;
+    }
     phase.densifying = iteration < schedule.densifyUntil;
     phase.densify = phase.densifying && iteration > schedule.densifyFrom && iteration % schedule.densifyInterval == 0;
     phase.reset = phase.densifying && (iteration % schedule.opacityResetInterval == 0 || (whiteBackground && iteration == schedule.densifyFrom));
@@ -155,6 +206,11 @@ GaussianModel::Phase GaussianModel::beginStep() {
 }
 
 void GaussianModel::recordUpdate(CommandList& list) const {
+    const bool regularized = variant == SplattingVariant::Refined && stepSizes[Means] != 0.0f;
+    TileSplatting::DensifyArguments refinement = getDensifyArguments();
+    refinement.seed = static_cast<uint>(settings.seed * 0x85ebca6bu + static_cast<std::uint64_t>(iteration));
+    if (regularized)
+        list.dispatch(addRegularization, {refinement.threads}, refinement);
     for (std::size_t group = 0; group < GroupCount; ++group) {
         const float stepSize = stepSizes[group];
         //! A step size of zero holds the group, as the opacities on a step that does not train them.
@@ -165,6 +221,8 @@ void GaussianModel::recordUpdate(CommandList& list) const {
                              {buffers.parameters.getPtr(), buffers.gradients.getPtr(), buffers.first.getPtr(), buffers.second.getPtr(), count * strides[group]},
                              stepSize, secondCorrections[group]);
     }
+    if (regularized)
+        list.dispatch(injectNoise, {refinement.threads}, refinement);
 }
 
 float GaussianModel::getPositionLearningRate() const {
@@ -195,7 +253,7 @@ void GaussianModel::setOptimizer(const bool opacity) {
 
 std::expected<void, Error> GaussianModel::finishStep(const Phase& phase) {
     if (phase.densify)
-        if (std::expected<void, Error> densified = densify(); !densified)
+        if (std::expected<void, Error> densified = variant == SplattingVariant::Refined ? relocate() : densify(); !densified)
             return densified;
     if (phase.reset)
         return resetOpacity();
@@ -206,6 +264,8 @@ TileSplatting::DensifyArguments GaussianModel::getDensifyArguments() const {
     TileSplatting::DensifyArguments densify{};
     densify.parameters = {groups[Means].parameters.getPtr(),     groups[FeaturesDc].parameters.getPtr(), groups[FeaturesRest].parameters.getPtr(),
                           groups[Opacities].parameters.getPtr(), groups[Scales].parameters.getPtr(),     groups[Rotations].parameters.getPtr()};
+    densify.gradients = {groups[Means].gradients.getPtr(),     groups[FeaturesDc].gradients.getPtr(), groups[FeaturesRest].gradients.getPtr(),
+                         groups[Opacities].gradients.getPtr(), groups[Scales].gradients.getPtr(),     groups[Rotations].gradients.getPtr()};
     densify.gradientSums = gradientSums.getPtr();
     densify.gradientCounts = gradientCounts.getPtr();
     densify.outputs = outputs.getPtr();
@@ -222,6 +282,14 @@ TileSplatting::DensifyArguments GaussianModel::getDensifyArguments() const {
     densify.pruneScale = iteration > schedule.opacityResetInterval ? pruneScaleFactor * extent : std::numeric_limits<float>::infinity();
     densify.resetOpacity = getLogit(resetOpacityValue);
     densify.seed = static_cast<uint>(settings.seed * 0x9e3779b9u + densifications);
+    densify.shDegree = getShDegree();
+    const float gaussians = static_cast<float>(std::max(count, 1u));
+    const std::uint32_t activeRest = (densify.shDegree + 1) * (densify.shDegree + 1) - 1;
+    densify.noiseScale = getPositionLearningRate() * settings.learningRateScale * noiseLearningRate;
+    densify.opacityWeight = opacityRegularization / gaussians;
+    densify.scaleWeight = scaleRegularization / (3.0f * gaussians);
+    densify.effectiveRankWeight = effectiveRankRegularization / gaussians;
+    densify.shRestWeight = shRestRegularization / (gaussians * static_cast<float>(std::max(activeRest * 3, 1u)));
     return densify;
 }
 
@@ -233,23 +301,23 @@ void GaussianModel::recordClear(CommandList& list, const Ptr<float> destination,
     list.dispatch(clearFloats, {clear.threads}, clear);
 }
 
-std::expected<void, Error> GaussianModel::densify() {
-    TileSplatting::DensifyArguments densifyArguments = getDensifyArguments();
+std::expected<std::uint32_t, Error> GaussianModel::classify(const TileSplatting::DensifyArguments& densifyArguments) {
     CommandList classifying(*device);
     classifying.dispatch(countOutputs, {densifyArguments.threads}, densifyArguments);
     if (std::expected<void, Error> scanned = scan.record(classifying, outputs.getPtr(), offsets.getPtr(), count); !scanned)
-        return scanned;
+        return std::unexpected(std::move(scanned.error()));
     classifying.dispatch(totalOutputs, {1}, densifyArguments);
     classifying.dispatch(writeSources, {densifyArguments.threads}, densifyArguments);
     classifying.download(newCount, newCountReadback);
     if (std::expected<void, Error> submitted = submit(std::move(classifying)); !submitted)
-        return submitted;
+        return std::unexpected(std::move(submitted.error()));
     std::expected<std::span<const uint>, Error> read = newCountReadback.read();
     if (!read)
         return std::unexpected(std::move(read.error()));
-    const std::uint32_t total = read->front();
-    if (total == 0)
-        return fail(ErrorCode::InvalidState, "the densification pruned every Gaussian");
+    return read->front();
+}
+
+std::expected<void, Error> GaussianModel::gatherGroups(const std::uint32_t total) {
     const std::uint32_t previousCapacity = capacity;
     capacity = total > capacity ? grown(total, capacityGrowth, maxThreads) : capacity;
     for (std::size_t group = 0; group < GroupCount; ++group)
@@ -257,11 +325,38 @@ std::expected<void, Error> GaussianModel::densify() {
                                               std::pair{&groups[group].second, &momentSources}})
             if (std::expected<void, Error> gathered = gather(*buffer, *sources, total, strides[group]); !gathered)
                 return gathered;
-    if (capacity > previousCapacity)
-        if (std::expected<void, Error> opened = openWorkBuffers(capacity); !opened)
-            return opened;
-    CommandList gathering(*device);
     count = total;
+    if (capacity > previousCapacity)
+        return openWorkBuffers(capacity);
+    return {};
+}
+
+std::expected<void, Error> GaussianModel::openSources() {
+    if (parameterSources.getSize() >= std::size_t{capacity} * 2)
+        return {};
+    for (Buffer<uint>* buffer : {&parameterSources, &momentSources, &children})
+        if (std::expected<void, Error> opened = buffer->open(*device, std::size_t{capacity} * 2); !opened)
+            return opened;
+    return {};
+}
+
+std::expected<void, Error> GaussianModel::densify() {
+    TileSplatting::DensifyArguments densifyArguments = getDensifyArguments();
+    std::expected<std::uint32_t, Error> total = classify(densifyArguments);
+    if (!total)
+        return std::unexpected(std::move(total.error()));
+    //! At the cap no Gaussian grows, and the prune still runs.
+    if (settings.maxGaussians != 0 && *total > settings.maxGaussians) {
+        densifyArguments.gradientThreshold = std::numeric_limits<float>::infinity();
+        total = classify(densifyArguments);
+        if (!total)
+            return std::unexpected(std::move(total.error()));
+    }
+    if (*total == 0)
+        return fail(ErrorCode::InvalidState, "the densification pruned every Gaussian");
+    if (std::expected<void, Error> gathered = gatherGroups(*total); !gathered)
+        return gathered;
+    CommandList gathering(*device);
     densifyArguments = getDensifyArguments();
     gathering.dispatch(splitChildren, {densifyArguments.threads}, densifyArguments);
     recordClear(gathering, gradientSums.getPtr(), count);
@@ -269,12 +364,98 @@ std::expected<void, Error> GaussianModel::densify() {
     if (std::expected<void, Error> submitted = submit(std::move(gathering)); !submitted)
         return submitted;
     ++densifications;
-    if (parameterSources.getSize() >= std::size_t{capacity} * 2)
-        return {};
-    for (Buffer<uint>* buffer : {&parameterSources, &momentSources, &children})
-        if (std::expected<void, Error> opened = buffer->open(*device, std::size_t{capacity} * 2); !opened)
-            return opened;
-    return {};
+    return openSources();
+}
+
+std::expected<void, Error> GaussianModel::relocate() {
+    std::vector<float> opacities(count);
+    std::vector<float> scales(std::size_t{count} * 3);
+    if (std::expected<void, Error> read = groups[Opacities].parameters.download(opacities); !read)
+        return read;
+    if (std::expected<void, Error> read = groups[Scales].parameters.download(scales); !read)
+        return read;
+    const std::vector<float> logits = opacities;
+    std::ranges::transform(opacities, opacities.begin(), getSigmoid);
+    std::vector<std::uint32_t> sources(count);
+    std::vector<bool> fresh(count, false);
+    for (std::uint32_t index = 0; index < count; ++index)
+        sources[index] = index;
+    std::mt19937_64 random(settings.seed * 0x9e3779b97f4a7c15ull + densifications);
+    //! Gives each sampled Gaussian and its new copies the opacity and scale of the binomial formula.
+    const auto share = [&](const std::vector<std::uint32_t>& targets, const std::vector<std::uint32_t>& picks) {
+        std::vector<std::uint32_t> copies(opacities.size(), 1);
+        for (const std::uint32_t pick : picks)
+            ++copies[pick];
+        std::vector<Copy> results(opacities.size());
+        for (std::size_t index = 0; index < opacities.size(); ++index)
+            if (copies[index] > 1)
+                results[index] = getCopy(opacities[index], copies[index]);
+        for (std::size_t index = 0; index < picks.size(); ++index) {
+            const std::uint32_t pick = picks[index];
+            const std::uint32_t target = targets[index];
+            sources[target] = sources[pick];
+            fresh[target] = true;
+        }
+        for (std::size_t index = 0; index < opacities.size(); ++index) {
+            if (copies[index] == 1)
+                continue;
+            fresh[index] = true;
+            opacities[index] = results[index].opacity;
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                scales[index * 3 + axis] += std::log(results[index].scaleFactor);
+        }
+        for (std::size_t index = 0; index < picks.size(); ++index) {
+            opacities[targets[index]] = opacities[picks[index]];
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                scales[std::size_t{targets[index]} * 3 + axis] = scales[std::size_t{picks[index]} * 3 + axis];
+        }
+    };
+    const auto sample = [&](const std::size_t total, const bool aliveOnly) {
+        std::vector<double> weights(opacities.size());
+        for (std::size_t index = 0; index < opacities.size(); ++index)
+            weights[index] = aliveOnly && opacities[index] <= deadOpacity ? 0.0 : opacities[index];
+        std::discrete_distribution<std::uint32_t> distribution(weights.begin(), weights.end());
+        std::vector<std::uint32_t> picks(total);
+        for (std::uint32_t& pick : picks)
+            pick = distribution(random);
+        return picks;
+    };
+    std::vector<std::uint32_t> dead;
+    for (std::uint32_t index = 0; index < count; ++index)
+        if (opacities[index] <= deadOpacity)
+            dead.push_back(index);
+    if (dead.size() == count)
+        return fail(ErrorCode::InvalidState, "3DGS MCMC has no visible Gaussian to move the transparent ones to");
+    if (!dead.empty())
+        share(dead, sample(dead.size(), true));
+    const std::uint32_t total =
+        std::max(count, static_cast<std::uint32_t>(std::min<double>(settings.maxGaussians, std::floor((1.0 + growthRate) * count))));
+    std::vector<std::uint32_t> added(total - count);
+    for (std::uint32_t index = 0; index < added.size(); ++index)
+        added[index] = count + index;
+    opacities.resize(total);
+    scales.resize(std::size_t{total} * 3);
+    sources.resize(total);
+    fresh.resize(total, false);
+    if (!added.empty())
+        share(added, sample(added.size(), false));
+    std::vector<uint> momentIndices(total);
+    for (std::uint32_t index = 0; index < total; ++index)
+        momentIndices[index] = fresh[index] ? Training::GpuAdam::noSource : sources[index];
+    if (std::expected<void, Error> uploaded = parameterSources.upload(std::span<const uint>(sources)); !uploaded)
+        return uploaded;
+    if (std::expected<void, Error> uploaded = momentSources.upload(std::span<const uint>(momentIndices)); !uploaded)
+        return uploaded;
+    if (std::expected<void, Error> gathered = gatherGroups(total); !gathered)
+        return gathered;
+    for (std::uint32_t index = 0; index < total; ++index)
+        opacities[index] = fresh[index] ? getLogit(opacities[index]) : logits[index];
+    if (std::expected<void, Error> uploaded = groups[Opacities].parameters.upload(std::span<const float>(opacities)); !uploaded)
+        return uploaded;
+    if (std::expected<void, Error> uploaded = groups[Scales].parameters.upload(std::span<const float>(scales)); !uploaded)
+        return uploaded;
+    ++densifications;
+    return openSources();
 }
 
 std::expected<void, Error> GaussianModel::gather(Buffer<float>& buffer, const Buffer<uint>& sources, const std::uint32_t total, const std::uint32_t stride) {

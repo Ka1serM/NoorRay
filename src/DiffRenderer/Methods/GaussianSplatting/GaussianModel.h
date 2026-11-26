@@ -12,6 +12,9 @@
 
 namespace DiffRenderer::Methods {
 
+//! Refined trains as 3DGS MCMC (Kheradmand et al. 2024) with the regularizers of the LichtFeld Studio preset of the pipeline and refines the views.
+enum class SplattingVariant : std::uint8_t { Original, Refined };
+
 //! The Gaussians of 3DGS with their Adam state, schedules, densification and opacity reset, as Kerbl et al. 2023 train them for any renderer.
 class GaussianModel {
 public:
@@ -33,7 +36,8 @@ public:
         bool reset = false;
     };
 
-    [[nodiscard]] std::expected<void, NoorRHI::Error> open(NoorRHI::Device& device, const Scenes::Dataset& dataset, const Settings& settings);
+    [[nodiscard]] std::expected<void, NoorRHI::Error> open(NoorRHI::Device& device, const Scenes::Dataset& dataset, const Settings& settings,
+                                                           SplattingVariant variant);
     //! Starts an iteration and sets the Adam step of each group that it updates.
     Phase beginStep();
     void recordUpdate(NoorRHI::CommandList& list) const;
@@ -71,8 +75,15 @@ private:
     void recordClear(NoorRHI::CommandList& list, NoorRHI::Ptr<float> destination, std::uint32_t count) const;
     TileSplatting::DensifyArguments getDensifyArguments() const;
     float getPositionLearningRate() const;
+    [[nodiscard]] std::expected<std::uint32_t, NoorRHI::Error> classify(const TileSplatting::DensifyArguments& densifyArguments);
+    //! Gathers every group from the sources to total Gaussians.
+    [[nodiscard]] std::expected<void, NoorRHI::Error> gatherGroups(std::uint32_t total);
+    [[nodiscard]] std::expected<void, NoorRHI::Error> openSources();
+    //! Moves the transparent Gaussians onto visible ones and adds Gaussians up to the cap, as 3DGS MCMC does.
+    [[nodiscard]] std::expected<void, NoorRHI::Error> relocate();
 
     NoorRHI::Device* device = nullptr;
+    SplattingVariant variant = SplattingVariant::Original;
     Schedule schedule;
     Settings settings;
     float extent = 1.0f;
@@ -90,6 +101,8 @@ private:
     NoorRHI::ComputePipeline splitChildren;
     NoorRHI::ComputePipeline clearFloats;
     NoorRHI::ComputePipeline resetOpacities;
+    NoorRHI::ComputePipeline injectNoise;
+    NoorRHI::ComputePipeline addRegularization;
     Training::GpuAdam adam;
     Training::PrefixScan scan;
 

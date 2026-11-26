@@ -42,7 +42,7 @@ const Description& GaussianTracing::getDescription() const {
 std::expected<void, Error> GaussianTracing::open(Device& target, const Scenes::Dataset& dataset, const Settings& chosen) {
     close();
     device = &target;
-    if (std::expected<void, Error> opened = model.open(target, dataset, chosen); !opened)
+    if (std::expected<void, Error> opened = model.open(target, dataset, chosen, SplattingVariant::Original); !opened)
         return opened;
     background = {srgbToLinear(dataset.background.x), srgbToLinear(dataset.background.y), srgbToLinear(dataset.background.z), 0.0f};
     for (const auto* views : {&dataset.train, &dataset.test})

@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <format>
 #include <fstream>
+#include <sstream>
+#include <string_view>
 #include <unordered_map>
 
 #include "DiffRenderer/Scenes/Loading.h"
@@ -8,8 +10,6 @@
 namespace DiffRenderer::Scenes {
 
 namespace {
-
-constexpr std::size_t testInterval = 8;
 
 class BinaryReader {
 public:
@@ -49,21 +49,27 @@ struct ColmapImage {
     std::uint32_t cameraId = 0;
 };
 
+constexpr std::array<std::string_view, 4> modelNames{"SIMPLE_PINHOLE", "PINHOLE", "SIMPLE_RADIAL", "RADIAL"};
+constexpr std::array<std::size_t, 4> parameterCounts{3, 4, 4, 5};
+
 //! COLMAP model ids: 0 SIMPLE_PINHOLE, 1 PINHOLE, 2 SIMPLE_RADIAL, 3 RADIAL; the radial terms are dropped as in 3DGS.
-std::expected<ColmapCamera, std::string> readCameraModel(BinaryReader& reader, const std::int32_t model, const std::uint32_t width,
-                                                         const std::uint32_t height) {
-    constexpr std::array<std::size_t, 4> parameterCounts{3, 4, 4, 5};
-    if (model < 0 || model >= static_cast<std::int32_t>(parameterCounts.size()))
-        return std::unexpected(std::format("the COLMAP camera model {} is not a pinhole model", model));
-    std::array<double, 5> parameters{};
-    for (std::size_t index = 0; index < parameterCounts[static_cast<std::size_t>(model)]; ++index)
-        parameters[index] = reader.read<double>();
+ColmapCamera makeColmapCamera(const std::int32_t model, const std::uint32_t width, const std::uint32_t height, const std::array<double, 5>& parameters) {
     const bool separateFocals = model == 1;
     const double focalY = separateFocals ? parameters[1] : parameters[0];
     const double centerX = separateFocals ? parameters[2] : parameters[1];
     const double centerY = separateFocals ? parameters[3] : parameters[2];
     return ColmapCamera{
         width, height, {static_cast<float>(parameters[0]), static_cast<float>(focalY), static_cast<float>(centerX), static_cast<float>(centerY)}};
+}
+
+std::expected<ColmapCamera, std::string> readCameraModel(BinaryReader& reader, const std::int32_t model, const std::uint32_t width,
+                                                         const std::uint32_t height) {
+    if (model < 0 || model >= static_cast<std::int32_t>(parameterCounts.size()))
+        return std::unexpected(std::format("the COLMAP camera model {} is not a pinhole model", model));
+    std::array<double, 5> parameters{};
+    for (std::size_t index = 0; index < parameterCounts[static_cast<std::size_t>(model)]; ++index)
+        parameters[index] = reader.read<double>();
+    return makeColmapCamera(model, width, height, parameters);
 }
 
 std::expected<std::unordered_map<std::uint32_t, ColmapCamera>, std::string> readCameras(const std::filesystem::path& path) {
@@ -143,31 +149,154 @@ std::expected<PointCloud, std::string> readPoints(const std::filesystem::path& p
 
 }
 
-std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& model, const std::filesystem::path& imageFolder, const LoadOptions& options) {
+class TextReader {
+public:
+    explicit TextReader(const std::filesystem::path& path) : stream(path) {}
+
+    bool isGood() const { return static_cast<bool>(stream); }
+
+    bool readRecord(std::istringstream& record) {
+        std::string line;
+        while (std::getline(stream, line)) {
+            if (line.empty() || line.front() == '#')
+                continue;
+            record = std::istringstream(line);
+            return true;
+        }
+        return false;
+    }
+
+    //! The second line of an image in images.txt holds its observations, and COLMAP writes it empty for an image without any.
+    void skipLine() {
+        std::string line;
+        std::getline(stream, line);
+    }
+
+private:
+    std::ifstream stream;
+};
+
+std::expected<std::unordered_map<std::uint32_t, ColmapCamera>, std::string> readTextCameras(const std::filesystem::path& path) {
+    TextReader reader(path);
+    if (!reader.isGood())
+        return std::unexpected(std::format("{} does not open", path.string()));
+    std::unordered_map<std::uint32_t, ColmapCamera> cameras;
+    std::istringstream record;
+    while (reader.readRecord(record)) {
+        std::uint32_t id = 0;
+        std::string name;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        record >> id >> name >> width >> height;
+        const auto found = std::ranges::find(modelNames, name);
+        if (found == modelNames.end())
+            return std::unexpected(std::format("{}: the camera model {} is not a pinhole model", path.string(), name));
+        const auto model = static_cast<std::int32_t>(found - modelNames.begin());
+        std::array<double, 5> parameters{};
+        for (std::size_t index = 0; index < parameterCounts[static_cast<std::size_t>(model)]; ++index)
+            record >> parameters[index];
+        if (!record)
+            return std::unexpected(std::format("{}: the camera {} is incomplete", path.string(), id));
+        cameras.emplace(id, makeColmapCamera(model, width, height, parameters));
+    }
+    return cameras;
+}
+
+std::expected<std::vector<ColmapImage>, std::string> readTextImages(const std::filesystem::path& path) {
+    TextReader reader(path);
+    if (!reader.isGood())
+        return std::unexpected(std::format("{} does not open", path.string()));
+    std::vector<ColmapImage> images;
+    std::istringstream record;
+    while (reader.readRecord(record)) {
+        std::uint32_t id = 0;
+        std::array<double, 7> pose{};
+        ColmapImage& image = images.emplace_back();
+        record >> id;
+        for (double& value : pose)
+            record >> value;
+        record >> image.cameraId >> image.name;
+        if (!record)
+            return std::unexpected(std::format("{}: the image {} is incomplete", path.string(), id));
+        image.rotation = toRotation(pose[0], pose[1], pose[2], pose[3]);
+        image.translation = {pose[4], pose[5], pose[6]};
+        reader.skipLine();
+    }
+    std::ranges::sort(images, {}, &ColmapImage::name);
+    return images;
+}
+
+std::expected<PointCloud, std::string> readTextPoints(const std::filesystem::path& path) {
+    TextReader reader(path);
+    if (!reader.isGood())
+        return std::unexpected(std::format("{} does not open", path.string()));
+    PointCloud points;
+    constexpr float colorScale = 1.0f / 255.0f;
+    std::istringstream record;
+    while (reader.readRecord(record)) {
+        std::uint64_t id = 0;
+        NoorRHI::float3 position{};
+        std::array<std::uint32_t, 3> color{};
+        record >> id >> position.x >> position.y >> position.z >> color[0] >> color[1] >> color[2];
+        if (!record)
+            return std::unexpected(std::format("{}: the point {} is incomplete", path.string(), id));
+        points.positions.push_back(position);
+        points.colors.push_back({static_cast<float>(color[0]) * colorScale, static_cast<float>(color[1]) * colorScale, static_cast<float>(color[2]) * colorScale});
+    }
+    return points;
+}
+
+struct ColmapModel {
+    std::unordered_map<std::uint32_t, ColmapCamera> cameras;
+    std::vector<ColmapImage> images;
+    PointCloud points;
+};
+
+template <class T>
+std::expected<void, std::string> take(std::expected<T, std::string>&& read, T& destination) {
+    if (!read)
+        return std::unexpected(std::move(read.error()));
+    destination = std::move(*read);
+    return {};
+}
+
+//! A model folder holds the binary files or, as COLMAP writes with --output_type TXT, the text files.
+std::expected<ColmapModel, std::string> readModel(const std::filesystem::path& folder) {
+    ColmapModel model;
+    const bool binary = std::filesystem::exists(folder / "cameras.bin");
+    if (std::expected<void, std::string> read = take(binary ? readCameras(folder / "cameras.bin") : readTextCameras(folder / "cameras.txt"), model.cameras);
+        !read)
+        return std::unexpected(std::move(read.error()));
+    if (std::expected<void, std::string> read = take(binary ? readImages(folder / "images.bin") : readTextImages(folder / "images.txt"), model.images); !read)
+        return std::unexpected(std::move(read.error()));
+    if (std::expected<void, std::string> read = take(binary ? readPoints(folder / "points3D.bin") : readTextPoints(folder / "points3D.txt"), model.points);
+        !read)
+        return std::unexpected(std::move(read.error()));
+    return model;
+}
+
+
+std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& folder, const std::filesystem::path& imageFolder,
+                                               const std::filesystem::path& normalFolder, const LoadOptions& options) {
     if (options.downscale == 0 || options.trainStride == 0 || options.testStride == 0)
         return std::unexpected("the downscale and the strides must be at least 1");
-    std::expected<std::unordered_map<std::uint32_t, ColmapCamera>, std::string> cameras = readCameras(model / "cameras.bin");
-    if (!cameras)
-        return std::unexpected(std::move(cameras.error()));
-    std::expected<std::vector<ColmapImage>, std::string> images = readImages(model / "images.bin");
-    if (!images)
-        return std::unexpected(std::move(images.error()));
-    std::expected<PointCloud, std::string> points = readPoints(model / "points3D.bin");
-    if (!points)
-        return std::unexpected(std::move(points.error()));
+    std::expected<ColmapModel, std::string> model = readModel(folder);
+    if (!model)
+        return std::unexpected(std::move(model.error()));
     DatasetSource source;
-    for (std::size_t index = 0; index < images->size(); ++index) {
-        const ColmapImage& image = (*images)[index];
-        const auto camera = cameras->find(image.cameraId);
-        if (camera == cameras->end())
-            return std::unexpected(std::format("{}: the image {} has the unknown camera {}", model.string(), image.name, image.cameraId));
+    for (std::size_t index = 0; index < model->images.size(); ++index) {
+        const ColmapImage& image = model->images[index];
+        const auto camera = model->cameras.find(image.cameraId);
+        if (camera == model->cameras.end())
+            return std::unexpected(std::format("{}: the image {} has the unknown camera {}", folder.string(), image.name, image.cameraId));
         const ColmapCamera& intrinsics = camera->second;
-        std::vector<ViewSource>& split = index % testInterval == 0 ? source.test : source.train;
-        split.push_back(
-            {image.name, makeCamera(image.rotation, image.translation, intrinsics.intrinsics, intrinsics.width, intrinsics.height), imageFolder / image.name});
+        const bool test = options.testInterval != 0 && index % options.testInterval == 0;
+        std::vector<ViewSource>& split = test ? source.test : source.train;
+        split.push_back({image.name, makeCamera(image.rotation, image.translation, intrinsics.intrinsics, intrinsics.width, intrinsics.height),
+                         imageFolder / image.name, normalFolder.empty() ? std::filesystem::path() : normalFolder / image.name});
     }
     Dataset dataset;
-    dataset.points = std::move(*points);
+    dataset.points = std::move(model->points);
     setBounds(dataset, source.train);
     if (std::expected<void, std::string> loaded = loadViews(dataset, source, options); !loaded)
         return std::unexpected(std::move(loaded.error()));
@@ -175,7 +304,7 @@ std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& mode
 }
 
 std::expected<Dataset, std::string> loadMip360(const std::filesystem::path& folder, const std::uint32_t imageScale, const LoadOptions& options) {
-    return loadColmap(folder / "sparse/0", folder / std::format("images_{}", imageScale), options);
+    return loadColmap(folder / "sparse/0", folder / std::format("images_{}", imageScale), {}, options);
 }
 
 }

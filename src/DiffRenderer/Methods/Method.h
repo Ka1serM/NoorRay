@@ -20,6 +20,10 @@ struct Settings {
     int iterations = 30000;
     //! Turns the treatment of the discontinuities on or off, for the methods that have one.
     bool boundaryTerm = true;
+    //! The cap of the methods that add primitives while they train; zero has no cap, and 3DGS MCMC needs one.
+    std::uint32_t maxGaussians = 0;
+    //! The highest SH degree of the methods with spherical harmonics.
+    std::uint32_t shDegree = 3;
 };
 
 struct Description {

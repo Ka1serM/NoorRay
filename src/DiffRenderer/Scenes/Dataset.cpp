@@ -86,6 +86,30 @@ void downscale(Core::ImageFile& file, const std::uint32_t factor) {
         file.alpha = downscaleChannels(file.alpha, width, 1, factor, targetWidth, targetHeight);
 }
 
+//! A normal PNG stores (n + 1) / 2 in camera space; the pixels without a normal are black.
+std::expected<std::vector<float>, std::string> loadNormals(const std::filesystem::path& path, const std::uint32_t width, const std::uint32_t height,
+                                                           const std::uint32_t factor) {
+    if (path.empty())
+        return std::vector<float>();
+    std::expected<Core::ImageFile, std::string> file = Core::loadImageFile(path);
+    if (!file)
+        return std::unexpected(std::move(file.error()));
+    if (file->image.getWidth() != width || file->image.getHeight() != height)
+        return std::unexpected(std::format("the normals {} have another size than their image", path.string()));
+    std::vector<float> normals(file->image.getPixels().begin(), file->image.getPixels().end());
+    if (factor != 1)
+        normals = downscaleChannels(normals, width, 3, factor, width / factor, height / factor);
+    for (std::size_t pixel = 0; pixel < normals.size(); pixel += 3) {
+        const NoorRHI::float3 normal{normals[pixel] * 2.0f - 1.0f, normals[pixel + 1] * 2.0f - 1.0f, normals[pixel + 2] * 2.0f - 1.0f};
+        const float length = std::hypot(normal.x, normal.y, normal.z);
+        const float scale = length > 0.5f ? 1.0f / length : 0.0f;
+        normals[pixel] = normal.x * scale;
+        normals[pixel + 1] = normal.y * scale;
+        normals[pixel + 2] = normal.z * scale;
+    }
+    return normals;
+}
+
 Camera fitCamera(Camera camera, const std::uint32_t fileWidth, const std::uint32_t fileHeight, const std::uint32_t factor) {
     const float scaleX = static_cast<float>(fileWidth) / static_cast<float>(camera.width * factor);
     const float scaleY = static_cast<float>(fileHeight) / static_cast<float>(camera.height * factor);
@@ -108,9 +132,14 @@ std::expected<std::vector<View>, std::string> loadStridedViews(const std::vector
         }
         if (!file->alpha.empty())
             composite(*file, dataset.background);
+        std::expected<std::vector<float>, std::string> normals = loadNormals(source.normalFile, file->image.getWidth(), file->image.getHeight(), factor);
+        if (!normals) {
+            errors[index] = std::move(normals.error());
+            return;
+        }
         const Camera camera = fitCamera(source.camera, file->image.getWidth(), file->image.getHeight(), factor);
         downscale(*file, factor);
-        views[index] = View{source.name, camera, std::move(file->image), std::move(file->alpha)};
+        views[index] = View{source.name, camera, std::move(file->image), std::move(file->alpha), std::move(*normals)};
     });
     for (std::string& error : errors)
         if (!error.empty())

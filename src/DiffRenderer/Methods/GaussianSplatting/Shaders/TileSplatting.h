@@ -26,6 +26,33 @@ struct View {
     uint tilesY;
 };
 
+//! The camera and the colour of one render after the refinement of the view: beginFrame writes it from the view, its pose delta and its exposure.
+struct Frame {
+    float4 worldToCamera[3];
+    float4 position;
+    //! The background over the gain, so that the gain of applyExposure restores it.
+    float4 background;
+    float4 gain;
+};
+
+//! The trained state of the view that a refined step renders.
+struct Refinement {
+    //! Rotation vector and translation, which change the world-to-camera transform.
+    Ptr<float> poseDelta;
+    Ptr<float> poseGradient;
+    //! The logarithm of the gain of each channel.
+    Ptr<float> exposure;
+    Ptr<float> exposureGradient;
+    //! dL/d of the rotation rows and the translation, then dL/d of the log gains.
+    AtomicPtr<float> sums;
+    Ptr<uint> normalTarget;
+    Ptr<uint> target;
+    //! The weight of the normal loss over the alpha of the target; zero without a normal prior.
+    float normalScale;
+    //! Zero renders the view as it is, as for a test view.
+    uint trained;
+};
+
 struct Arguments {
     View view;
     Parameters parameters;
@@ -47,10 +74,15 @@ struct Arguments {
     Ptr<float> finalTransmittance;
     Ptr<uint> lastContributors;
     Ptr<float> imageGradient;
-    //! dL/dmean2D in pixels, dL/dconic, dL/dopacity and dL/dcolor of each Gaussian.
+    //! dL/dmean2D in pixels, dL/dconic, dL/dopacity and dL/dcolor of each Gaussian, then dL/dnormal in the refined variant.
     AtomicPtr<float> splatGradients;
     Ptr<float> gradientSums;
     Ptr<float> gradientCounts;
+    Ptr<float> normals;
+    Ptr<float> normalImage;
+    Ptr<float> normalGradient;
+    Ptr<Frame> frame;
+    Refinement refinement;
     uint count;
     uint threads;
     uint instanceCapacity;
@@ -60,6 +92,7 @@ struct Arguments {
 
 struct DensifyArguments {
     Parameters parameters;
+    Parameters gradients;
     Ptr<float> gradientSums;
     Ptr<float> gradientCounts;
     Ptr<uint> outputs;
@@ -80,6 +113,13 @@ struct DensifyArguments {
     float pruneScale;
     float resetOpacity;
     uint seed;
+    uint shDegree;
+    //! The learning rate of the means times the noise rate of 3DGS MCMC.
+    float noiseScale;
+    float opacityWeight;
+    float scaleWeight;
+    float effectiveRankWeight;
+    float shRestWeight;
 };
 
 }

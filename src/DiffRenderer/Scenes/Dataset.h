@@ -34,6 +34,8 @@ struct View {
     Core::Image image;
     //! The alpha of the source in [0, 1] for each pixel, or empty.
     std::vector<float> alpha;
+    //! The unit normals of a prior in camera space, three per pixel, or empty; zero where the prior has no normal.
+    std::vector<float> normals;
 };
 
 struct PointCloud {
@@ -84,14 +86,16 @@ struct LoadOptions {
     std::uint32_t trainStride = 1;
     //! Keeps only every n-th test view, for quick evaluations.
     std::uint32_t testStride = 1;
+    //! Makes every n-th image of a COLMAP model a test view, as the 3DGS benchmark does; zero trains on all of them.
+    std::uint32_t testInterval = 8;
 };
 
 //! The datasets that the data folder can hold, whether downloaded or not.
 std::span<const DatasetInfo> getDatasetInfos();
 bool isAvailable(std::string_view id, const std::filesystem::path& dataRoot);
-//! Loads a COLMAP model with pinhole cameras; every 8th image is a test view, as in the 3DGS benchmark. The image files may be smaller than the model's cameras.
+//! Loads a binary or text COLMAP model with pinhole cameras; the images may be smaller, and an optional folder holds camera-space normal PNGs by image name.
 [[nodiscard]] std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& model, const std::filesystem::path& imageFolder,
-                                                             const LoadOptions& options);
+                                                             const std::filesystem::path& normalFolder, const LoadOptions& options);
 [[nodiscard]] std::expected<Dataset, std::string> loadDataset(std::string_view id, const std::filesystem::path& dataRoot, const LoadOptions& options);
 
 }

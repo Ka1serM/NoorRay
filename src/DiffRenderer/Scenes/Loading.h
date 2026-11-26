@@ -21,6 +21,8 @@ struct ViewSource {
     //! Its size is the size that the intrinsics refer to; the loader rescales them to the size of the file.
     Camera camera;
     std::filesystem::path file;
+    //! The PNG of the normal prior, or empty.
+    std::filesystem::path normalFile;
 };
 
 struct DatasetSource {

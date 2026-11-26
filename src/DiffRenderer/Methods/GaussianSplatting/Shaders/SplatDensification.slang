@@ -1,6 +1,8 @@
 #include "TileSplatting.h"
 import GaussianProjection;
 
+export static const bool refined = false;
+
 typealias DensifyArguments = TileSplatting::DensifyArguments;
 
 static const uint noSource = 0xffffffff;
@@ -136,5 +138,93 @@ void resetOpacity(uint3 id : SV_DispatchThreadID) {
         arguments.parameters.opacities[index] = min(arguments.parameters.opacities[index], arguments.resetOpacity);
         arguments.firstMoments[index] = 0.0;
         arguments.secondMoments[index] = 0.0;
+    }
+}
+
+static const float noiseSharpness = 100.0;
+static const float noiseOpacity = 0.005;
+static const float rankOffset = 0.99999;
+static const float minShare = 1e-30;
+static const uint restCount = shCount - 1;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void injectNoise(uint3 id : SV_DispatchThreadID) {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    const TileSplatting::Parameters parameters = arguments.parameters;
+    for (uint index = id.x; index < arguments.count; index += arguments.threads) {
+        const float opacity = 1.0 / (1.0 + exp(-parameters.opacities[index]));
+        const float weight = 1.0 / (1.0 + exp(-noiseSharpness * (noiseOpacity - opacity)));
+        const float3 scale = exp(float3(parameters.scales[index * 3], parameters.scales[index * 3 + 1], parameters.scales[index * 3 + 2]));
+        const float4 quaternion = float4(parameters.rotations[index * 4], parameters.rotations[index * 4 + 1], parameters.rotations[index * 4 + 2],
+                                         parameters.rotations[index * 4 + 3]);
+        const float3x3 rotation = getRotationMatrix(quaternion);
+        const float3 sample = float3(getNormal(arguments.seed, index, 0), getNormal(arguments.seed, index, 1), getNormal(arguments.seed, index, 2));
+        const float3 noise = mul(rotation, scale * scale * mul(transpose(rotation), sample));
+        [ForceUnroll]
+        for (uint axis = 0; axis < 3; ++axis)
+            parameters.means[index * 3 + axis] += arguments.noiseScale * weight * noise[axis];
+    }
+}
+
+struct RegularizedGaussian : IDifferentiable {
+    float3 logScale;
+    float logitOpacity;
+    float3 shRest[restCount];
+}
+
+//! The effective rank penalty of Hyung et al. 2024 as LichtFeld Studio computes it: it grows as a Gaussian turns into a needle.
+[Differentiable]
+float getEffectiveRankPenalty(float3 logScale) {
+    const float peak = detach(max(logScale.x, max(logScale.y, logScale.z)));
+    const float3 weights = exp(2.0 * (logScale - peak));
+    const float3 shares = max(weights / (weights.x + weights.y + weights.z), float3(minShare));
+    const float entropy = -dot(shares, log(shares));
+    return max(-log(exp(entropy) - rankOffset), 0.0);
+}
+
+[Differentiable]
+float getRegularization(RegularizedGaussian gaussian, no_diff DensifyArguments arguments, no_diff uint activeRest) {
+    const float3 scale = exp(gaussian.logScale);
+    float loss = arguments.opacityWeight / (1.0 + exp(-gaussian.logitOpacity)) + arguments.scaleWeight * (scale.x + scale.y + scale.z)
+                 + arguments.effectiveRankWeight * getEffectiveRankPenalty(gaussian.logScale);
+    [ForceUnroll]
+    for (uint coefficient = 0; coefficient < restCount; ++coefficient)
+        if (coefficient < activeRest)
+            loss += arguments.shRestWeight * dot(gaussian.shRest[coefficient], gaussian.shRest[coefficient]);
+    return loss;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void addRegularization(uint3 id : SV_DispatchThreadID) {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    const TileSplatting::Parameters parameters = arguments.parameters;
+    const TileSplatting::Parameters gradients = arguments.gradients;
+    const uint activeRest = (arguments.shDegree + 1) * (arguments.shDegree + 1) - 1;
+    for (uint index = id.x; index < arguments.count; index += arguments.threads) {
+        RegularizedGaussian gaussian;
+        gaussian.logScale = float3(parameters.scales[index * 3], parameters.scales[index * 3 + 1], parameters.scales[index * 3 + 2]);
+        gaussian.logitOpacity = parameters.opacities[index];
+        [ForceUnroll]
+        for (uint coefficient = 0; coefficient < restCount; ++coefficient) {
+            const uint offset = (index * restCount + coefficient) * 3;
+            gaussian.shRest[coefficient] = float3(parameters.featuresRest[offset], parameters.featuresRest[offset + 1], parameters.featuresRest[offset + 2]);
+        }
+        var pair = diffPair(gaussian);
+        bwd_diff(getRegularization)(pair, arguments, activeRest, 1.0);
+        [ForceUnroll]
+        for (uint axis = 0; axis < 3; ++axis)
+            gradients.scales[index * 3 + axis] += pair.d.logScale[axis];
+        gradients.opacities[index] += pair.d.logitOpacity;
+        [ForceUnroll]
+        for (uint coefficient = 0; coefficient < restCount; ++coefficient) {
+            if (coefficient >= activeRest)
+                continue;
+            const uint offset = (index * restCount + coefficient) * 3;
+            [ForceUnroll]
+            for (uint channel = 0; channel < 3; ++channel)
+                gradients.featuresRest[offset + channel] += pair.d.shRest[coefficient][channel];
+        }
     }
 }

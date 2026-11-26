@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <print>
@@ -19,6 +20,9 @@ namespace {
 constexpr std::uint32_t width = 32;
 constexpr std::uint32_t height = 24;
 constexpr std::size_t valueCount = std::size_t{width} * height * 3;
+constexpr double edgeWeight = 1.2;
+constexpr double edgeEpsilon = 1e-3;
+constexpr std::array<double, 3> luminance{0.2126, 0.7152, 0.0722};
 
 struct LossBench {
     Device* device = nullptr;
@@ -27,6 +31,7 @@ struct LossBench {
     Buffer<uint> target;
     Buffer<float> gradient;
     Readback<float> gradientReadback;
+    float3 shift{};
 
     std::expected<void, Error> open(Device& opened, const Training::LossKind kind) {
         device = &opened;
@@ -40,7 +45,7 @@ struct LossBench {
     std::expected<double, std::string> evaluate(const std::vector<float>& values, std::vector<float>* gradients) {
         CommandList list(*device);
         list.upload(image, std::span<const float>(values));
-        loss.record(list, image.getPtr(), target.getPtr(), gradient.getPtr(), width, height);
+        loss.record(list, image.getPtr(), target.getPtr(), gradient.getPtr(), width, height, shift);
         loss.recordReadback(list);
         if (gradients)
             list.download(gradient, gradientReadback);
@@ -84,25 +89,52 @@ double getCpuLoss(const std::vector<float>& values, const Core::Image& reference
     const double count = static_cast<double>(values.size());
     if (kind == Training::LossKind::L2)
         return squares / count;
-    return 0.8 * l1 / count + 0.2 * (1.0 - Core::getSsim(toImage(values), reference));
+    const double l1Ssim = 0.8 * l1 / count + 0.2 * (1.0 - Core::getSsim(toImage(values), reference));
+    if (kind != Training::LossKind::L1SsimEdges)
+        return l1Ssim;
+    const auto residual = [&](const std::uint32_t x, const std::uint32_t y) {
+        double sum = 0.0;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const std::size_t index = (std::size_t{y} * width + x) * 3 + channel;
+            sum += luminance[channel] * (double{values[index]} - targets[index]);
+        }
+        return sum;
+    };
+    double edges = 0.0;
+    for (std::uint32_t y = 1; y + 1 < height; ++y)
+        for (std::uint32_t x = 1; x + 1 < width; ++x) {
+            const double gx = (residual(x + 1, y - 1) + 2.0 * residual(x + 1, y) + residual(x + 1, y + 1) - residual(x - 1, y - 1) - 2.0 * residual(x - 1, y)
+                               - residual(x - 1, y + 1))
+                              / 8.0;
+            const double gy = (residual(x - 1, y + 1) + 2.0 * residual(x, y + 1) + residual(x + 1, y + 1) - residual(x - 1, y - 1) - 2.0 * residual(x, y - 1)
+                               - residual(x + 1, y - 1))
+                              / 8.0;
+            edges += std::sqrt(gx * gx + edgeEpsilon * edgeEpsilon) + std::sqrt(gy * gy + edgeEpsilon * edgeEpsilon) - 2.0 * edgeEpsilon;
+        }
+    return l1Ssim + edgeWeight * edges / (2.0 * (width - 2) * (height - 2));
 }
 
-Result testKind(Device& device, const Training::LossKind kind, const std::string_view name) {
+//! A shift tests the background of the target: the alpha of each pixel is random, and the reference shows the target over the shifted background.
+Result testKind(Device& device, const Training::LossKind kind, const std::string_view name, const float3 shift = {}) {
+    const bool shifted = shift.x != 0.0f || shift.y != 0.0f || shift.z != 0.0f;
     std::mt19937 random(7);
     std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
     std::vector<float> values(valueCount);
     std::vector<uint> packed(valueCount / 3);
     Core::Image reference(width, height);
     for (std::size_t pixel = 0; pixel < packed.size(); ++pixel) {
-        packed[pixel] = 0xff000000u;
+        const uint alpha = shifted ? static_cast<uint>(random() % 256) : 255u;
+        packed[pixel] = alpha << 24;
         for (std::size_t channel = 0; channel < 3; ++channel) {
             const auto byte = static_cast<uint>(random() % 256);
             packed[pixel] |= byte << (8 * channel);
-            reference.getPixels()[pixel * 3 + channel] = static_cast<float>(byte) / 255.0f;
+            const float transparency = 1.0f - static_cast<float>(alpha) / 255.0f;
+            reference.getPixels()[pixel * 3 + channel] = static_cast<float>(byte) / 255.0f + transparency * (&shift.x)[channel];
             values[pixel * 3 + channel] = std::clamp(reference.getPixels()[pixel * 3 + channel] + 0.3f * (uniform(random) - 0.5f), 0.0f, 1.0f);
         }
     }
     LossBench bench;
+    bench.shift = shift;
     if (Result opened = check(bench.open(device, kind)); !opened)
         return opened;
     if (Result uploaded = check(bench.target.upload(packed)); !uploaded)
@@ -156,7 +188,9 @@ Result testKind(Device& device, const Training::LossKind kind, const std::string
     std::println("{}: {} entries, largest |gradient| {:.3e}", name, checked, maxGradient);
     std::println("{}: against GPU finite differences (h = {}): max abs error {:.3e}, max relative error {:.3e}", name, gpuStep, gpuError, gpuRelative);
     std::println("{}: against CPU double finite differences (h = {}): max abs error {:.3e}, max relative error {:.3e}", name, cpuStep, cpuError, cpuRelative);
-    if (std::abs(*value - cpuValue) > 1e-5 || cpuRelative > 1e-3 || gpuRelative > 2e-2)
+    //! The float step of the GPU differences is much larger than the Charbonnier epsilon of the edge term, so only the CPU differences check it.
+    const bool gpuChecked = kind != Training::LossKind::L1SsimEdges;
+    if (std::abs(*value - cpuValue) > 1e-5 || cpuRelative > 1e-3 || (gpuChecked && gpuRelative > 2e-2))
         return std::unexpected(std::format("{} differs from the reference", name));
     return {};
 }
@@ -165,6 +199,10 @@ Result testKind(Device& device, const Training::LossKind kind, const std::string
 
 Result testLoss(Device& device) {
     if (Result result = testKind(device, Training::LossKind::L1Ssim, "L1Ssim"); !result)
+        return result;
+    if (Result result = testKind(device, Training::LossKind::L1SsimEdges, "L1SsimEdges"); !result)
+        return result;
+    if (Result result = testKind(device, Training::LossKind::L1SsimEdges, "L1SsimEdges shifted", {0.2f, -0.1f, 0.3f}); !result)
         return result;
     return testKind(device, Training::LossKind::L2, "L2");
 }

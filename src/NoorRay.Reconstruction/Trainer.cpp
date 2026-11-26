@@ -25,6 +25,8 @@ constexpr std::chrono::milliseconds liveInterval{150};
 constexpr int evaluateEvery = 1000;
 constexpr std::size_t evaluatedViews = 3;
 constexpr int statisticsEvery = 100;
+//! The cap of the methods that add Gaussians up to it, as 3DGS MCMC; a photo scan of one object fits in it.
+constexpr std::uint32_t maxGaussians = 1000000;
 
 double getMilliseconds(const Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -242,7 +244,7 @@ std::expected<DiffRenderer::Scenes::Dataset, std::string> Trainer::loadFolder(co
     if (!colmap)
         return std::unexpected(std::format("COLMAP failed: {}", colmap.error().message));
     setStage(Stage::Loading, "Loading the photographs", 0.0f);
-    return DiffRenderer::Scenes::loadColmap(colmap->sparse, colmap->images, {});
+    return DiffRenderer::Scenes::loadColmap(colmap->sparse, colmap->images, {}, {});
 }
 
 bool Trainer::load(const std::stop_token token, const std::filesystem::path& photos) {
@@ -308,6 +310,7 @@ bool Trainer::openMethod(const std::string& id, const int iterations) {
     }
     DiffRenderer::Methods::Settings settings;
     settings.iterations = iterations;
+    settings.maxGaussians = maxGaussians;
     if (std::expected<void, NoorRHI::Error> opened = method->open(*device, *dataset, settings); !opened) {
         method = nullptr;
         setStage(Stage::Ready, std::format("The method {} does not open: {}", id, opened.error().message), 1.0f);

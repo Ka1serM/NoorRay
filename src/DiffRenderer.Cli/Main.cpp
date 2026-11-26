@@ -17,11 +17,12 @@
 #include "DiffRenderer/Methods/Catalog.h"
 #include "DiffRenderer/Methods/GaussianPly.h"
 #include "DiffRenderer/Scenes/Dataset.h"
+#include "DiffRenderer/Scenes/Orbit.h"
 #include "DiffRenderer/Training/Comparison.h"
 #include "DiffRenderer/Training/ComparisonReport.h"
 #include "DiffRenderer/Training/Loss.h"
-#include "DiffRenderer/Training/Targets.h"
 #include "DiffRenderer/Training/Report.h"
+#include "DiffRenderer/Training/Targets.h"
 
 namespace {
 
@@ -40,12 +41,16 @@ struct Options {
     std::filesystem::path output;
     std::optional<std::filesystem::path> colmap;
     std::optional<std::filesystem::path> ply;
+    std::optional<std::filesystem::path> renders;
+    std::uint32_t renderCount = 72;
+    bool renderViews = false;
     std::uint32_t maxGaussians = 0;
     std::uint32_t shDegree = 3;
     bool list = false;
 };
 
 constexpr int progressInterval = 100;
+constexpr std::uint32_t maxRenderSize = 1024;
 
 constexpr std::string_view usage =
     "usage: diffrenderer [--list] [--algorithm <id>|all]... [--iterations <n>] [--seed <n>] [--learning-rate-scale <x>]\n"
@@ -54,7 +59,8 @@ constexpr std::string_view usage =
     "       diffrenderer --scenario <dataset id> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
     "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--out <folder>]\n"
     "       diffrenderer --colmap <folder with sparse/0, images and normals> --ply <file.ply> [--method <id>] [--iterations <n>]\n"
-    "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>]";
+    "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>]\n"
+    "                    [--renders <folder> [--render-count <n>] [--render-views]]";
 
 template <class T>
 std::optional<T> parse(const std::string_view text) {
@@ -75,6 +81,10 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
         }
         if (name == "--no-boundary-term") {
             options.settings.boundaryTerm = false;
+            continue;
+        }
+        if (name == "--render-views") {
+            options.renderViews = true;
             continue;
         }
         if (index + 1 >= count)
@@ -110,6 +120,10 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
         }
         if (name == "--ply") {
             options.ply = value;
+            continue;
+        }
+        if (name == "--renders") {
+            options.renders = value;
             continue;
         }
         bool parsed = false;
@@ -149,6 +163,10 @@ std::expected<Options, std::string> parseOptions(const int count, char** argumen
             const std::optional<std::uint32_t> degree = parse<std::uint32_t>(value);
             parsed = degree && *degree <= 3;
             options.shDegree = degree.value_or(0);
+        } else if (name == "--render-count") {
+            const std::optional<std::uint32_t> renderCount = parse<std::uint32_t>(value);
+            parsed = renderCount && *renderCount > 0;
+            options.renderCount = renderCount.value_or(0);
         } else {
             return std::unexpected(std::format("unknown option {}", name));
         }
@@ -264,6 +282,44 @@ int runScenario(const Options& options) {
     return 0;
 }
 
+std::expected<void, std::string> writeRender(Methods::Method& method, const Scenes::Camera& camera, const Core::Image::Encoding encoding, Core::Image& image,
+                                             const std::filesystem::path& path) {
+    if (image.getWidth() != camera.width || image.getHeight() != camera.height)
+        image = Core::Image(camera.width, camera.height);
+    image.setEncoding(encoding);
+    if (std::expected<void, NoorRHI::Error> rendered = method.render(camera, image); !rendered)
+        return std::unexpected(std::format("{} does not render: {}", path.string(), rendered.error().message));
+    return Core::savePng(image, path);
+}
+
+std::expected<void, std::string> writeRenders(Methods::Method& method, const Scenes::Dataset& dataset, const Options& options) {
+    const std::filesystem::path& folder = *options.renders;
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    if (error)
+        return std::unexpected(std::format("{} cannot be created: {}", folder.string(), error.message()));
+    const std::expected<std::vector<Scenes::Camera>, std::string> orbit = Scenes::makeOrbit(dataset, options.renderCount, maxRenderSize);
+    if (!orbit)
+        return std::unexpected(orbit.error());
+    Core::Image image;
+    const Core::Image::Encoding encoding = dataset.train.front().image.getEncoding();
+    for (std::size_t index = 0; index < orbit->size(); ++index)
+        if (std::expected<void, std::string> written = writeRender(method, (*orbit)[index], encoding, image, folder / std::format("orbit_{:03}.png", index));
+            !written)
+            return written;
+    if (!options.renderViews)
+        return {};
+    for (const Scenes::View& view : dataset.train) {
+        std::string name = std::filesystem::path(view.name).replace_extension().generic_string();
+        std::ranges::replace(name, '/', '_');
+        if (std::expected<void, std::string> written =
+                writeRender(method, view.camera, view.image.getEncoding(), image, folder / std::format("view_{}.png", name));
+            !written)
+            return written;
+    }
+    return {};
+}
+
 //! Trains one method on all views of a COLMAP folder without a test split and writes the Gaussians, as a pipeline calls it.
 int trainColmap(const Options& options) {
     const std::filesystem::path& folder = *options.colmap;
@@ -276,8 +332,8 @@ int trainColmap(const Options& options) {
         std::println(stderr, "{}", dataset.error());
         return 1;
     }
-    if (options.methods.size() > 1 || !options.ply) {
-        std::println(stderr, "--colmap trains one method and needs --ply\n{}", usage);
+    if (options.methods.size() > 1 || !options.ply || (options.renderViews && !options.renders)) {
+        std::println(stderr, "--colmap trains one method and needs --ply, and --render-views needs --renders\n{}", usage);
         return 2;
     }
     const Methods::Catalog catalog;
@@ -348,6 +404,13 @@ int trainColmap(const Options& options) {
         return 1;
     }
     std::println("wrote {} Gaussians to {}", (*gaussians)->opacities.size(), options.ply->string());
+    if (!options.renders)
+        return 0;
+    if (std::expected<void, std::string> written = writeRenders(*method, *dataset, options); !written) {
+        std::println(stderr, "{}", written.error());
+        return 1;
+    }
+    std::println("wrote the renders to {}", options.renders->string());
     return 0;
 }
 

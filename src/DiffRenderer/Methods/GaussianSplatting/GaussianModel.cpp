@@ -21,6 +21,8 @@ constexpr float shC0 = 0.28209479177387814f;
 constexpr std::uint32_t shCount = 16;
 constexpr float startOpacity = 0.1f;
 constexpr float refinedStartOpacity = 0.5f;
+//! The MCMC preset of gsplat and LichtFeld Studio starts at a tenth of the neighbour distance; full size outliers near the cameras hide the subject.
+constexpr float refinedStartScale = 0.1f;
 constexpr float minSquaredDistance = 1e-7f;
 constexpr float positionLearningRate = 1.6e-4f;
 constexpr float positionFinalLearningRate = 1.6e-6f;
@@ -148,19 +150,20 @@ std::expected<void, Error> GaussianModel::openWorkBuffers(const std::uint32_t ch
 std::expected<void, Error> GaussianModel::upload(const Scenes::Dataset& dataset) {
     const std::span<const float3> positions = dataset.points.positions;
     const std::vector<float> squaredDistances = getMeanSquaredNeighbourDistances(positions);
+    const bool refinedVariant = variant == SplattingVariant::Refined;
     std::array<std::vector<float>, GroupCount> values;
     for (std::size_t group = 0; group < GroupCount; ++group)
         values[group].assign(std::size_t{count} * strides[group], 0.0f);
     for (std::size_t index = 0; index < count; ++index) {
         const float3 position = positions[index];
         const float3 color = dataset.points.colors[index];
-        const float logScale = std::log(std::sqrt(std::max(squaredDistances[index], minSquaredDistance)));
+        const float logScale = std::log(std::sqrt(std::max(squaredDistances[index], minSquaredDistance)) * (refinedVariant ? refinedStartScale : 1.0f));
         for (std::size_t axis = 0; axis < 3; ++axis) {
             values[Means][index * 3 + axis] = (&position.x)[axis];
             values[FeaturesDc][index * 3 + axis] = ((&color.x)[axis] - 0.5f) / shC0;
             values[Scales][index * 3 + axis] = logScale;
         }
-        values[Opacities][index] = getLogit(variant == SplattingVariant::Refined ? refinedStartOpacity : startOpacity);
+        values[Opacities][index] = getLogit(refinedVariant ? refinedStartOpacity : startOpacity);
         values[Rotations][index * 4] = 1.0f;
     }
     CommandList list(*device);

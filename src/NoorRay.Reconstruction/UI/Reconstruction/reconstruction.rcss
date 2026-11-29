@@ -35,30 +35,18 @@
 
 .recon-stats { display: flex; flex-wrap: wrap; gap: 12dp 20dp; padding: 10dp 12dp; border-radius: 8dp; background-color: #0f0f0f; }
 
-/*! The training chart: the loss on a log scale on the left axis and the test PSNR on the right axis, over the iterations */
+/*! The training charts: the loss on a log scale with its smoothing, and the test PSNR on a scale of its own. */
 .recon-chart { display: flex; flex-direction: column; gap: 6dp; margin-top: 8dp; padding: 10dp 12dp; border-radius: 8dp; background-color: #0f0f0f; }
 
-.recon-chart-legend { display: flex; align-items: center; gap: 6dp; font-size: 11dp; color: #a1a1a1; }
+.recon-chart-head { display: flex; align-items: center; gap: 8dp; font-size: 11dp; color: #a1a1a1; }
 
-.recon-chart-key { width: 10dp; height: 2dp; border-radius: 1dp; }
+.recon-chart-head input[type=range] { flex: 0 1 120dp; }
 
-.recon-chart-key.loss { background-color: #4fa3ff; }
+.recon-chart-number { width: 28dp; text-align: right; }
 
-.recon-chart-key.psnr { margin-left: 8dp; background-color: #f5a524; }
+.recon-chart line-chart { height: 160dp; }
 
-.recon-chart-body { display: flex; gap: 8dp; height: 140dp; }
-
-.recon-chart-axis { flex: 0 0 auto; display: flex; flex-direction: column; justify-content: space-between; width: 48dp; font-size: 10dp; color: #fafafa59; }
-
-.recon-chart-axis.left { text-align: right; }
-
-.recon-chart-area { position: relative; flex: 1 1 0; min-width: 0; }
-
-.recon-chart-plot { display: block; width: 100%; height: 100%; }
-
-.recon-chart-empty { position: absolute; left: 0; right: 0; top: 60dp; text-align: center; font-size: 11dp; color: #fafafa59; }
-
-.recon-chart-iterations { display: flex; justify-content: space-between; margin: 0 56dp; font-size: 10dp; color: #fafafa59; }
+.recon-chart-empty { text-align: center; font-size: 11dp; color: #737373; }
 
 .recon-views { display: flex; align-items: center; gap: 8dp; }
 
@@ -85,3 +73,14 @@
 .recon-slider { height: 6dp; border-radius: 3dp; background-color: #1d1d1d; }
 
 .recon-slider .slider-fill { border-radius: 3dp; }
+
+@media (theme: light) {
+    .recon-state, .recon-method-name, .recon-dataset-name, .recon-view { color: #0a0a0a; }
+    .recon-method-detail, .recon-dataset-kind, .recon-root, .recon-chart-head { color: #737373; }
+    .recon-bar, .recon-slider { background-color: #e5e5e5; }
+    .recon-bar-fill { background-color: #171717; }
+    .recon-method { border-color: #e5e5e5; background-color: #ffffff; }
+    .recon-method:hover, .recon-method.on, .recon-dataset:hover, .recon-dataset.on, .recon-stats, .recon-chart { background-color: #f5f5f5; }
+    .recon-method.on { border-color: #171717; }
+    .recon-state.failed { color: #e7000b; }
+}

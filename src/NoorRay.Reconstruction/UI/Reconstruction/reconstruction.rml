@@ -2,7 +2,8 @@
 <head>
     <title>Differentiable Rendering</title>
     <link type="text/rcss" href="/UI/RmlKit/Styles/window-buttons.rcss"/>
-    <link type="text/rcss" href="/UI/Styles/theme.rcss"/>
+    <link type="text/template" href="/UI/RmlKit/Templates/window-buttons-start.rml"/>
+    <link type="text/template" href="/UI/RmlKit/Templates/window-buttons-end.rml"/>
     <link type="text/rcss" href="/UI/Styles/noorray.rcss"/>
     <link type="text/rcss" href="/UI/Platform/WindowButtons/style.rcss"/>
     <link type="text/rcss" href="reconstruction.rcss"/>
@@ -11,14 +12,10 @@
     <div class="tool-window">
         <div class="float-header">
             <div class="window-drag-region"></div>
-            <div class="window-buttons start" data-if="windowButtons &amp;&amp; windowButtonsStart.size &gt; 0" data-class-windows="windowButtonStyle == 'windows'" data-class-gnome="windowButtonStyle == 'gnome'" data-class-kde="windowButtonStyle == 'kde'" data-class-macos="windowButtonStyle == 'macos'" data-class-gtk="windowButtonStyle == 'gtk'" data-class-backdrop="!windowFocused" data-class-maximized="windowMaximized">
-                <button class="title-button" data-for="button : windowButtonsStart" data-class-close="button == 'close'" data-class-minimize="button == 'minimize'" data-class-maximize="button == 'maximize'" data-event-click="windowButton(button)"><svg data-attr-src="'/UI/RmlKit/Icons/window-' + (windowButtonStyle == 'gtk' ? 'gnome' : windowButtonStyle) + '-' + (button == 'maximize' &amp;&amp; windowMaximized ? 'restore' : button) + '.svg'"/></button>
-            </div>
+            <template src="rmlkit-window-buttons-start"/>
             <div class="float-handle"><div class="grip"></div></div>
             <span class="float-title clip">Differentiable Rendering</span>
-            <div class="window-buttons end" data-if="windowButtons &amp;&amp; windowButtonsEnd.size &gt; 0" data-class-windows="windowButtonStyle == 'windows'" data-class-gnome="windowButtonStyle == 'gnome'" data-class-kde="windowButtonStyle == 'kde'" data-class-macos="windowButtonStyle == 'macos'" data-class-gtk="windowButtonStyle == 'gtk'" data-class-backdrop="!windowFocused" data-class-maximized="windowMaximized">
-                <button class="title-button" data-for="button : windowButtonsEnd" data-class-close="button == 'close'" data-class-minimize="button == 'minimize'" data-class-maximize="button == 'maximize'" data-event-click="windowButton(button)"><svg data-attr-src="'/UI/RmlKit/Icons/window-' + (windowButtonStyle == 'gtk' ? 'gnome' : windowButtonStyle) + '-' + (button == 'maximize' &amp;&amp; windowMaximized ? 'restore' : button) + '.svg'"/></button>
-            </div>
+            <template src="rmlkit-window-buttons-end"/>
         </div>
         <div class="float-body recon-body">
             <div class="recon-column">
@@ -69,17 +66,12 @@
                     <div class="meta-item"><p class="meta-label">Primitives</p><p class="meta-value">{{ recon.primitives }}</p></div>
                 </div>
 
-                <div class="recon-chart" data-class-empty="!recon.hasHistory">
-                    <div class="recon-chart-legend"><span class="recon-chart-key loss"></span><span>Loss (log)</span><span class="recon-chart-key psnr" data-if="recon.hasPsnr"></span><span data-if="recon.hasPsnr">Test PSNR</span></div>
-                    <div class="recon-chart-body">
-                        <div class="recon-chart-axis left"><p>{{ recon.hasHistory ? recon.lossHigh : '' }}</p><p>{{ recon.hasHistory ? recon.lossLow : '' }}</p></div>
-                        <div class="recon-chart-area">
-                            <trainingchart class="recon-chart-plot"/>
-                            <p class="recon-chart-empty" data-if="!recon.hasHistory">The loss shows here while the method trains.</p>
-                        </div>
-                        <div class="recon-chart-axis right"><p>{{ recon.hasPsnr ? recon.psnrHigh : '' }}</p><p>{{ recon.hasPsnr ? recon.psnrLow : '' }}</p></div>
-                    </div>
-                    <div class="recon-chart-iterations"><p>0</p><p>{{ recon.iterationSpan }} it</p></div>
+                <div class="recon-chart">
+                    <div class="recon-chart-head"><span>Loss</span><span class="ml-auto">Smoothing</span><input type="range" min="0" max="0.99" step="0.01" data-value="recon.smoothing"/><span class="recon-chart-number">{{ recon.smoothing | format(2) }}</span></div>
+                    <line-chart id="recon-loss" scale="log" data-attr-smoothing="recon.smoothing"/>
+                    <p class="recon-chart-empty" data-if="!recon.hasHistory">The loss shows here while the method trains.</p>
+                    <div class="recon-chart-head" data-style-display="recon.hasPsnr ? 'flex' : 'none'"><span>Test PSNR in dB</span></div>
+                    <line-chart id="recon-psnr" data-style-display="recon.hasPsnr ? 'block' : 'none'"/>
                 </div>
 
                 <p class="recon-section">Scene</p>

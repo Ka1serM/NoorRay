@@ -9,6 +9,7 @@ void bind(Rml::DataModelConstructor& model, OutlinerModel& state) {
         handle.RegisterMember("kind", &OutlinerRow::kind);
         handle.RegisterMember("icon", &OutlinerRow::icon);
         handle.RegisterMember("depth", &OutlinerRow::depth);
+        handle.RegisterMember("guides", &OutlinerRow::guides);
         handle.RegisterMember("parent", &OutlinerRow::parent);
         handle.RegisterMember("expanded", &OutlinerRow::expanded);
         handle.RegisterMember("selected", &OutlinerRow::selected);

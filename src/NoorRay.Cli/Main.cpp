@@ -309,7 +309,8 @@ std::expected<void, Error> openDevice(NoorRHI::Device& device) {
     return NoorRay::Core::check(device.open({.enableValidation = std::getenv("NOORRAY_VALIDATION") != nullptr,
                                              .applicationName = "NoorRay",
                                              .extensions = &extensions,
-                                             .pipelineDirectory = *cache}));
+                                             .pipelineDirectory = *cache,
+                                             .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
 }
 
 //! Renders the material previews of a scene the way the app does and writes each film as <index>-<material name>.exr.
@@ -407,7 +408,7 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
             if (times.size() == steadyFrame(options.samples))
                 profiler.clear();
         }
-    } while (rendersRealtime(options) ? ++frames < options.samples : !session.getRenderer().isComplete());
+    } while (rendersRealtime(options) ? ++frames < options.samples || session.getGpuScene().isBaking() : !session.getRenderer().isComplete());
     session.getRenderer().setProfiler(nullptr);
     if (options.dlssRrDump)
         if (auto closed = fixture.close(session.getRenderer().getDlssRr()); !closed)

@@ -107,6 +107,8 @@ private:
         Rml::Vector2f pan;
         float zoom = 1.0f;
         float density = 1.0f;
+        //! The text colour of the theme, which the frames take with a low alpha.
+        Rml::Colourb ink;
         bool operator==(const GeometryKey&) const = default;
     };
 

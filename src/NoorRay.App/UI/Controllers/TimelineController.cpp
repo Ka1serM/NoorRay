@@ -167,9 +167,12 @@ void TimelineController::show() {
     const int labels = std::max(1, static_cast<int>(rulerWidth / labelSpacing));
     const int major = labelStep(span, labels);
     const int minor = tickStep(major, rulerWidth / static_cast<float>(span));
+    //! RmlUi updates the bindings of a removed data-for copy in the update that removes it, so the list hides the marks it no longer needs.
+    const std::size_t previous = timeline.ticks.size();
     timeline.ticks.clear();
     for (int frame = (timeline.start + minor - 1) / minor * minor; frame <= timeline.end; frame += minor)
         timeline.ticks.push_back({frame, place(frame), frame % major == 0});
+    timeline.ticks.resize(std::max(previous, timeline.ticks.size()), {.shown = false});
     model.dirty("timeline");
     applyFrame();
 }

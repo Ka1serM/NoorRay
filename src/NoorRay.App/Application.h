@@ -31,6 +31,9 @@ public:
     Application();
     ~Application() override;
 
+    //! The splat renderer draws with indirect arguments, and the scenes need the large buffers and textures of the adapter.
+    static constexpr NoorRHI::DeviceNeeds deviceNeeds{.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true};
+
     std::expected<void, RmlKit::Core::Error> startup() override;
     std::expected<void, RmlKit::Core::Error> shutdown() override;
 

@@ -12,6 +12,7 @@
 #include <variant>
 
 #include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/Input.h>
 
 #include "NoorRay.App/UI/Controllers/InspectorController.h"
 #include "NoorRay.App/UI/Controllers/MaterialController.h"
@@ -32,20 +33,18 @@ namespace {
 
 using RmlKit::UI::ReportLevel;
 
-//! The browser build has no USD. There the picker takes a scene together with the files it refers to (.bin, .mtl, textures, includes).
+//! In the browser the picker takes a scene together with the files it refers to (.bin, .mtl, textures).
 #if PLATFORM_WEB
 constexpr std::array sceneFilters{
-    RmlKit::UI::FileFilter{"All scenes", "nrs;gltf;glb;obj;ply;pbrt;hdr;exr"},
+    RmlKit::UI::FileFilter{"All scenes", "nrs;gltf;glb;obj;ply;hdr;exr"},
 };
 #else
 constexpr std::array sceneFilters{
-    RmlKit::UI::FileFilter{"All scenes", "nrs;usd;usda;usdc;usdz;gltf;glb;obj;ply;pbrt;hdr;exr"},
+    RmlKit::UI::FileFilter{"All scenes", "nrs;gltf;glb;obj;ply;hdr;exr"},
     RmlKit::UI::FileFilter{"NoorRay scene", "nrs"},
-    RmlKit::UI::FileFilter{"USD", "usd;usda;usdc;usdz"},
     RmlKit::UI::FileFilter{"glTF", "gltf;glb"},
     RmlKit::UI::FileFilter{"Wavefront OBJ", "obj"},
     RmlKit::UI::FileFilter{"Gaussian splats", "ply"},
-    RmlKit::UI::FileFilter{"PBRT", "pbrt"},
     RmlKit::UI::FileFilter{"HDRI environment", "hdr;exr"},
 };
 #endif
@@ -239,6 +238,7 @@ SceneController::SceneController(RmlKit::UI::Model& model, AppModel& app, SDL_Wi
     model.bindEvent("viewportFrame", &SceneController::onFrame, this);
     model.bindEvent("edit", &SceneController::onEdit, this);
     model.bindEvent("outlinerToggle", &SceneController::onToggle, this);
+    model.bindEvent("outlinerKey", &SceneController::onKey, this);
     model.bindEvent("outlinerDragMove", &SceneController::onDragMove, this);
     model.bindEvent("outlinerDragOut", &SceneController::onDragOut, this);
     model.bindEvent("outlinerDrop", &SceneController::onDrop, this);
@@ -248,7 +248,7 @@ SceneController::SceneController(RmlKit::UI::Model& model, AppModel& app, SDL_Wi
     model.bindEvent("materialSelect", &SceneController::onSelectMaterial, this);
     model.bindEvent("materialEdit", &SceneController::onEditMaterial, this);
     materials.renamed = [this] { showMaterials(); };
-    viewports.getEvents().fileDrop = [this](std::filesystem::path path) { openFile(path, false); };
+    viewports.getEvents().fileDrop = [this](const std::filesystem::path& path) { openFile(path, false); };
     viewports.getEvents().pick = [this](const Session::PickResult& picked) { select(picked); };
     viewports.getEvents().selection = [this] { return this->inspector.getSelection(); };
     viewports.getEvents().select = [this](const Selection& selected) {
@@ -264,7 +264,7 @@ SceneController::SceneController(RmlKit::UI::Model& model, AppModel& app, SDL_Wi
 }
 
 void SceneController::chooseFile(const bool replace) {
-    RmlKit::UI::FileDialog::openFile(window, sceneFilters, scenePath.parent_path(), [this, replace](std::filesystem::path path) {
+    RmlKit::UI::FileDialog::openFile(window, sceneFilters, scenePath.parent_path(), [this, replace](const std::filesystem::path& path) {
         if (!path.empty())
             openFile(path, replace);
     });
@@ -312,7 +312,7 @@ void SceneController::openEnvironment(const std::filesystem::path& path) {
 
 void SceneController::onImportEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
     RmlKit::UI::Model::requireNoArguments(arguments, "environmentImport");
-    RmlKit::UI::FileDialog::openFile(window, environmentFilters, scenePath.parent_path(), [this](std::filesystem::path path) {
+    RmlKit::UI::FileDialog::openFile(window, environmentFilters, scenePath.parent_path(), [this](const std::filesystem::path& path) {
         if (!path.empty())
             openEnvironment(path);
     });
@@ -498,6 +498,45 @@ void SceneController::onToggle(Rml::DataModelHandle, Rml::Event& event, const Rm
     refresh();
 }
 
+//! The arrow keys walk the tree as in the kit tree: Up and Down move the selection, Right opens a row, Left closes it or goes to its parent.
+void SceneController::onKey(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerKey");
+    const std::optional<Scene::NodeHandle> primary = selectedNodes.primary();
+    const auto found = primary ? std::ranges::find(rowNodes, *primary) : rowNodes.end();
+    if (found == rowNodes.end())
+        return;
+    const auto row = static_cast<std::size_t>(found - rowNodes.begin());
+    const OutlinerRow& shown = app.outliner.rows[row];
+    const std::uint64_t key = nodeKey(rowNodes[row]);
+    std::size_t target = row;
+    switch (event.GetParameter<int>("key_identifier", Rml::Input::KI_UNKNOWN)) {
+    case Rml::Input::KI_UP:
+        target = row == 0 ? 0 : row - 1;
+        break;
+    case Rml::Input::KI_DOWN:
+        target = std::min(row + 1, rowNodes.size() - 1);
+        break;
+    case Rml::Input::KI_RIGHT:
+        if (shown.parent)
+            collapsedNodes.erase(key);
+        break;
+    case Rml::Input::KI_LEFT:
+        if (shown.parent && shown.expanded)
+            collapsedNodes.insert(key);
+        else if (shown.depth > 0)
+            while (app.outliner.rows[target].depth >= shown.depth)
+                --target;
+        break;
+    default:
+        return;
+    }
+    event.StopPropagation();
+    editList = EditList::Objects;
+    selectedNodes.selectOnly(rowNodes[target]);
+    showSelection();
+    refresh();
+}
+
 void SceneController::onDragMove(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
     RmlKit::UI::Model::requireNoArguments(arguments, "outlinerDragMove");
     showDropTarget(findDropTarget(event));
@@ -583,8 +622,7 @@ void SceneController::dropMaterial(const int material, const Scene::NodeHandle t
     setSlotMaterial(target, slot, session.getScene().getMaterials().keyAt(static_cast<std::uint32_t>(material)));
 }
 
-//! Slots belong to the mesh, as in Blender, so a mesh shared by several objects changes in all of them; an object material is first spread over the slots. Slot
-//! -1 is every slot, and an empty material empties the slot.
+//! Slots belong to the mesh, as in Blender, so all its objects change; an object material first spreads over the slots, -1 is every slot, empty empties it.
 void SceneController::setSlotMaterial(const Scene::NodeHandle target, const int slot, const Scene::MaterialHandle material) {
     Scene::Scene& scene = session.getScene();
     const Scene::Node* node = scene.find(target);
@@ -861,6 +899,7 @@ bool SceneController::addRows(const Scene::NodeHandle handle, const int depth) {
     const bool filtering = !app.outliner.filter.empty();
     OutlinerRow row = describe(scene, *node);
     row.depth = depth;
+    row.guides.assign(static_cast<std::size_t>(depth), 0);
     row.parent = !node->children.empty();
     row.expanded = filtering || !collapsedNodes.contains(nodeKey(handle));
     row.selected = selectedNodes.contains(handle);

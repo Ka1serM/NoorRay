@@ -7,6 +7,7 @@ void bind(Rml::DataModelConstructor& model, TimelineModel& state) {
         handle.RegisterMember("frame", &TimelineTick::frame);
         handle.RegisterMember("position", &TimelineTick::position);
         handle.RegisterMember("major", &TimelineTick::major);
+        handle.RegisterMember("shown", &TimelineTick::shown);
     }
     model.RegisterArray<std::vector<TimelineTick>>();
     auto timeline = model.RegisterStruct<TimelineModel>();

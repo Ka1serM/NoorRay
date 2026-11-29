@@ -59,6 +59,7 @@ private:
     void onFrame(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
     void onEdit(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
     void onToggle(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
+    void onKey(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
     void onDragMove(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
     void onDragOut(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
     void onDrop(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);

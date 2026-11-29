@@ -20,7 +20,10 @@ foreach(submodule ${submodules})
     endif()
 endforeach()
 
-add_subdirectory(NoorRHI EXCLUDE_FROM_ALL)
+#! The app shares the NoorRHI of RmlKit.
+if(NOT TARGET NoorRHI::NoorRHI)
+    add_subdirectory(NoorRHI EXCLUDE_FROM_ALL)
+endif()
 
 #! OpenDLSS-RR is a plain Vulkan library: it borrows the device of NoorRHI and records into its command buffers.
 if(NOORRAY_OPENDLSS_RR)
@@ -29,10 +32,6 @@ if(NOORRAY_OPENDLSS_RR)
     endif()
     set(SLANGC "${NOORRHI_SLANGC}")
     add_external_subdirectory(OpenDLSS-RR)
-endif()
-
-if(NOORRAY_BUILD_APP)
-    add_subdirectory(RmlKit EXCLUDE_FROM_ALL)
 endif()
 
 add_library(stb INTERFACE)
@@ -70,16 +69,6 @@ target_include_directories(rtxdi SYSTEM PUBLIC RTXDI/Include)
 target_compile_definitions(rtxdi PUBLIC RTXDI_COLOR_COMPONENTS=4)
 target_compile_features(rtxdi PRIVATE cxx_std_20)
 target_compile_options(rtxdi PRIVATE ${no_warnings})
-
-if(NOORRAY_USD_ROOT)
-    find_path(NOORRAY_USD_INCLUDE_DIR NAMES pxr/pxr.h PATHS "${NOORRAY_USD_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
-    find_library(NOORRAY_USD_LIBRARY NAMES usd_ms PATHS "${NOORRAY_USD_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
-    add_library(usd INTERFACE)
-    #! USD's work headers check this macro before they include the version header of oneTBB.
-    target_compile_definitions(usd INTERFACE TBB_INTERFACE_VERSION_MAJOR=12)
-    target_include_directories(usd SYSTEM INTERFACE "${NOORRAY_USD_INCLUDE_DIR}")
-    target_link_libraries(usd INTERFACE "${NOORRAY_USD_LIBRARY}")
-endif()
 
 #! NRD and FidelityFX stay unmodified upstream: NoorRay compiles their shaders with slangc itself, so their own builds, which need dxc and ShaderMake, are not used.
 set(nrd_options NRD_SUPPORTS_VIEWPORT_OFFSET=0 NRD_SUPPORTS_CHECKERBOARD=0 NRD_SUPPORTS_HISTORY_CONFIDENCE=0 NRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=0

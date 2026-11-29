@@ -8,9 +8,8 @@ target_compile_definitions(NoorRay.Reconstruction PRIVATE PRODUCT_NAME="NoorRay"
 target_include_directories(NoorRay.Reconstruction PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(NoorRay.Reconstruction PRIVATE NoorRay::NoorRay DiffRenderer::DiffRenderer RmlKit::RmlKit SDL3::SDL3-static)
 
-file(GLOB_RECURSE reconstruction_ui CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.rml" "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.rcss" "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.svg")
 set_property(GLOBAL APPEND PROPERTY NOORRAY_PLUGINS NoorRay.Reconstruction)
-set_property(GLOBAL APPEND PROPERTY NOORRAY_PLUGIN_RESOURCES ROOT "${CMAKE_CURRENT_SOURCE_DIR}" ${reconstruction_ui})
+set_property(GLOBAL APPEND PROPERTY NOORRAY_PLUGIN_FOLDERS "${CMAKE_CURRENT_SOURCE_DIR}")
 
 #! COLMAP 4 links only with the GCC that built it, so its bridge is an external project with that compiler.
 set(NOORRAY_COLMAP_CXX_COMPILER "g++-15" CACHE STRING "The C++ compiler that built the COLMAP libraries; the COLMAP bridge builds with it.")

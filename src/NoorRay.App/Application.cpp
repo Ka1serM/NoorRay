@@ -8,6 +8,7 @@
 #include "NoorRay/Render/Denoise/DenoiserPlugin.h"
 #include "NoorRay/Render/Upscale/DlssRr.h"
 #include "RmlKit/UI/Backend/Fatal.h"
+#include "RmlKit/UI/Main.h"
 
 namespace NoorRay::App {
 
@@ -20,7 +21,9 @@ const Render::DlssRrExtensions dlssRrExtensions;
 }
 
 Application::Application()
-    : RmlKit::UI::Application({.extensions = &dlssRrExtensions}), model(getModel()), app(model), inspector(model, app, session, viewports),
+    : RmlKit::UI::Application({.id = "dev.marcelk.noorray", .comment = "A spectral path tracer", .categories = "Graphics;3DGraphics;"},
+                              {.extensions = &dlssRrExtensions, .textSelection = false}),
+      model(getModel()), app(model), inspector(model, app, session, viewports),
       materials(model, app, getWindow(), session, viewports), nodeGraph(model, app, session, viewports, nodeGraphs),
       scene(model, app, getWindow(), session, viewports, inspector, materials, nodeGraph), renderSettings(model, app, session, viewports),
       status(model, app, session, viewports), timeline(model, app, *getContext().GetRootElement(), session, viewports) {
@@ -220,7 +223,10 @@ void Application::onViewportSourceLeave(Rml::DataModelHandle, Rml::Event&, const
 }
 
 RmlKit::UI::SecondaryWindow& Application::openWindow(const RmlKit::UI::WindowOptions& options) {
-    RmlKit::UI::SecondaryWindow& window = RmlKit::UI::Application::openWindow(options);
+    //! NoorRay is an editor, so its text does not select like a web page, also in the browser.
+    RmlKit::UI::WindowOptions editor = options;
+    editor.textSelection = false;
+    RmlKit::UI::SecondaryWindow& window = RmlKit::UI::Application::openWindow(editor);
     windowScrubs.emplace(&window, std::make_unique<NumberScrub>(*window.getContext().GetRootElement()));
     return window;
 }
@@ -255,4 +261,8 @@ void Application::windowClosed(RmlKit::UI::SecondaryWindow& window) {
     model.dirty("materialEditorOpen");
 }
 
+}
+
+int main(int argc, char** argv) {
+    return RmlKit::UI::run<NoorRay::App::Application>(argc, argv);
 }

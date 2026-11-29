@@ -7,11 +7,12 @@
 
 namespace NoorRay::App {
 
-//! A ruler mark: the frame, its place on the ruler in percent, and whether it carries a label.
+//! A ruler mark: the frame, its place on the ruler in percent, and whether it carries a label. A hidden mark only keeps its place in the list.
 struct TimelineTick {
     int frame = 0;
     float position = 0.0f;
     bool major = false;
+    bool shown = true;
 };
 
 //! The frame range and playback of the timeline. Opening an animated file sets the range and the rate; the frame drives the animation.

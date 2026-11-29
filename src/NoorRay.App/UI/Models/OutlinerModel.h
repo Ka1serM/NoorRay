@@ -14,6 +14,8 @@ struct OutlinerRow {
     Rml::String kind;
     Rml::String icon;
     int depth = 0;
+    //! One entry per level above the row, for the indent lines of the kit tree.
+    std::vector<int> guides;
     bool parent = false;
     bool expanded = false;
     bool selected = false;

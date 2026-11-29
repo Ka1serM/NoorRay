@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, rmlkit-web]
   workflow_dispatch:
 
 concurrency:
@@ -81,28 +81,12 @@ jobs:
           key: submodules-${{ runner.os }}-${{ steps.submodules.outputs.hash }}
           restore-keys: submodules-${{ runner.os }}-
 
-      # Dawn names some 70 Chromium repositories as submodules, and cloning all of them fails on chromium.googlesource.com.
-      # The recursion skips every Dawn (NoorRHI's own and the one in RmlKit's NoorRHI), and only the web build, which uses
-      # the WebGPU backend, checks out what NoorRHI's Dawn needs under Emscripten.
+      #! chromium.googlesource.com refuses some of its GitHub mirrors to the runners, so the Dawn dependencies that NoorRHI fetches at configure time come from GitHub.
       - name: Check out the submodules
         shell: bash
         run: |
-          git submodule update --init --depth 1 --jobs 8
-          git submodule foreach --recursive --quiet '
-            case "$displaypath" in
-              */external/dawn) ;;
-              *) git submodule update --init --depth 1 --jobs 8 ;;
-            esac'
-
-      - name: Check out the submodules of Dawn
-        if: matrix.platform == 'web'
-        shell: bash
-        # chromium.googlesource.com refuses some of its GitHub mirrors to the runners, so those come from GitHub.
-        run: |
           git config --global url.https://github.com/.insteadOf https://chromium.googlesource.com/external/github.com/
-          git -C external/NoorRHI/external/dawn submodule update --init --depth 1 --jobs 8 -- \
-            third_party/abseil-cpp third_party/jinja2 third_party/markupsafe \
-            third_party/spirv-headers/src third_party/spirv-tools/src third_party/webgpu-headers/src
+          git submodule update --init --recursive --depth 1 --jobs 8
 
       # NoorRHI finds slangc and the Vulkan headers through VULKAN_SDK.
       - uses: jakoch/install-vulkan-sdk-action@v1
@@ -119,7 +103,7 @@ jobs:
             external/RmlKit/external/emsdk/upstream
             external/RmlKit/external/emsdk/node
             external/RmlKit/external/emsdk/.emscripten
-          key: emsdk-${{ hashFiles('external/RmlKit/cmake/Emsdk.cmake') }}
+          key: emsdk-${{ hashFiles('external/RmlKit/cmake/RmlKit.cmake') }}
 
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -138,7 +122,7 @@ jobs:
           case "${{ matrix.platform }}" in
             windows) cp "$build/NoorRay.App/NoorRay.exe" "$build/NoorRay.Cli/noorray.exe" dist ;;
             linux) cp "$build/NoorRay.App/NoorRay" "$build/NoorRay.Cli/noorray" dist ;;
-            web) cp "$build"/NoorRay.App/index.{html,js,wasm,data} "$build/NoorRay.App/favicon.svg" tools/serve_web.py dist ;;
+            web) cp "$build"/NoorRay.App/index.{html,js,wasm,data} "$build/NoorRay.App/icon.svg" tools/serve_web.py dist ;;
           esac
 
       - uses: actions/upload-artifact@v7
@@ -153,7 +137,7 @@ jobs:
         run: |
           build="build-$PRESET/src/NoorRay.App"
           mkdir -p "$SITE_DIR/br"
-          cp "$build"/index.{html,js,wasm,data} "$build/favicon.svg" "$SITE_DIR"
+          cp "$build"/index.{html,js,wasm,data} "$build/icon.svg" "$SITE_DIR"
           for file in index.js index.wasm index.data; do
             gzip -9 -k "$SITE_DIR/$file"
             brotli -q 11 -o "$SITE_DIR/br/$file" "$SITE_DIR/$file"
@@ -161,7 +145,7 @@ jobs:
 
       # The key of the VPS is restricted to rrsync in ~/srv/web/apps/noorray, which munges symlinks.
       - name: Deploy
-        if: matrix.platform == 'web' && github.ref == 'refs/heads/main'
+        if: matrix.platform == 'web' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rmlkit-web')
         shell: bash
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}

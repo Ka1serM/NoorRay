@@ -67,9 +67,18 @@ std::expected<const VolumeGrid*, Core::Error> VolumeBuffers::getGrid(NoorRHI::De
         hash = Core::hashBytes(std::as_bytes(std::span(volume.density)), hash);
     hash = Core::hashBytes(std::as_bytes(std::span(volume.emissionGrid)), hash);
     hash = Core::hashBytes(std::as_bytes(std::span(volume.mask)), hash);
+    const auto finish = [&](VolumeGrid& grid) -> std::expected<const VolumeGrid*, Core::Error> {
+        if (!volume.densityGraph)
+            return &grid;
+        std::expected<bool, Core::Error> finished =
+            bakes.finishVolume(device, *volume.densityGraph, volume.densityParameters, volume.densityTextures, textures, grid);
+        if (!finished)
+            return std::unexpected(std::move(finished.error()));
+        return *finished ? &grid : nullptr;
+    };
     if (const auto found = grids.find(hash); found != grids.end()) {
         found->second.used = true;
-        return &found->second.device;
+        return finish(found->second.device);
     }
     Grid& grid = grids[hash];
     grid.used = true;
@@ -84,7 +93,7 @@ std::expected<const VolumeGrid*, Core::Error> VolumeBuffers::getGrid(NoorRHI::De
             grids.erase(hash);
             return std::unexpected(std::move(baked.error()));
         }
-        return &grid.device;
+        return finish(grid.device);
     }
     //! A file grid comes from the host once, so its maximum is found there.
     const std::vector<std::uint32_t> packed = packPairs(volume.density);
@@ -130,6 +139,7 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         return updated;
     for (auto& [hash, grid] : grids)
         grid.used = false;
+    baking = false;
     count = static_cast<std::uint32_t>(volumes.size());
     std::vector<Shaders::VolumeRecord> values(volumes.size());
     for (std::size_t v = 0; v < volumes.size(); ++v) {
@@ -158,6 +168,16 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         std::expected<const VolumeGrid*, Core::Error> found = getGrid(device, volume, bakes, textures);
         if (!found)
             return std::unexpected(std::move(found.error()));
+        if (!*found) {
+            record.kind = Shaders::volumeKindHomogeneous | lightSet;
+            record.boundsMin.w = 0.0f;
+            record.absorption = {};
+            record.scattering = {};
+            record.emission = {};
+            record.maskResolution.w = 0;
+            baking = true;
+            continue;
+        }
         record.density = (*found)->density.getPtr();
         record.maximum = (*found)->maximum.getPtr();
         if (!volume.emissionGrid.empty()) {

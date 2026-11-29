@@ -30,6 +30,13 @@ public:
     const NoorRHI::Buffer<NoorRHI::float4>& getNormalDepth() const { return normalDepth; }
     const NoorRHI::Buffer<std::uint32_t>& getObjectIds() const { return objectIds; }
     const NoorRHI::Buffer<float>& getFilmSums() const { return filmSums; }
+    void closeFilmSums() { filmSums = {}; }
+    //! The lighting split and the film sums, which the denoisers read, go when no denoiser reads them.
+    void closeLightingSplit() {
+        lighting = {};
+        demodulation = {};
+        filmSums = {};
+    }
     const NoorRHI::Buffer<NoorRHI::Atomic<float>>& getLighting() const { return lighting; }
 
 private:

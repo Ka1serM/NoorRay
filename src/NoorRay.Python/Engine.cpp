@@ -41,7 +41,8 @@ std::expected<void, Core::Error> makeDevice(NoorRHI::Device& device, std::shared
     if (auto opened = Core::check(device.open({.enableValidation = std::getenv("NOORRAY_VALIDATION") != nullptr,
                                                .applicationName = "NoorRay",
                                                .extensions = &extensions,
-                                               .pipelineDirectory = *cache}));
+                                               .pipelineDirectory = *cache,
+                                             .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
         !opened)
         return opened;
     pipelines = std::make_shared<Render::PipelineCache>();

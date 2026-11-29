@@ -69,6 +69,24 @@ Core::float4 EnvironmentBuffers::readTexel(const Scene::Texture& texture, const 
     }
 }
 
+std::expected<void, Core::Error> EnvironmentBuffers::takeMap(NoorRHI::Device& device, const WorldBake& world, NoorRHI::Image& target) {
+    auto texels = Core::check(world.readback.read());
+    if (!texels)
+        return std::unexpected(std::move(texels.error()));
+    const std::uint32_t side = world.width;
+    baked = {.name = "World", .format = NoorRHI::ImageFormat::Rgba16Float, .width = side, .height = side / 2, .levels = {}, .data = {}};
+    baked.data.resize(texels->size() * sizeof(std::array<Core::half, 4>));
+    for (std::size_t index = 0; index < texels->size(); ++index) {
+        const Core::float3 value = unpackRgb9e5((*texels)[index]);
+        const std::array texel{Core::toHalf(value.x), Core::toHalf(value.y), Core::toHalf(value.z), Core::toHalf(1.0f)};
+        std::memcpy(baked.data.data() + index * sizeof(texel), &texel, sizeof(texel));
+    }
+    target = {};
+    if (auto opened = Core::check(target.open(device, {.width = side, .height = side / 2, .format = baked.format, .name = "World"})); !opened)
+        return opened;
+    return Core::check(target.upload(baked.data));
+}
+
 std::expected<void, Core::Error> EnvironmentBuffers::bake(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures,
                                                            GraphBakes& bakes) {
     const Scene::Environment& environment = scene.getEnvironment();
@@ -77,40 +95,42 @@ std::expected<void, Core::Error> EnvironmentBuffers::bake(NoorRHI::Device& devic
         image = {};
         cameraImage = {};
         bakedKey = 0;
+        bakingKey = 0;
+        worldBake = {};
+        cameraBake = {};
         return {};
     }
     const std::uint64_t key = hashGraphValues(*environment.graph, environment.graphParameters, environment.graphTextures);
     if (key == bakedKey)
         return {};
-    std::uint32_t side = minBakeWidth;
-    for (const Scene::MaterialTexture& item : environment.graphTextures)
-        if (const Scene::Texture* source = scene.find(item.texture))
-            side = std::clamp(source->width, side, maxBakeWidth);
-    side &= ~1u;
-    const auto bakeMap = [&](const std::uint32_t kind, NoorRHI::Image& target) -> std::expected<void, Core::Error> {
-        std::expected<std::vector<std::uint32_t>, Core::Error> texels = bakes.bakeWorld(device, environment, textures, kind, side);
-        if (!texels)
-            return std::unexpected(std::move(texels.error()));
-        baked = {.name = "World", .format = NoorRHI::ImageFormat::Rgba16Float, .width = side, .height = side / 2, .levels = {}, .data = {}};
-        baked.data.resize(texels->size() * sizeof(std::array<Core::half, 4>));
-        for (std::size_t index = 0; index < texels->size(); ++index) {
-            const Core::float3 value = unpackRgb9e5((*texels)[index]);
-            const std::array texel{Core::toHalf(value.x), Core::toHalf(value.y), Core::toHalf(value.z), Core::toHalf(1.0f)};
-            std::memcpy(baked.data.data() + index * sizeof(texel), &texel, sizeof(texel));
-        }
-        target = {};
-        if (auto opened = Core::check(target.open(device, {.width = side, .height = side / 2, .format = baked.format, .name = "World"})); !opened)
-            return opened;
-        return Core::check(target.upload(baked.data));
-    };
-    const auto readsRay = [&](const Materials::GraphInput input) { return environment.graph->reads(Materials::GraphOutput::Emission, input); };
+    if (key != bakingKey) {
+        std::uint32_t side = minBakeWidth;
+        for (const Scene::MaterialTexture& item : environment.graphTextures)
+            if (const Scene::Texture* source = scene.find(item.texture))
+                side = std::clamp(source->width, side, maxBakeWidth);
+        side &= ~1u;
+        const auto readsRay = [&](const Materials::GraphInput input) { return environment.graph->reads(Materials::GraphOutput::Emission, input); };
+        cameraBake = {};
+        if (std::ranges::any_of(rayInputs, readsRay))
+            if (auto started = bakes.bakeWorld(device, environment, textures, Shaders::graphBakeWorldCamera, side, cameraBake); !started)
+                return started;
+        if (auto started = bakes.bakeWorld(device, environment, textures, Shaders::graphBakeWorld, side, worldBake); !started)
+            return started;
+        bakingKey = key;
+        return {};
+    }
+    if (!worldBake.readback.isReady() || (cameraBake.readback && !cameraBake.readback.isReady()))
+        return {};
     cameraImage = {};
-    if (std::ranges::any_of(rayInputs, readsRay))
-        if (auto result = bakeMap(Shaders::graphBakeWorldCamera, cameraImage); !result)
-            return result;
-    if (auto result = bakeMap(Shaders::graphBakeWorld, image); !result)
-        return result;
+    if (cameraBake.readback)
+        if (auto taken = takeMap(device, cameraBake, cameraImage); !taken)
+            return taken;
+    if (auto taken = takeMap(device, worldBake, image); !taken)
+        return taken;
+    worldBake = {};
+    cameraBake = {};
     bakedKey = key;
+    bakingKey = 0;
     return {};
 }
 

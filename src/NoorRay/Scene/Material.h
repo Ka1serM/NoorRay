@@ -35,7 +35,7 @@ struct UvTransform {
     Core::float3 row0{1.0f, 0.0f, 0.0f};
     Core::float3 row1{0.0f, 1.0f, 0.0f};
 
-    //! KHR_texture_transform and USD UsdTransform2d, given in the top-left origin convention.
+    //! KHR_texture_transform, given in the top-left origin convention.
     static UvTransform fromTopLeft(Core::float2 offset, float rotation, Core::float2 scale);
     bool operator==(const UvTransform&) const = default;
 };

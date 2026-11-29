@@ -9,9 +9,7 @@
 #include "NoorRay/Import/EnvironmentImporter.h"
 #include "NoorRay/Import/GltfImporter.h"
 #include "NoorRay/Import/ObjImporter.h"
-#include "NoorRay/Import/PbrtImporter.h"
 #include "NoorRay/Import/PlyGaussianImporter.h"
-#include "NoorRay/Import/UsdImporter.h"
 
 namespace NoorRay::Import {
 
@@ -28,16 +26,12 @@ std::expected<void, Core::Error> importStill(const std::filesystem::path& path, 
         return GltfImporter::import(path, scene);
     if (extension == ".obj")
         return ObjImporter::import(path, scene);
-    if (extension == ".pbrt")
-        return PbrtImporter::import(path, scene);
     if (extension == ".ply") {
         std::expected<Scene::GaussianCloudHandle, Core::Error> cloud = PlyGaussianImporter::import(path, scene);
         if (!cloud)
             return std::unexpected(std::move(cloud.error()));
         return {};
     }
-    if (extension == ".usd" || extension == ".usda" || extension == ".usdc" || extension == ".usdz")
-        return UsdImporter::import(path, scene);
     if (EnvironmentImporter::isSupported(path))
         return EnvironmentImporter::import(path, scene);
     return Core::fail(Core::ErrorCode::Unsupported, std::format("the file type '{}' is not supported", extension));
@@ -46,8 +40,8 @@ std::expected<void, Core::Error> importStill(const std::filesystem::path& path, 
 
 bool SceneImporter::isSupported(const std::filesystem::path& path) {
     const std::string extension = getExtension(path);
-    return extension == ".nrs" || extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".ply" || extension == ".pbrt"
-           || extension == ".usd" || extension == ".usda" || extension == ".usdc" || extension == ".usdz" || EnvironmentImporter::isSupported(path);
+    return extension == ".nrs" || extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".ply"
+           || EnvironmentImporter::isSupported(path);
 }
 
 std::expected<Format::Animation, Core::Error> SceneImporter::import(const std::filesystem::path& path, Scene::Scene& scene) {

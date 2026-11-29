@@ -103,8 +103,8 @@ private:
     Rml::Mesh& mesh;
 };
 
-constexpr std::array<const char*, ViewportOverlay::iconCount> iconSources{"/UI/Icons/light-point.svg", "/UI/Icons/light-spot.svg", "/UI/Icons/light-sun.svg",
-                                                                          "/UI/Icons/light-area.svg", "/UI/Icons/object-camera.svg"};
+constexpr std::array<const char*, ViewportOverlay::iconCount> iconSources{"UI/Icons/light-point.svg", "UI/Icons/light-spot.svg", "UI/Icons/light-sun.svg",
+                                                                          "UI/Icons/light-area.svg", "UI/Icons/object-camera.svg"};
 
 int lightIcon(const Scene::LightType type) {
     switch (type) {
@@ -163,8 +163,7 @@ Core::float3 axisVector(const int axis) {
     return {axis == 0 ? 1.0f : 0.0f, axis == 1 ? 1.0f : 0.0f, axis == 2 ? 1.0f : 0.0f};
 }
 
-//! Scale uses the object axes, each turned toward its world axis, so it never shears and shows the handles of translate; translate and rotate use the world
-//! axes.
+//! Scale uses the object axes turned toward the world axes, so it never shears and shows the translate handles; translate and rotate use the world axes.
 std::array<Core::float3, 3> gizmoAxes(const Core::Transform& target, const GizmoMode mode) {
     std::array<Core::float3, 3> axes{axisVector(0), axisVector(1), axisVector(2)};
     if (mode != GizmoMode::Scale)

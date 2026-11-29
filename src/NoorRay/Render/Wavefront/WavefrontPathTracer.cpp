@@ -169,8 +169,7 @@ private:
     std::expected<void, Core::Error> result;
 };
 
-//! Folds the visibility counts of the last frame into the cells before a path reads them; the first frame after the cache was off or the light trees changed
-//! clears it.
+//! Folds the last frame's visibility counts into the cells before a path reads them; it clears them when the cache was off or the light trees changed.
 void resolveVisibility(FrameRecorder& recorder, const WavefrontSettings& settings, const std::uint64_t lightTrees, std::uint64_t& learnedTrees, bool& cleared) {
     if (!settings.visibilityCache) {
         cleared = false;
@@ -263,9 +262,12 @@ std::expected<void, Core::Error> WavefrontPathTracer::record(NoorRHI::CommandLis
                                                              const WavefrontSettings& settings, const Shaders::RasterRecord& raster, const FilmHooks& hooks) {
     if (!device)
         return Core::fail(Core::ErrorCode::InvalidState, "the wavefront path tracer is not open");
-    if (settings.splitsLighting)
+    if (settings.splitsLighting) {
         if (auto opened = targets.openLightingSplit(*device); !opened)
             return opened;
+    } else if (!targets.getFilmSums()) {
+        targets.closeLightingSplit();
+    }
     if (auto selected = scene.setLightTree(settings.lightTree); !selected)
         return selected;
     list.upload(cameraBuffer, std::span<const Shaders::CameraRecord>(&camera, 1));
@@ -273,8 +275,11 @@ std::expected<void, Core::Error> WavefrontPathTracer::record(NoorRHI::CommandLis
     std::expected<Reuse, Core::Error> reuse = selectReuse(scene, settings);
     if (!reuse)
         return std::unexpected(std::move(reuse.error()));
+    //! The reservoirs of a ReSTIR that does not run are freed; its pipelines stay in the cache.
     if (*reuse != Reuse::Di)
-        directLighting.resetHistory();
+        directLighting = {};
+    if (*reuse != Reuse::Pt)
+        restir = {};
     if (auto recorded =
             *reuse == Reuse::Pt ? recordRestir(list, scene, settings, hooks) : recordWavefront(list, scene, settings, raster, hooks, *reuse == Reuse::Di);
         !recorded)
@@ -356,8 +361,11 @@ std::expected<void, Core::Error> WavefrontPathTracer::bakeEmitters(NoorRHI::Comm
 std::uint32_t WavefrontPathTracer::getPoolCapacity(const WavefrontSettings& settings) const {
     if (settings.poolCapacity != 0)
         return settings.poolCapacity;
+    //! A browser does not tell the memory of the GPU, so the web takes the middle pool, which keeps the WebGPU heap below about 800 MB.
+    if (device->getInfo().memoryBytes == 0)
+        return 1u << 20;
     const std::uint64_t gigabytes = device->getInfo().memoryBytes >> 30;
-    if (gigabytes >= 7 || device->getInfo().memoryBytes == 0)
+    if (gigabytes >= 7)
         return 1u << 21;
     return gigabytes >= 3 ? 1u << 20 : 1u << 19;
 }

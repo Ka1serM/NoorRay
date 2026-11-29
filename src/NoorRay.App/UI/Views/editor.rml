@@ -1,9 +1,9 @@
     <div class="view" id="editor" nav="editor" crumb="Editor">
         <div class="workspace">
             <nav class="mode-strip">
-                <button class="mode" data-class-on="tool == 'translate'" tooltip="Translate" hotkey="W" data-event-click="tool = 'translate'"><svg src="/UI/Icons/tool-translate.svg"/></button>
-                <button class="mode" data-class-on="tool == 'rotate'" tooltip="Rotate" hotkey="E" data-event-click="tool = 'rotate'"><svg src="/UI/Icons/tool-rotate.svg"/></button>
-                <button class="mode" data-class-on="tool == 'scale'" tooltip="Scale" hotkey="R" data-event-click="tool = 'scale'"><svg src="/UI/Icons/tool-scale.svg"/></button>
+                <button class="icon-button large mode" data-class-on="tool == 'translate'" tooltip="Translate" hotkey="W" data-event-click="tool = 'translate'"><svg src="/UI/Icons/tool-translate.svg"/></button>
+                <button class="icon-button large mode" data-class-on="tool == 'rotate'" tooltip="Rotate" hotkey="E" data-event-click="tool = 'rotate'"><svg src="/UI/Icons/tool-rotate.svg"/></button>
+                <button class="icon-button large mode" data-class-on="tool == 'scale'" tooltip="Scale" hotkey="R" data-event-click="tool = 'scale'"><svg src="/UI/Icons/tool-scale.svg"/></button>
             </nav>
 
             <div class="center-column">
@@ -39,40 +39,38 @@
                 </section>
 
                 <div class="transport">
-                    <div class="fold"></div>
-                    <div class="timeline-field current" tooltip="Current frame"><div class="num" step="1" speed="0.2" integer><input class="input-field" type="text" data-value="timeline.frame" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"></div><div class="num-down"></div></div></div></div>
+                    <div class="timeline-field current" tooltip="Current frame"><div class="input num" step="1" speed="0.2" integer><input class="input-field" type="text" data-value="timeline.frame" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div></div>
                     <div class="timeline-strip">
                         <div class="timeline-ruler" tooltip="Drag to change the frame">
-                            <div class="timeline-tick" data-for="tick : timeline.ticks" data-class-major="tick.major" data-style-left="tick.position + '%'"><span class="timeline-tick-label" data-if="tick.major">{{ tick.frame }}</span><div class="timeline-tick-mark"></div></div>
+                            <div class="timeline-tick" data-for="tick : timeline.ticks" data-visible="tick.shown" data-class-major="tick.major" data-style-left="tick.position + '%'"><span class="timeline-tick-label" data-if="tick.major">{{ tick.frame }}</span><div class="timeline-tick-mark"></div></div>
                             <div class="timeline-playhead" data-style-left="timeline.playhead + '%'"><div class="timeline-playhead-cap"></div><div class="timeline-playhead-line"></div></div>
                         </div>
                     </div>
-                    <div class="timeline-field" tooltip="First frame of the range"><span class="timeline-field-label">Start</span><div class="num" step="1" speed="0.2" integer min="0"><input class="input-field" type="text" data-value="timeline.start" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"></div><div class="num-down"></div></div></div></div>
-                    <div class="timeline-field" tooltip="Last frame of the range"><span class="timeline-field-label">End</span><div class="num" step="1" speed="0.2" integer min="1"><input class="input-field" type="text" data-value="timeline.end" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"></div><div class="num-down"></div></div></div></div>
+                    <div class="timeline-field" tooltip="First frame of the range"><span class="timeline-field-label">Start</span><div class="input num" step="1" speed="0.2" integer min="0"><input class="input-field" type="text" data-value="timeline.start" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div></div>
+                    <div class="timeline-field" tooltip="Last frame of the range"><span class="timeline-field-label">End</span><div class="input num" step="1" speed="0.2" integer min="1"><input class="input-field" type="text" data-value="timeline.end" data-event-change="timelineApply()"/><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div></div>
                     <div class="transport-buttons">
-                        <button class="play-button edge" tooltip="First frame" data-event-click="timelineFirst()"><svg src="/UI/Icons/transport-first.svg"/></button>
-                        <button class="play-button" tooltip="Previous frame" data-event-click="timelinePrevious()"><svg src="/UI/Icons/transport-previous.svg"/></button>
-                        <button class="play-button play" data-class-on="timeline.playing" data-attr-tooltip="timeline.playing ? 'Pause' : 'Play'" data-event-click="timelinePlay()"><svg src="/UI/Icons/transport-play.svg" data-if="!timeline.playing"/><svg src="/UI/Icons/transport-pause.svg" data-if="timeline.playing"/></button>
-                        <button class="play-button" tooltip="Next frame" data-event-click="timelineNext()"><svg src="/UI/Icons/transport-next.svg"/></button>
-                        <button class="play-button edge" tooltip="Last frame" data-event-click="timelineLast()"><svg src="/UI/Icons/transport-last.svg"/></button>
+                        <button class="icon-button play-button edge" tooltip="First frame" data-event-click="timelineFirst()"><svg src="/UI/Icons/transport-first.svg"/></button>
+                        <button class="icon-button play-button" tooltip="Previous frame" data-event-click="timelinePrevious()"><svg src="/UI/Icons/transport-previous.svg"/></button>
+                        <button class="icon-button secondary play-button play" data-class-on="timeline.playing" data-attr-tooltip="timeline.playing ? 'Pause' : 'Play'" data-event-click="timelinePlay()"><svg src="/UI/Icons/transport-play.svg" data-if="!timeline.playing"/><svg src="/UI/Icons/transport-pause.svg" data-if="timeline.playing"/></button>
+                        <button class="icon-button play-button" tooltip="Next frame" data-event-click="timelineNext()"><svg src="/UI/Icons/transport-next.svg"/></button>
+                        <button class="icon-button play-button edge" tooltip="Last frame" data-event-click="timelineLast()"><svg src="/UI/Icons/transport-last.svg"/></button>
                     </div>
-                    <div class="timeline-field fps" tooltip="Playback frame rate"><div class="num" step="1" speed="0.2" integer min="1"><input class="input-field" type="text" data-value="timeline.fps" data-event-change="timelineApply()"/><span class="num-unit">fps</span><div class="num-spin"><div class="num-up"></div><div class="num-down"></div></div></div></div>
+                    <div class="timeline-field fps" tooltip="Playback frame rate"><div class="input num" step="1" speed="0.2" integer min="1"><input class="input-field" type="text" data-value="timeline.fps" data-event-change="timelineApply()"/><span class="num-unit">fps</span><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div></div>
                 </div>
                 <splitter class="horizontal" min-size="110" max-size="520" default-size="180"></splitter>
                 <div class="bottom-panel">
                 <section class="material-manager">
                     <div class="small-menu menu-bar">
-                        <div class="fold"></div>
                     <div class="menu-anchor">
-                        <div class="menu-title" data-class-open="menu == 'm-create'" data-event-click="menu = menu == 'm-create' ? '' : 'm-create'"><span>Create</span></div>
-                        <div class="menu" data-if="menu == 'm-create'">
+                        <div class="menubar-trigger" data-class-on="menu == 'm-create'" data-event-click="menu = menu == 'm-create' ? '' : 'm-create'"><span>Create</span></div>
+                        <div class="popover menu open" data-if="menu == 'm-create'">
                             <div class="menu-item" data-event-click="menu = ''; materialCreate(false)"><span>Material</span></div>
                             <div class="menu-item" data-event-click="menu = ''; materialCreate(true)"><span>Node material</span></div>
                         </div>
                     </div>
                     <div class="menu-anchor">
-                        <div class="menu-title" data-class-open="menu == 'm-edit'" data-event-click="menu = menu == 'm-edit' ? '' : 'm-edit'"><span>Edit</span></div>
-                        <div class="menu" data-if="menu == 'm-edit'">
+                        <div class="menubar-trigger" data-class-on="menu == 'm-edit'" data-event-click="menu = menu == 'm-edit' ? '' : 'm-edit'"><span>Edit</span></div>
+                        <div class="popover menu open" data-if="menu == 'm-edit'">
                             <div class="menu-item" data-class-disabled="outliner.selectedMaterials == 0" data-event-click="menu = ''; materialEdit('cut')"><span>Cut</span><span class="menu-hint">Ctrl+X</span></div>
                             <div class="menu-item" data-class-disabled="outliner.selectedMaterials == 0" data-event-click="menu = ''; materialEdit('copy')"><span>Copy</span><span class="menu-hint">Ctrl+C</span></div>
                             <div class="menu-item" data-event-click="menu = ''; materialEdit('paste')"><span>Paste</span><span class="menu-hint">Ctrl+V</span></div>
@@ -84,7 +82,7 @@
                     </div>
                     </div>
                     <virtual-grid class="material-tiles" data-event-viewport="materialGridViewport()" data-attr-scroll-to="outliner.materialGrid.scrollTo">
-                        <p class="tiles-empty" data-if="outliner.materialGrid.itemCount == 0">No materials. Create one, then drag it onto an object.</p>
+                        <p class="tiles-empty small text-muted" data-if="outliner.materialGrid.itemCount == 0">No materials. Create one, then drag it onto an object.</p>
                         <div data-for="row : outliner.materialGrid.rows">
                             <!--! RmlUi updates a data-for before deeper views, so the bindings that read an item are on a child of the data-for element. -->
                             <div class="grid-spacer" data-if="row.items.size == 0" data-style-height="row.height + 'dp'"></div>
@@ -102,41 +100,42 @@
 
             <splitter class="vertical" min-size="300" max-size="900" default-size="470"></splitter>
             <section class="object-manager">
-                <div class="object-rows scroll-y" data-event-dragmove="outlinerDragMove()" data-event-dragout="outlinerDragOut()" data-event-dragdrop="outlinerDrop()">
+                <div class="file-tree object-rows scroll-y" data-event-keydown="outlinerKey()" data-event-dragmove="outlinerDragMove()" data-event-dragout="outlinerDragOut()" data-event-dragdrop="outlinerDrop()">
                     <div class="empty-state" data-if="outliner.rows.size == 0">
                         <p class="empty-title">Empty scene</p>
                         <p class="empty-message">Open a file, drop one on the viewport, or add an object from the toolbar.</p>
                     </div>
-                    <button class="object-row" data-for="row, i : outliner.rows" data-attr-row="i" data-style-padding-left="(8 + row.depth * 16) + 'dp'" data-class-active="row.selected" data-class-drop="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'into'" data-class-drop-before="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'before'" data-class-drop-after="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'after'" data-attr-tooltip="row.kind" data-event-click="outlinerSelect(i)" data-event-dragend="outliner.dropRow = -1">
-                        <div class="object-fold"><svg data-if="row.parent" data-class-collapsed="!row.expanded" src="/UI/Icons/chevron-down.svg" data-event-click="outlinerToggle(i)"/></div>
-                        <svg class="object-icon" data-attr-src="'/UI/Icons/' + row.icon + '.svg'"/>
+                    <div class="file-row object-row" data-for="row, i : outliner.rows" data-attr-row="i" data-class-open="row.expanded" data-class-selected="row.selected" data-class-drop="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'into'" data-class-drop-before="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'before'" data-class-drop-after="outliner.dropRow == i &amp;&amp; outliner.dropPlace == 'after'" data-attr-tooltip="row.kind" data-event-click="outlinerSelect(i)" data-event-dragend="outliner.dropRow = -1">
+                        <div class="file-guide" data-for="guide : row.guides"></div>
+                        <svg class="file-chevron" data-if="row.parent" src="/UI/RmlKit/Icons/icon-chevron-right.svg" data-event-click="outlinerToggle(i)"/>
+                        <svg class="keep" data-attr-src="'/UI/Icons/' + row.icon + '.svg'"/>
                         <span class="object-name clip">{{ row.name }}</span>
-                        <span class="object-badge" data-if="row.active">active</span>
+                        <span class="badge object-badge" data-if="row.active">active</span>
                         <div class="material-slots" data-if="row.slots.size &gt; 0">
                             <div class="material-slot" data-for="slot, s : row.slots" data-attr-slot="s" data-class-drop="outliner.dropRow == i &amp;&amp; outliner.dropSlot == s"><materialpreview class="preview-sphere material-tag" data-if="slot &gt;= 0" data-attr-material="slot" data-attr-material-index="slot" data-attr-slot-row="i" tooltip="Edit this material; drag it away to empty the slot" data-event-click="materialOpen(slot)" data-event-dragend="outlinerSlotDragEnd(i, s)"></materialpreview><div class="material-tag empty" data-if="slot &lt; 0" tooltip="Empty slot: drop a material here"></div></div>
                         </div>
-                    </button>
+                    </div>
                 </div>
 
                 <splitter class="horizontal" min-size="200" max-size="1200" default-size="480"></splitter>
                 <div class="attribute-manager">
                     <div class="attr-header">
                         <div class="attr-title">
-                            <svg class="object-icon" src="/UI/Icons/shape-cube.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'instance'"/>
-                            <svg class="object-icon" src="/UI/Icons/light-point.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'light'"/>
-                            <svg class="object-icon" src="/UI/Icons/object-camera.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'camera'"/>
-                            <svg class="object-icon" src="/UI/Icons/object-array.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'gaussians'"/>
+                            <svg class="object-icon keep" src="/UI/Icons/shape-cube.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'instance'"/>
+                            <svg class="object-icon keep" src="/UI/Icons/light-point.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'light'"/>
+                            <svg class="object-icon keep" src="/UI/Icons/object-camera.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'camera'"/>
+                            <svg class="object-icon keep" src="/UI/Icons/object-array.svg" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == 'gaussians'"/>
                             <span class="clip" data-if="inspector.tab == 'object' &amp;&amp; inspector.kind != ''">{{ inspector.name }}</span>
                             <span data-if="inspector.tab == 'object' &amp;&amp; inspector.kind == ''">Attributes</span>
                             <span data-if="inspector.tab == 'render'">Render</span>
                             <span data-if="inspector.tab == 'environment'">World</span>
                             <span data-if="inspector.tab == 'statistics'">Statistics</span>
                         </div>
-                        <div class="tabs">
-                            <button class="tab" data-class-on="inspector.tab == 'object'" data-event-click="inspector.tab = 'object'"><span>Object</span></button>
-                            <button class="tab" data-class-on="inspector.tab == 'render'" data-event-click="inspector.tab = 'render'"><span>Render</span></button>
-                            <button class="tab" data-class-on="inspector.tab == 'environment'" data-event-click="inspector.tab = 'environment'"><span>World</span></button>
-                            <button class="tab" data-class-on="inspector.tab == 'statistics'" data-event-click="inspector.tab = 'statistics'"><span>Stats</span></button>
+                        <div class="segment small">
+                            <button class="segment-item" data-class-on="inspector.tab == 'object'" data-event-click="inspector.tab = 'object'"><span>Object</span></button>
+                            <button class="segment-item" data-class-on="inspector.tab == 'render'" data-event-click="inspector.tab = 'render'"><span>Render</span></button>
+                            <button class="segment-item" data-class-on="inspector.tab == 'environment'" data-event-click="inspector.tab = 'environment'"><span>World</span></button>
+                            <button class="segment-item" data-class-on="inspector.tab == 'statistics'" data-event-click="inspector.tab = 'statistics'"><span>Stats</span></button>
                         </div>
                     </div>
                     <div class="attributes-body scroll-y">

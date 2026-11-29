@@ -268,6 +268,7 @@ std::expected<void, Core::Error> MeshDisplacement::updateGraphs(NoorRHI::Device&
             return std::unexpected(std::move(pipeline.error()));
         pass.pipeline = *pipeline;
         std::vector<Shaders::MaterialTextureRecord> textureRecords;
+        textureRecords.reserve(material.displacementTextures.size());
         for (const Scene::MaterialTexture& texture : material.displacementTextures)
             textureRecords.push_back(makeTextureRecord(texture, textures));
         if (auto result = uploadValues<NoorRHI::float4>(device, pass.parameters, material.displacementParameters, false); !result)
@@ -396,12 +397,9 @@ std::expected<bool, Core::Error> MeshDisplacement::update(NoorRHI::Device& devic
         gpu->blasRefit = true;
     }
     list.popLabel();
-    //! The BLAS refit that follows reads the positions on the device, so the displacement finishes first.
-    auto token = Core::check(device.submit(std::move(list)));
-    if (!token)
+    //! The BLAS refit that follows reads the positions on the device in a later list of the same queue.
+    if (auto token = Core::check(device.submit(std::move(list))); !token)
         return std::unexpected(std::move(token.error()));
-    if (auto waited = Core::check(device.wait(*token)); !waited)
-        return std::unexpected(std::move(waited.error()));
     return true;
 }
 

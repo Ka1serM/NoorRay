@@ -132,6 +132,11 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
         changes |= Change::Lights;
     if (std::exchange(volumeModeChanged, false))
         changes |= Change::Volumes;
+    //! A bake that the device has not sent back yet is polled again each frame.
+    if (environment.isBaking())
+        changes |= Change::Environment;
+    if (volumes.isBaking())
+        changes |= Change::Volumes;
     lastChange = changes;
     if (changes == Change::None)
         return {};

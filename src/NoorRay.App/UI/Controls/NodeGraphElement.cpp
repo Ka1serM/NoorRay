@@ -4,6 +4,7 @@
 #include <cmath>
 #include <format>
 
+#include <RmlUi/Core/ComputedValues.h>
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/Input.h>
@@ -30,9 +31,12 @@ constexpr float linkWidth = 2.0f;
 constexpr float handleLength = 40.0f;
 constexpr float dragSlop = 3.0f;
 constexpr int linkSegments = 24;
-const Rml::Colourb frameColour{255, 255, 255, 13};
-const Rml::Colourb boxFill{255, 255, 255, 16};
-const Rml::Colourb boxEdge{255, 255, 255, 110};
+//! The frames and the box selection take the text colour of the theme, so they show on light and dark Substrate.
+Rml::Colourb withAlpha(Rml::Colourb colour, const Rml::byte alpha) {
+    colour.alpha = alpha;
+    return colour;
+}
+
 const Rml::Colourb cutColour{255, 107, 107, 220};
 
 void addQuad(Rml::Mesh& mesh, const Vec2 a, const Vec2 b, const Vec2 c, const Vec2 d, const Rml::ColourbPremultiplied colour) {
@@ -578,7 +582,7 @@ void NodeGraphElement::OnRender() {
     Rml::RenderManager* renderManager = GetRenderManager();
     if (!renderManager)
         return;
-    const GeometryKey key{instancer.getShapes().revision, pan, zoom, getDensity()};
+    const GeometryKey key{instancer.getShapes().revision, pan, zoom, getDensity(), GetComputedValues().color()};
     if (geometryKey != key)
         buildGeometry(*renderManager, key);
     const Vec2 offset = GetAbsoluteOffset(Rml::BoxArea::Content);
@@ -614,11 +618,12 @@ void NodeGraphElement::renderOverlay(Rml::RenderManager& renderManager) {
         const Vec2 low(std::min(start.x, mouse.x), std::min(start.y, mouse.y));
         const Vec2 high(std::max(start.x, mouse.x), std::max(start.y, mouse.y));
         const float edge = std::max(getDensity(), 1.0f);
-        addQuad(mesh, low, {high.x, low.y}, high, {low.x, high.y}, boxFill.ToPremultiplied());
-        addLine(mesh, low, {high.x, low.y}, edge, boxEdge.ToPremultiplied());
-        addLine(mesh, {high.x, low.y}, high, edge, boxEdge.ToPremultiplied());
-        addLine(mesh, high, {low.x, high.y}, edge, boxEdge.ToPremultiplied());
-        addLine(mesh, {low.x, high.y}, low, edge, boxEdge.ToPremultiplied());
+        const Rml::ColourbPremultiplied boxEdge = withAlpha(GetComputedValues().color(), 110).ToPremultiplied();
+        addQuad(mesh, low, {high.x, low.y}, high, {low.x, high.y}, withAlpha(GetComputedValues().color(), 16).ToPremultiplied());
+        addLine(mesh, low, {high.x, low.y}, edge, boxEdge);
+        addLine(mesh, {high.x, low.y}, high, edge, boxEdge);
+        addLine(mesh, high, {low.x, high.y}, edge, boxEdge);
+        addLine(mesh, {low.x, high.y}, low, edge, boxEdge);
     }
     if (mesh.indices.empty())
         return;
@@ -634,7 +639,7 @@ void NodeGraphElement::buildGeometry(Rml::RenderManager& renderManager, const Ge
     for (const NodeGraphShapes::Rectangle& frame : shapes.frames) {
         const Vec2 low = toLocal(frame.position);
         const Vec2 high = toLocal(frame.position + frame.size);
-        addQuad(mesh, low, {high.x, low.y}, high, {low.x, high.y}, frameColour.ToPremultiplied());
+        addQuad(mesh, low, {high.x, low.y}, high, {low.x, high.y}, withAlpha(key.ink, 13).ToPremultiplied());
     }
     const float width = std::max(linkWidth * scale, 1.0f);
     for (const NodeGraphShapes::Curve& link : shapes.links)

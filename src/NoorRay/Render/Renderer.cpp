@@ -59,22 +59,41 @@ std::expected<void, Core::Error> Renderer::open(NoorRHI::Device& openedDevice, c
 std::expected<void, Core::Error> Renderer::resize(const std::uint32_t width, const std::uint32_t height) {
     if (!device)
         return Core::fail(Core::ErrorCode::InvalidState, "the renderer is not open");
+    pendingDisplay.reset();
     if (display && display.getWidth() == width && display.getHeight() == height)
         return {};
+    restartPending = true;
+    historyPending = true;
+    //! With a film open, the next record frees it first and the display after that, so the old and the new film are never open together.
+    pendingDisplay = {width, height};
+    if (getRenderWidth() != 0)
+        return {};
+    return openDisplay();
+}
+
+std::expected<void, Core::Error> Renderer::openDisplay() {
     const NoorRHI::ImageDesc desc{
-        .width = width,
-        .height = height,
+        .width = (*pendingDisplay)[0],
+        .height = (*pendingDisplay)[1],
         .format = ToneMap::displayFormat,
         .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::ColorAttachment,
         .name = "NoorRay display",
     };
-    restartPending = true;
-    historyPending = true;
+    pendingDisplay.reset();
     //! The film follows at the next record, at the render size of its settings, so a scaled render never opens a film of the display size.
     return Core::check(display.open(*device, desc));
 }
 
-std::expected<void, Core::Error> Renderer::resizeFilm(const RendererSettings& frame, const bool fog) {
+void Renderer::closeFilm() {
+    pathTracer.close();
+    visibility = {};
+    splats = {};
+    relax = {};
+    fsr = {};
+    dlssRr = {};
+}
+
+std::expected<void, Core::Error> Renderer::resizeFilm(const RendererSettings& frame, const bool fog, const bool splatsGaussians) {
     const bool upscales = frame.upscales();
     const std::uint32_t width = upscales ? scaled(display.getWidth(), frame.renderScale) : display.getWidth();
     const std::uint32_t height = upscales ? scaled(display.getHeight(), frame.renderScale) : display.getHeight();
@@ -84,23 +103,35 @@ std::expected<void, Core::Error> Renderer::resizeFilm(const RendererSettings& fr
     }
     if (auto resized = pathTracer.resize(width, height); !resized)
         return resized;
-    if (auto resized = visibility.resize(*device, width, height); !resized)
+    //! A pass that the settings turn off gives its memory back; RELAX follows the settings, as DLSS-RR hands it the film each time the view stops.
+    if (frame.primaryVisibility != PrimaryVisibility::Raster)
+        visibility = {};
+    else if (auto resized = visibility.resize(*device, width, height); !resized)
         return resized;
-    if (auto resized = splats.resize(*device, width, height); !resized)
+    if (frame.primaryVisibility != PrimaryVisibility::Raster || !splatsGaussians)
+        splats = {};
+    else if (auto resized = splats.resize(*device, width, height); !resized)
         return resized;
     if (frame.denoiser == Denoiser::Nrd && !denoisesFilm(frame))
         if (auto resized = relax.resize(*device, width, height, fog); !resized)
             return resized;
-    if (denoisesFilm(frame) && relax.getWidth() != 0)
+    const bool keepsRelax = settings.denoiser == Denoiser::Nrd || settings.denoiser == Denoiser::OpenDlssRr;
+    if ((denoisesFilm(frame) || !keepsRelax) && relax.getWidth() != 0)
         relax = {};
-    if (frame.upscaler == Upscaler::Fsr)
+    if (frame.upscaler == Upscaler::Fsr) {
         if (auto resized = fsr.resize(*device, width, height, display.getWidth(), display.getHeight()); !resized)
             return resized;
-    if (frame.denoiser == Denoiser::OpenDlssRr)
+    } else if (settings.upscaler != Upscaler::Fsr && fsr.getRenderWidth() != 0) {
+        fsr = {};
+    }
+    if (frame.denoiser == Denoiser::OpenDlssRr) {
         if (auto resized = dlssRr.resize(*device, width, height, display.getWidth(), display.getHeight()); !resized) {
             dlssRrFailed = true;
             return resized;
         }
+    } else if ((settings.denoiser != Denoiser::OpenDlssRr || dlssRrFailed) && dlssRr.getColor()) {
+        dlssRr = {};
+    }
     return {};
 }
 
@@ -135,7 +166,7 @@ std::string Renderer::getCompileNotice() const {
 }
 
 bool Renderer::isComplete() const {
-    return !restartPending && settings.maxSamples != 0 && getSampleCount() >= settings.maxSamples;
+    return !restartPending && !sceneBaking && settings.maxSamples != 0 && getSampleCount() >= settings.maxSamples;
 }
 
 void Renderer::setProfiler(GpuProfiler* timing) {
@@ -331,7 +362,8 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
         return set;
     pipelines->setVolumeGraphCode(scene.getVolumes().getGraphCode());
     //! Only changes from outside count here; the film resize of a switch to or from the accumulation restarts it too.
-    const bool changed = restartPending || (!accumulatesChanges && (scene.getLastChange() & restartingChanges) != Scene::Change::None);
+    sceneBaking = scene.isBaking();
+    const bool changed = restartPending || sceneBaking || (!accumulatesChanges && (scene.getLastChange() & restartingChanges) != Scene::Change::None);
     const auto now = std::chrono::steady_clock::now();
     if (changed || lastChange == std::chrono::steady_clock::time_point{})
         lastChange = now;
@@ -351,7 +383,17 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
     const RendererSettings frame = wanted.validated(sceneCamera.hasDepthOfField() || !sceneCamera.isRasterizable(), sceneCamera.isPanoramic());
     frameSettings = frame;
     volumes = scene.getContent().hasVolumes;
-    if (auto resized = resizeFilm(frame, scene.getContent().hasVolumes); !resized)
+    //! The frame that frees the old film draws nothing and the view keeps the old display; the next frame opens the new film in the freed memory.
+    if (pendingDisplay && getRenderWidth() != 0) {
+        closeFilm();
+        sharedWritten = false;
+        splatted = false;
+        return {};
+    }
+    if (pendingDisplay)
+        if (auto opened = openDisplay(); !opened)
+            return opened;
+    if (auto resized = resizeFilm(frame, scene.getContent().hasVolumes, frame.getWavefrontSettings().splatsGaussians && scene.getGaussianCount() != 0); !resized)
         return resized;
     if (changed)
         restartPending = true;
@@ -386,6 +428,8 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
         }
         FilmHooks hooks;
         const bool film = denoisesFilm(frame);
+        if (!film)
+            pathTracer.closeFilmSums();
         if (film) {
             if (auto opened = pathTracer.openFilmSums(); !opened)
                 return opened;

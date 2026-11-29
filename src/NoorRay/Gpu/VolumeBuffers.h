@@ -23,6 +23,8 @@ public:
     //! The medium kernels run the density graph at each point, which is exact but several times slower; takes effect at the next update.
     void setExactDensity(bool exact);
     bool hasExactDensity() const { return exactDensity; }
+    //! True while a density grid waits for its brick count; until then its volume is empty.
+    bool isBaking() const { return baking; }
     NoorRHI::Ptr<Shaders::VolumeRecord> getRecords() const { return records.getPtr(); }
     std::uint32_t getCount() const { return count; }
     //! The density program that the medium kernels run, or null when no volume has a density graph.
@@ -35,6 +37,7 @@ private:
     };
 
     [[nodiscard]] std::expected<void, Core::Error> updateGraphCode(std::span<const Scene::Volume> volumes);
+    //! Null while the grid still bakes.
     [[nodiscard]] std::expected<const VolumeGrid*, Core::Error> getGrid(NoorRHI::Device& device, const Scene::Volume& volume, GraphBakes& bakes,
                                                                         const TextureTable& textures);
 
@@ -42,6 +45,7 @@ private:
     std::unordered_map<std::uint64_t, Grid> grids;
     NoorRHI::Buffer<Shaders::VolumeRecord> records;
     bool exactDensity = false;
+    bool baking = false;
     std::shared_ptr<const Materials::Graph> codeGraph;
     std::shared_ptr<const Materials::GraphCode> graphCode;
     std::uint32_t count = 0;

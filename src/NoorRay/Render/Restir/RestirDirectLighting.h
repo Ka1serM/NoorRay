@@ -34,7 +34,6 @@ public:
     //! The next frame reuses this one.
     void end();
     //! A frame without ReSTIR DI breaks the history, so the next one starts over.
-    void resetHistory() { history = false; }
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> reserve(NoorRHI::Device& device, std::uint32_t width, std::uint32_t height);

@@ -171,8 +171,7 @@ std::expected<void, Core::Error> GraphBakes::bake(NoorRHI::Device& device, const
     return {};
 }
 
-std::expected<void, Core::Error> GraphBakes::average(NoorRHI::Device& device, const std::uint32_t kind, const std::uint32_t resolution, const bool wait,
-                                                     Entry& entry) {
+std::expected<void, Core::Error> GraphBakes::average(NoorRHI::Device& device, const std::uint32_t kind, const std::uint32_t resolution, Entry& entry) {
     if (!averagePipeline)
         if (auto opened = Core::check(averagePipeline.open(device, *Shaders::averageLightBake[0])); !opened)
             return opened;
@@ -192,11 +191,7 @@ std::expected<void, Core::Error> GraphBakes::average(NoorRHI::Device& device, co
     if (!token)
         return std::unexpected(std::move(token.error()));
     entry.pending = true;
-    if (!wait)
-        return {};
-    if (auto waited = Core::check(device.wait(*token)); !waited)
-        return waited;
-    return collectAverages().transform([](bool) {});
+    return {};
 }
 
 std::expected<bool, Core::Error> GraphBakes::collectAverages() {
@@ -255,10 +250,9 @@ std::expected<void, Core::Error> GraphBakes::updateLights(NoorRHI::Device& devic
                     bake(device, graph, light.graphParameters, light.graphTextures, textures, record, static_cast<std::uint32_t>(texels), entry.inputs);
                 !baked)
                 return baked;
-            //! A mean from an earlier bake still gives unbiased light sampling, since the sampling and its pdf read the same table.
-            const bool first = entry.key == 0;
-            if (first || !entry.pending)
-                if (auto averaged = average(device, kind, resolution, first, entry); !averaged)
+            //! A mean from an earlier bake, or the first mean of 1, still gives unbiased light sampling, since the sampling and its pdf read the same table.
+            if (!entry.pending)
+                if (auto averaged = average(device, kind, resolution, entry); !averaged)
                     return averaged;
             entry.key = hash;
             entry.bake.resolution = resolution;
@@ -276,9 +270,8 @@ std::expected<void, Core::Error> GraphBakes::updateLights(NoorRHI::Device& devic
     return {};
 }
 
-std::expected<std::vector<std::uint32_t>, Core::Error> GraphBakes::bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment,
-                                                                             const TextureTable& textures, const std::uint32_t kind,
-                                                                             const std::uint32_t width) {
+std::expected<void, Core::Error> GraphBakes::bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment, const TextureTable& textures,
+                                                       const std::uint32_t kind, const std::uint32_t width, WorldBake& world) {
     //! The object space of the bake is the z-up space of Blender.
     Core::Transform toWorld;
     toWorld.rows[1][1] = 0.0f;
@@ -288,29 +281,19 @@ std::expected<std::vector<std::uint32_t>, Core::Error> GraphBakes::bakeWorld(Noo
     Shaders::GraphBakeRecord record = makeRecord(toWorld, kind);
     record.resolution = {width, width / 2, 1, 0};
     const std::size_t texels = std::size_t{width} * (width / 2);
-    NoorRHI::Buffer<std::uint32_t> output;
-    if (auto opened = Core::check(output.open(device, texels)); !opened)
-        return std::unexpected(std::move(opened.error()));
-    NoorRHI::Readback<std::uint32_t> readback;
-    if (auto opened = Core::check(readback.open(device, texels)); !opened)
-        return std::unexpected(std::move(opened.error()));
-    record.output = output.getPtr();
-    BakeInputs inputs;
+    world.width = width;
+    if (auto opened = Core::check(world.output.open(device, texels)); !opened)
+        return opened;
+    if (auto opened = Core::check(world.readback.open(device, texels)); !opened)
+        return opened;
+    record.output = world.output.getPtr();
     if (auto baked = bake(device, *environment.graph, environment.graphParameters, environment.graphTextures, textures, record,
-                          static_cast<std::uint32_t>(texels), inputs);
+                          static_cast<std::uint32_t>(texels), world.inputs);
         !baked)
-        return std::unexpected(std::move(baked.error()));
+        return baked;
     NoorRHI::CommandList list(device);
-    list.download(output, readback);
-    auto token = Core::check(device.submit(std::move(list)));
-    if (!token)
-        return std::unexpected(std::move(token.error()));
-    if (auto waited = Core::check(device.wait(*token)); !waited)
-        return std::unexpected(std::move(waited.error()));
-    auto values = Core::check(readback.read());
-    if (!values)
-        return std::unexpected(std::move(values.error()));
-    return std::vector<std::uint32_t>(values->begin(), values->end());
+    list.download(world.output, world.readback);
+    return Core::check(device.submit(std::move(list))).transform([](NoorRHI::Token) {});
 }
 
 std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device, const Materials::Graph& graph, const std::span<const Core::float4> parameters,
@@ -336,24 +319,36 @@ std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device,
         return baked;
     NoorRHI::CommandList list(device);
     list.download(grid.maximum, grid.readback);
-    auto token = Core::check(device.submit(std::move(list)));
-    if (!token)
+    if (auto token = Core::check(device.submit(std::move(list))); !token)
         return std::unexpected(std::move(token.error()));
-    if (auto waited = Core::check(device.wait(*token)); !waited)
-        return waited;
+    grid.record = record;
+    grid.counting = true;
+    return {};
+}
+
+std::expected<bool, Core::Error> GraphBakes::finishVolume(NoorRHI::Device& device, const Materials::Graph& graph, const std::span<const Core::float4> parameters,
+                                                          const std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
+                                                          VolumeGrid& grid) {
+    if (!grid.counting)
+        return true;
+    if (!grid.readback.isReady())
+        return false;
     auto counts = Core::check(grid.readback.read());
     if (!counts)
         return std::unexpected(std::move(counts.error()));
+    grid.counting = false;
     const std::size_t bricks = (*counts)[1].value;
-    Core::Log::info("baked a sparse volume grid of {}x{}x{} cells: {} bricks ({:.1f} MB)", cells.x, cells.y, cells.z, bricks,
-                    static_cast<double>(bricks * Shaders::volumeBrickWords * 4 + count * 8) / (1 << 20));
+    const std::size_t count = std::size_t{grid.record.resolution.x} * grid.record.resolution.y * grid.record.resolution.z;
+    Core::Log::info("baked a sparse volume grid of {}x{}x{} cells: {} bricks ({:.1f} MB)", grid.record.resolution.x, grid.record.resolution.y,
+                    grid.record.resolution.z, bricks, static_cast<double>(bricks * Shaders::volumeBrickWords * 4 + count * 8) / (1 << 20));
     if (bricks == 0)
-        return {};
+        return true;
     if (auto opened = Core::check(grid.bricks.open(device, bricks * Shaders::volumeBrickWords)); !opened)
-        return opened;
+        return std::unexpected(std::move(opened.error()));
+    Shaders::GraphBakeRecord record = grid.record;
     record.kind = Shaders::graphBakeVolumeBricks;
     record.bricks = grid.bricks.getPtr();
-    return bake(device, graph, parameters, graphTextures, textures, record, static_cast<std::uint32_t>(count), grid.inputs);
+    return bake(device, graph, parameters, graphTextures, textures, record, static_cast<std::uint32_t>(count), grid.inputs).transform([] { return true; });
 }
 
 }

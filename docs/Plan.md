@@ -16,7 +16,7 @@ The whole plan is implemented first. The build and the tests come after the impl
 | Ray tracing | Spectral only. Raster is RGB. Gaussian training is RGB. |
 | Ray tracing architecture | Wavefront with inline ray queries (`traceRayInline`) on both backends. No ray tracing pipelines, no SBT. |
 | Feature switches | Compile-time link constants (`extern static const bool`) per entry file. Variants are chosen from the scene content. No runtime feature branches in hot kernels. |
-| Materials | No MaterialX. Blender node tree, USD PreviewSurface and glTF PBR become one material IR. The IR compiles to SPIR-V functions at runtime. Closure model: Principled BSDF + Emission + one Mix Shader of two Principled BSDFs. |
+| Materials | No MaterialX. Blender node tree and glTF PBR become one material IR. The IR compiles to SPIR-V functions at runtime. Closure model: Principled BSDF + Emission + one Mix Shader of two Principled BSDFs. |
 | Renderer | One `Renderer`. Primary visibility (raster, traced), shading (raster RGB, path traced spectral), reuse, denoiser, accumulation and adaptive sampling are settings. Presets `Viewport` (raster) and `PathTraced` are setting values. `PathTraced` is used for preview and final frames: unbiased reuse, display-only denoising, converges. |
 | ReSTIR | RTXDI (own fork `Ka1serM/RTXDI-Library`), ReSTIR DI and ReSTIR PT, made spectral with an `RTXDI_COLOR` macro. Used for realtime and progressive rendering. |
 | Denoiser | NRD RELAX (diffuse + specular, no SH, and a second RELAX diffuse for fog light), unmodified upstream. The NRD C++ library plans the dispatches; the RELAX shaders compile offline with slangc to SPIR-V and WGSL through NoorRay wrappers that map the NRD resource macros to NoorRHI bindings. |
@@ -37,7 +37,7 @@ NoorRay/
   tools/            check_comments.py, pre_commit.py, githooks/, serve_web.py
   external/         NoorRHI, RmlKit, RTXDI-Library (fork), NRD, MathLib and ShaderMake (for NRD), FidelityFX-SDK,
                     Compat (Emscripten headers for NRD), tinygltf, tinyobjloader, stb, tinyexr,
-                    oneTBB (from RmlKit). OpenUSD is a prebuilt tree that NOORRAY_USD_ROOT names.
+                    oneTBB (from RmlKit).
   web/              shell page, service worker, test page
   tests/            Test.h (NoorRHI style), unit tests, image tests, benchmarks, scenes/
   src/
@@ -65,8 +65,7 @@ Materials/   MaterialProgram (IR), MaterialLibrary, Texture, TextureCache,
              Ir/Builder, Ir/Validator, Ir/ConstantFolding,
              Spirv/Emitter (IR -> SPIR-V function), Spirv/Templates (embedded shade kernel templates),
              Spirv/Linker (patches the stub function through NoorRHI SpirvModule)
-Import/      UsdImporter (desktop), GltfImporter, ObjImporter, PlyGaussianImporter, PbrtImporter,
-             PreviewSurface (USD -> IR), GltfMaterial (glTF -> IR)
+Import/      GltfImporter, ObjImporter, PlyGaussianImporter, GltfMaterial (glTF -> IR)
 Format/      SceneFile, SceneWriter (the binary .nrs format of SceneCodec.h, memory-mapped on desktop), Animation
 Gpu/         GpuScene (owns all GPU data of a Scene), MeshBuffers, GaussianBuffers, VolumeBuffers,
              LightBuffers (alias table, light BVH later), EnvironmentBuffers (importance CDF),
@@ -172,7 +171,6 @@ Session/     Session (device + scene + renderer, the API that App, Cli and Pytho
   `Blender/MaterialReader` for the fixed fallback, `Blender/ProgramCompiler` for displacement) and sets the material in
   the session scene. `noorray.export_scene` writes the same scene as a `.nrs` file.
   `export_scene.py` is the older Python exporter; it stays for frame-range export until the C++ export writes animation.
-- USD importer: `noorray:program` if present, else `UsdPreviewSurface` through `PreviewSurface`.
 - glTF importer: metallic-roughness PBR, KHR_materials_transmission, ior, emissive_strength, clearcoat, sheen.
 
 ## 5. Rendering
@@ -544,11 +542,11 @@ Branch `spectral` in `external/RTXDI`.
   parameters, Gaussian cloud), render settings (preset, primary visibility, shading, reuse, samples, bounces, adaptive, denoiser), statistics (pass
   timings), training view (dataset, loss curve, controls).
 - Input: orbit, pan, zoom, fly, pick (cryptomatte AOV), transform gizmo, drag-and-drop scene files.
-- Desktop: open USD, glTF, OBJ, PLY, PBRT, NoorRay scene files. Web: NoorRay scene files and PLY.
+- Desktop and web: open NoorRay scene files, glTF, OBJ and PLY.
 
 ### NoorRay.Cli
 
-- `noorray render scene --spp 1024 --error 0.01 --out image.exr` (single settings override the preset), `noorray convert in.usd out.nrs`,
+- `noorray render scene --spp 1024 --error 0.01 --out image.exr` (single settings override the preset), `noorray convert in.gltf out.nrs`,
   `noorray train dataset --out cloud.ply`. Image tests and benchmarks use it.
 
 ### NoorRay.Python
@@ -682,7 +680,7 @@ on Vulkan, the same on Dawn, the web build in Chrome, the app, then Python and B
 | Spectral | `Spectrum.slang`, `Sellmeier.slang`, `RgbToSpectrum.slang` (replaced by the linear basis), `SpectralTables.h` |
 | Gaussians | `GaussianHit.slang`, `GaussianAnyHit.slang`, `GaussianSplat.slang`, `Mesh/Assets` |
 | Volumes | `Shaders/Viewport/ViewportVolumes.slang`, scene volume code |
-| Import | `src/libnoorray/Scene/Import` (USD, glTF, OBJ, PBRT), `IO` |
+| Import | `src/libnoorray/Scene/Import` (glTF, OBJ, PLY), `IO` |
 | ReSTIR, RELAX | `Realtime/Restir.cpp`, `Realtime/Denoiser.cpp`, `Shaders/RealtimeRaytracer`, NRD RELAX shaders |
 | Raster | verylia `src/Verylia/UI/Viewport` |
 | Training | `origin/gaussians:src/libnoorray/Training` |

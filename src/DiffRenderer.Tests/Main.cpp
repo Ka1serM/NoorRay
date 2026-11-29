@@ -43,7 +43,7 @@ int main(const int count, char** arguments) {
 #endif
     };
     NoorRHI::Device device;
-    if (std::expected<void, NoorRHI::Error> opened = device.open(); !opened) {
+    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}); !opened) {
         std::println(stderr, "the GPU device does not open: {}", opened.error().message);
         return 1;
     }

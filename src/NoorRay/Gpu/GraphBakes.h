@@ -51,6 +51,17 @@ struct VolumeGrid {
     NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>> maximum;
     NoorRHI::Readback<NoorRHI::Atomic<std::uint32_t>> readback;
     BakeInputs inputs;
+    //! The record of the pass that counts the bricks; the pass that fills them runs once the count is back.
+    Shaders::GraphBakeRecord record;
+    bool counting = false;
+};
+
+//! The radiance of a world graph over an equirect map of width by width / 2 texels as RGB9E5, on its way back from the device.
+struct WorldBake {
+    NoorRHI::Buffer<std::uint32_t> output;
+    NoorRHI::Readback<std::uint32_t> readback;
+    BakeInputs inputs;
+    std::uint32_t width = 0;
 };
 
 //! True when graph reads a value that depends on where its object is, so that a move of the object bakes again.
@@ -63,21 +74,26 @@ std::uint64_t hashGraphValues(const Materials::Graph& graph, std::span<const Cor
 //! Bakes the light and volume node graphs on the device: one kernel per graph, which runs the graph at the texel or voxel centres.
 class GraphBakes {
 public:
-    //! A light bake runs again only when its graph, values or (for world space inputs) placement change; its mean comes back later, except at the first bake.
+    //! A light bake runs again only when its graph, values or (for world space inputs) placement change; its mean comes back later.
     [[nodiscard]] std::expected<void, Core::Error> updateLights(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures);
     //! Takes the means that the device has sent back since the last call; true when one changes the light weights.
     [[nodiscard]] std::expected<bool, Core::Error> collectAverages();
     std::span<const LightBake> getLights() const { return lights; }
 
-    //! Bakes a volume graph density into a sparse grid of cells (bricks of volumeBrickSize voxels) in the local bounds; it waits once for the brick count.
+    //! Starts to bake a volume graph density into a sparse grid of cells (bricks of volumeBrickSize voxels) in the local bounds; finishVolume completes it.
     [[nodiscard]] std::expected<void, Core::Error> bakeVolume(NoorRHI::Device& device, const Materials::Graph& graph, std::span<const Core::float4> parameters,
                                                               std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
                                                               const Core::Transform& transform, const Core::Bounds& bounds, Core::uint3 cells,
                                                               VolumeGrid& grid);
+    //! Fills the bricks once their count is back; true when the grid is complete.
+    [[nodiscard]] std::expected<bool, Core::Error> finishVolume(NoorRHI::Device& device, const Materials::Graph& graph,
+                                                                std::span<const Core::float4> parameters,
+                                                                std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
+                                                                VolumeGrid& grid);
 
-    //! The radiance of a world graph over an equirect map of width by width / 2 texels as RGB9E5, in the axes of the environment without rotation.
-    [[nodiscard]] std::expected<std::vector<std::uint32_t>, Core::Error> bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment,
-                                                                                  const TextureTable& textures, std::uint32_t kind, std::uint32_t width);
+    //! Starts the bake of a world graph in the axes of the environment without rotation; the texels are back once its readback is ready.
+    [[nodiscard]] std::expected<void, Core::Error> bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment, const TextureTable& textures,
+                                                             std::uint32_t kind, std::uint32_t width, WorldBake& world);
 
 private:
     struct Kernel {
@@ -104,8 +120,8 @@ private:
                                                         std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
                                                         Shaders::GraphBakeRecord record, std::uint32_t threads, BakeInputs& inputs);
 
-    //! Queues the mean of the texture of entry and its copy to the host; waits for it when the light has no mean yet.
-    [[nodiscard]] std::expected<void, Core::Error> average(NoorRHI::Device& device, std::uint32_t kind, std::uint32_t resolution, bool wait, Entry& entry);
+    //! Queues the mean of the texture of entry and its copy to the host.
+    [[nodiscard]] std::expected<void, Core::Error> average(NoorRHI::Device& device, std::uint32_t kind, std::uint32_t resolution, Entry& entry);
 
     std::unordered_map<std::uint64_t, std::unique_ptr<Kernel>> kernels;
     NoorRHI::ComputePipeline averagePipeline;

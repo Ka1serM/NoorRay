@@ -72,8 +72,7 @@ struct WavefrontSettings {
     std::uint32_t alphaShadowLayers = 4;
     //! Cycles' Transparent max bounces: the alpha-tested surfaces that a path may pass, each of which costs a wavefront iteration.
     std::uint32_t maxTransparentBounces = 8;
-    //! About 256 bytes per slot; 2M slots hold one path per pixel of 1080p, so a frame needs one round; 0 takes the capacity that suits the memory of the
-    //! device.
+    //! About 256 bytes per slot; 2M slots hold one path per pixel of 1080p; 0 takes the capacity that suits the memory of the device.
     std::uint32_t poolCapacity = 0;
     //! Workgroups of the fixed grid that every wavefront stage dispatches, enough to fill the GPU; capped by the pool.
     std::uint32_t gridGroups = 2048;
@@ -107,6 +106,17 @@ public:
     void setSharedOutput(const NoorRHI::StorageTextureHandle image) { targets.setShared(image); }
     std::uint32_t getAccumulatedFrames() const { return accumulatedFrames; }
     [[nodiscard]] std::expected<void, Core::Error> openFilmSums() { return targets.openFilmSums(*device); }
+    void closeFilmSums() { targets.closeFilmSums(); }
+    //! Frees the targets, the path pool, the queues and the reservoirs, which all have the film size; the next record opens them again.
+    void close() {
+        targets = {};
+        pool = {};
+        queues = {};
+        restir = {};
+        directLighting = {};
+        capacity = {};
+        accumulatedFrames = 0;
+    }
     //! The record of the last traced frame, which the film passes after it read.
     NoorRHI::Ptr<Shaders::WavefrontFrame> getFrame() const { return frameBuffer.getPtr(); }
     //! The reuse whose kernels still compile in the background; until they are ready the frames render without reuse.

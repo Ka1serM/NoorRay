@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "NoorRHI/Commands/CommandList.h"
@@ -77,7 +78,10 @@ public:
     std::string getCompileNotice() const;
 
 private:
-    [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool fog);
+    [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool fog, bool splatsGaussians);
+    [[nodiscard]] std::expected<void, Core::Error> openDisplay();
+    //! Frees every image and buffer of the film size.
+    void closeFilm();
     enum class DenoisePass { Prepare, Gather, Composite, Blend };
     //! An accumulation with NRD gathers the split of each frame and denoises the film once at the end, as Cycles does.
     bool denoisesFilm(const RendererSettings& frame) const { return frame.accumulate && !converging && frame.denoiser == Denoiser::Nrd; }
@@ -96,6 +100,7 @@ private:
     RendererSettings settings;
     RendererSettings frameSettings;
     bool restartPending = true;
+    bool sceneBaking = false;
     bool accumulatesChanges = false;
     //! The last frame with a change of the image, from which a realtime view waits stillSettle before it converges.
     std::chrono::steady_clock::time_point lastChange;
@@ -111,6 +116,8 @@ private:
     Gpu::CameraBuffers camera;
     std::shared_ptr<PipelineCache> pipelines;
     NoorRHI::Image display;
+    //! The display size that the next record opens.
+    std::optional<std::array<std::uint32_t, 2>> pendingDisplay;
     Relax relax;
     //! True while the film output holds the denoised film; the next traced frame clears it.
     bool filmDenoised = false;

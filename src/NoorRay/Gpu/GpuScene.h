@@ -68,6 +68,8 @@ public:
     const Shaders::SceneRecord& getHostRecord() const { return hostRecord; }
     //! The changes that the last update applied, so that the renderer can restart accumulation or validate reservoirs.
     Scene::Change getLastChange() const { return lastChange; }
+    //! True while the environment maps or a volume grid still bake on the device.
+    bool isBaking() const { return environment.isBaking() || volumes.isBaking(); }
     std::uint64_t getLightLayout() const { return lights.getLayout(); }
     std::uint64_t getLightTrees() const { return lights.getTrees(); }
     //! Each graph with varying emission and the number of its triangle lights, which its material kernel bakes each frame.

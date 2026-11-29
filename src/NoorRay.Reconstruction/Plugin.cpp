@@ -11,7 +11,6 @@
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/DataModelHandle.h>
 #include <RmlUi/Core/ElementDocument.h>
-#include <RmlUi/Core/Factory.h>
 #include <SDL3/SDL_video.h>
 
 #include "NoorRay.Reconstruction/Alignment.h"
@@ -60,12 +59,8 @@ struct Model {
     int iteration = 0;
     Rml::String loss;
     Rml::String psnr;
-    //! The axis labels of the training chart.
-    Rml::String lossHigh;
-    Rml::String lossLow;
-    Rml::String psnrHigh;
-    Rml::String psnrLow;
-    Rml::String iterationSpan;
+    //! Of the loss chart: the weight that each iteration keeps of the average before it.
+    float smoothing = 0.9f;
     bool hasHistory = false;
     bool hasPsnr = false;
     Rml::String speed;
@@ -116,7 +111,6 @@ public:
 
     void open(App::PluginHost& opened) override {
         host = &opened;
-        Rml::Factory::RegisterElementInstancer("trainingchart", &chartInstancer);
         display.emplace(opened.getSession().getDevice(), trainer,
                         Source::Events{[this] { return getBanner(); }, [this] { requestAdd(); }, [this] { showScene(); }});
         DiffRenderer::Methods::Catalog catalog;
@@ -142,6 +136,9 @@ public:
         }
         document->Show();
         window = &opened;
+        shownDocument = document;
+        history.forget();
+        history.show(*document);
     }
 
     bool update() override {
@@ -183,8 +180,11 @@ public:
     }
 
     void windowClosed(RmlKit::UI::SecondaryWindow& closed) override {
-        if (&closed == window)
-            window = nullptr;
+        if (&closed != window)
+            return;
+        window = nullptr;
+        shownDocument = nullptr;
+        history.forget();
     }
 
 private:
@@ -216,11 +216,7 @@ private:
                 fields.RegisterMember("iteration", &Model::iteration);
                 fields.RegisterMember("loss", &Model::loss);
                 fields.RegisterMember("psnr", &Model::psnr);
-                fields.RegisterMember("lossHigh", &Model::lossHigh);
-                fields.RegisterMember("lossLow", &Model::lossLow);
-                fields.RegisterMember("psnrHigh", &Model::psnrHigh);
-                fields.RegisterMember("psnrLow", &Model::psnrLow);
-                fields.RegisterMember("iterationSpan", &Model::iterationSpan);
+                fields.RegisterMember("smoothing", &Model::smoothing);
                 fields.RegisterMember("hasHistory", &Model::hasHistory);
                 fields.RegisterMember("hasPsnr", &Model::hasPsnr);
                 fields.RegisterMember("speed", &Model::speed);
@@ -503,14 +499,9 @@ private:
     void updateChart(const TrainerStatus& status) {
         history.record(status);
         state.hasHistory = !history.isEmpty();
-        state.hasPsnr = !history.getPsnr().empty();
-        const ChartRange loss = history.getLossRange();
-        const ChartRange psnr = history.getPsnrRange();
-        state.lossHigh = std::format("{:.3g}", std::pow(10.0f, loss.high));
-        state.lossLow = std::format("{:.3g}", std::pow(10.0f, loss.low));
-        state.psnrHigh = std::format("{:.1f} dB", psnr.high);
-        state.psnrLow = std::format("{:.1f} dB", psnr.low);
-        state.iterationSpan = formatCount(static_cast<std::size_t>(history.getIterationSpan()));
+        state.hasPsnr = history.hasPsnr();
+        if (shownDocument)
+            history.show(*shownDocument);
     }
 
     void onTrain(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
@@ -559,8 +550,8 @@ private:
     std::optional<Source> display;
     Alignment alignment;
     Model state;
+    Rml::ElementDocument* shownDocument = nullptr;
     TrainingHistory history;
-    TrainingChartInstancer chartInstancer{history};
     Scene::GaussianCloudHandle cloud;
     PlacedMesh placedMesh;
     int cloudIteration = 0;

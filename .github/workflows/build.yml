@@ -110,8 +110,11 @@ jobs:
           key: ${{ matrix.platform }}
           max-size: ${{ env.CCACHE_MAX_SIZE }}
 
+      # The release ships NoorRay and noorray only, and the Ubuntu 22.04 image has Python 3.10, older than the 3.11 that NoorRay.Python needs.
       - name: Build
-        run: cmake --workflow --preset ${{ env.PRESET }}
+        run: |
+          cmake --preset "$PRESET" -DNOORRAY_BUILD_PYTHON=OFF
+          cmake --build --preset "$PRESET"
 
       # serve_web.py gives the headers that the web build needs to run locally.
       - name: Collect the release files

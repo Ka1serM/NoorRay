@@ -11,8 +11,10 @@ std::expected<void, Core::Error> Queues::open(NoorRHI::Device& device, const std
         ((result = result ? buffers.open(device, count) : result), ...);
         return Core::check(std::move(result));
     };
-    if (auto opened = openAll(pathCapacity, active0, active1, shadow0, shadow1, shade, free); !opened)
+    if (auto opened = openAll(pathCapacity, active0, active1, shadow0, shadow1, shade, free, activeFlags); !opened)
         return opened;
+    if (auto cleared = Core::check(activeFlags.clear()); !cleared)
+        return cleared;
     if (auto opened = openAll(binCount, binCounts, binCursors, binDispatch); !opened)
         return opened;
     if (auto opened = openAll(sampleCapacity, samples); !opened)
@@ -36,6 +38,7 @@ std::expected<void, Core::Error> Queues::open(NoorRHI::Device& device, const std
         .binCount = binCount,
         .sampleCapacity = sampleCapacity,
         .gridDispatch = gridDispatch.getPtr().as<std::uint32_t>(),
+        .activeFlags = activeFlags.getPtr(),
     };
     return {};
 }

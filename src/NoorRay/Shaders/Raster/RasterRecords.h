@@ -11,7 +11,7 @@ NR_NAMESPACE_BEGIN
 
 //! The root arguments of one visibility draw: the triangles of instance get the ids firstTriangle + primitive.
 struct VisibilityArguments {
-    Ptr<SceneRecord> scene;
+    Ptr<SceneData> scene;
     Ptr<CameraRecord> camera;
     float2 jitter;
     uint instance;

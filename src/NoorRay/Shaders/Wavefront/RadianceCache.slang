@@ -7,6 +7,8 @@ import Common.Random;
 #if !defined(NOORRHI_WEBGPU)
 #define SHARC_UPDATE 1
 #define SHARC_PROPAGATION_DEPTH 2
+//! A voxel with few samples has a noisy value that every path ending there shares, which shows as blotches in fog and dim rooms, so the path goes on.
+#define SHARC_SAMPLE_NUM_THRESHOLD 16
 #define SHARC_SEPARATE_EMISSIVE 1
 #define SHARC_ENABLE_RESPONSIVE_LIGHTING 0
 #define SHARC_ENABLE_GLSL 0
@@ -68,9 +70,12 @@ bool isRadianceCacheOn(RadianceCacheRecord cache) {
 #endif
 }
 
-//! A rule of the path alone, so replays end as their initial paths did; after a delta bounce the cache would show sharply, so the path goes on.
-bool mayEndInRadianceCache(RadianceCacheRecord cache, uint bounceDepth, bool deltaBounce) {
-    return isRadianceCacheOn(cache) && bounceDepth >= cache.depth && !deltaBounce;
+//! The largest scatter pdf that blurs the voxels enough: a lobe of about one steradian or wider, as a diffuse bounce, with a Lambert pdf of at most 1/pi.
+static const float radianceCacheSpreadPdf = 1.0;
+
+//! A rule of the path alone; seen through sharp bounces only (glass, mirrors) the voxels show as blocks, so it needs one wide scatter and no delta last.
+bool mayEndInRadianceCache(RadianceCacheRecord cache, uint bounceDepth, bool deltaBounce, float minRayPdf) {
+    return isRadianceCacheOn(cache) && bounceDepth >= cache.depth && !deltaBounce && minRayPdf <= radianceCacheSpreadPdf;
 }
 
 //! The cached outgoing radiance at a vertex without its emission, upsampled to the wavelengths of the path. False when the cache has no entry there.

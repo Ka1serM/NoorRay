@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "NoorRay/Core/Log.h"
 #include "NoorRay/Format/SceneWriter.h"
@@ -45,9 +46,12 @@ std::expected<void, Core::Error> Session::open(NoorRHI::Device& openedDevice, co
 }
 
 std::expected<void, Core::Error> Session::importFile(const std::filesystem::path& path) {
-    std::expected<Format::Animation, Core::Error> imported = Import::SceneImporter::import(path, scene);
+    std::optional<Render::RenderOptions> options;
+    std::expected<Format::Animation, Core::Error> imported = Import::SceneImporter::import(path, scene, &options);
     if (!imported)
         return std::unexpected(std::move(imported.error()));
+    if (options)
+        sceneOptions = options;
     if (!imported->isEmpty()) {
         if (!animation.isEmpty())
             return Core::fail(Core::ErrorCode::InvalidState, "the session already has an animated file");
@@ -63,7 +67,7 @@ std::expected<void, Core::Error> Session::setFrame(const int frame) {
 }
 
 std::expected<void, Core::Error> Session::saveFile(const std::filesystem::path& path) const {
-    return Format::SceneWriter::write(scene, path);
+    return Format::SceneWriter::write(scene, path, sceneOptions);
 }
 
 std::expected<void, Core::Error> Session::resize(const std::uint32_t width, const std::uint32_t height) {
@@ -73,6 +77,7 @@ std::expected<void, Core::Error> Session::resize(const std::uint32_t width, cons
 void Session::clear() {
     scene.clear();
     animation = {};
+    sceneOptions.reset();
     renderer.restartAccumulation();
 }
 
@@ -137,17 +142,56 @@ std::expected<void, Core::Error> Session::ensureCamera() {
     return {};
 }
 
-std::expected<void, Core::Error> Session::record(NoorRHI::CommandList& list) {
+std::expected<void, Core::Error> Session::update() {
     if (!device)
         return Core::fail(Core::ErrorCode::InvalidState, "the session is not open");
     if (auto camera = ensureCamera(); !camera)
         return camera;
-    if (auto updated = gpuScene.update(scene); !updated)
-        return updated;
+    if (auto uploaded = gpuScene.update(scene); !uploaded)
+        return uploaded;
+    updated = true;
+    return {};
+}
+
+std::expected<void, Core::Error> Session::record(NoorRHI::CommandList& list) {
+    if (!std::exchange(updated, false))
+        if (auto uploaded = update(); !uploaded)
+            return uploaded;
+    updated = false;
+    const float time = motionTime();
+    if (auto moved = gpuScene.setMotionTime(scene, time); !moved)
+        return moved;
     if (renderer.getSettings().shading == Render::Shading::PathTraced)
         if (auto built = gpuScene.buildAccelerationStructures(scene, renderer.getSettings().getWavefrontSettings().tracesGaussians()); !built)
             return built;
-    return renderer.record(list, gpuScene, *scene.findActiveCamera());
+    const Scene::Camera& active = *scene.findActiveCamera();
+    if (active.motion.empty()) {
+        motionCamera.reset();
+        return renderer.record(list, gpuScene, active);
+    }
+    Scene::Camera camera = active;
+    camera.transform = Core::interpolateMotion(active.motion, time);
+    camera.previousTransform = motionCamera.value_or(camera.transform);
+    motionCamera = camera.transform;
+    return renderer.record(list, gpuScene, camera);
+}
+
+float Session::motionTime() const {
+    std::uint32_t bits = renderer.getSampleCount();
+    bits = (bits << 16u) | (bits >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xaaaaaaaau) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xccccccccu) >> 2u);
+    bits = ((bits & 0x0f0f0f0fu) << 4u) | ((bits & 0xf0f0f0f0u) >> 4u);
+    bits = ((bits & 0x00ff00ffu) << 8u) | ((bits & 0xff00ff00u) >> 8u);
+    //! The first sample takes the middle of the shutter, which a preview of one sample shows.
+    float quantile = static_cast<float>(bits) * 0x1p-32f + 0.5f;
+    quantile -= std::floor(quantile);
+    if (shutter.size() < 2)
+        return quantile;
+    const float position = quantile * static_cast<float>(shutter.size() - 1);
+    const std::size_t index = std::min(static_cast<std::size_t>(position), shutter.size() - 2);
+    const float t = position - static_cast<float>(index);
+    return (1.0f - t) * shutter[index] + t * shutter[index + 1];
 }
 
 void Session::requestPick(NoorRHI::CommandList& list, const std::uint32_t x, const std::uint32_t y) {

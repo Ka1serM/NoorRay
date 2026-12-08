@@ -2,6 +2,7 @@
 
 #include "NoorRHI/Shaders/ShaderTypes.h"
 #include "NoorRay/Shaders/Common/Shared.h"
+#include "NoorRay/Shaders/Restir/RestirRecords.h"
 #if !defined(__SLANG__)
 #include "NoorRay/Shaders/Common/GpuRecords.h"
 #endif
@@ -17,7 +18,11 @@ static const uint counterNextShadow = 3u;
 static const uint counterSamples = 4u;
 static const uint counterSampleCursor = 5u;
 static const uint counterFree = 6u;
-static const uint counterCount = 7u;
+//! The cursor of OrderActive, which rebuilds the active queue in slot order.
+static const uint counterOrder = 7u;
+//! The extra samples of the pixels that the last frame did not see.
+static const uint counterExtra = 8u;
+static const uint counterCount = 9u;
 
 //! The indirect dispatches of the grid stages, which the advance phases size to the work counts; an empty stage launches no group.
 static const uint gridActive = 0u;
@@ -36,19 +41,32 @@ static const uint advanceRegenerate = 2u;
 static const uint advanceSwap = 3u;
 static const uint advanceReset = 4u;
 static const uint advanceGenerate = 5u;
-//! The bins phase reads its source from bit 8: the active queue, or the alpha candidates of shadow rays.
-static const uint advanceSourceShadow = 1u << 8;
 //! Bit 9 runs the swap phase after the phase, which saves a dispatch when no stage runs between them.
 static const uint advanceThenSwap = 1u << 9;
+//! With bit 10 the bins phase reads the shadow rays to lights whose shader next event estimation evaluates.
+static const uint advanceSourceEmission = 1u << 10;
 
 //! Bin 0 holds the Gaussian and volume hits; the surface hits follow in one bin per material program: the materials without a graph, then each graph.
 static const uint mediumBin = 0u;
 static const uint fixedMaterialBin = 1u;
 static const uint firstGraphBin = 2u;
-//! The material kernels read their source from bit 31: the shade queue of the paths, or of the alpha candidates of shadow rays.
-static const uint materialSourceShadow = 1u << 31;
 //! With this bit, the kernel of a graph bakes the emission of the triangle lights of its program instead.
 static const uint materialSourceEmitters = 1u << 30;
+//! With this bit, the kernel of a graph evaluates the emission at the light points of the shadow rays in its bin.
+static const uint materialSourceEmission = 1u << 29;
+//! The bits of the material source.
+static const uint materialSourceMask = materialSourceEmitters | materialSourceEmission;
+//! PathPoolRecord.pathBin of a slot whose shadow ray goes to a lightEmissionEvaluated light: this bit and the light index.
+static const uint pathBinEmissionLight = 1u << 31;
+//! PathPoolRecord.pathBin of a slot whose vertex asks DirectLight for its NEE: this bit and the directRequest flags.
+static const uint pathBinDirectRequest = 1u << 29;
+//! The vertex is a subsurface exit, which a Lambert lobe lights.
+static const uint directRequestExit = 1u << 28;
+static const uint directRequestBackfacing = 1u << 27;
+//! The light receiver of the vertex is not the one that the path keeps, so DirectLight builds it again.
+static const uint directRequestOwnReceiver = 1u << 26;
+//! The vertex waits for ShadeSubsurface, which keeps the light of the entry or moves it to the exit.
+static const uint directRequestSubsurface = 1u << 25;
 //! The threads of one dispatch row of the emitter bake.
 static const uint emitterRowThreads = 4096u * 64u;
 
@@ -64,7 +82,6 @@ static const uint pathFlagDelta = 1u << 8;
 static const uint pathFlagSecondaryTerminated = 1u << 9;
 static const uint pathFlagAlphaCandidate = 1u << 10;
 static const uint pathFlagPrimarySample = 1u << 11;
-static const uint pathFlagShadowAlpha = 1u << 12;
 static const uint pathFlagNoMis = 1u << 13;
 static const uint pathFlagRgb = 1u << 14;
 static const uint pathFlagRasterPrimary = 1u << 15;
@@ -74,10 +91,6 @@ static const uint pathVolumeMask = 0xfu << pathVolumeShift;
 //! Bits 20 to 25 hold the light set of the last scattering vertex, whose lights it samples and whose emitter hits count.
 static const uint pathLightSetShift = 20u;
 static const uint pathLightSetMask = 0x3fu << pathLightSetShift;
-//! A path that ReSTIR PT forked at a volume scatter: it adds light to its pixel but is not a sample of it.
-static const uint pathFlagFork = 1u << 26;
-//! A fork of the camera segment: its light is in front of the primary vertex, so it goes to the fog light of the pixel.
-static const uint pathFlagCameraFork = 1u << 27;
 //! A path of a cache update pixel, which feeds the SHaRC radiance cache at its vertices.
 static const uint pathFlagCacheUpdate = 1u << 28;
 //! The modes of the radiance cache kernel.
@@ -88,18 +101,10 @@ static const uint pathFlagVolumeGuide = 1u << 29;
 //! The ray after the last vertex or the volume bounce limit, as Cycles' terminate on next surface: it adds the light it finds and ends there.
 static const uint pathFlagFinalRay = 1u << 30;
 static const uint pathDepthMask = 0xffu;
-//! A packed octahedral direction that packOctahedral never makes: the path has no known primary direction.
-static const uint noPrimaryDirection = 0x80008000u;
 
-//! The lighting split of a pixel: specular and emission rgb, hit distance sums and weights, fog, diffuse and specular luminance times light direction.
-static const uint lightingSpecular = 0u;
-static const uint lightingEmission = 3u;
-static const uint lightingDiffuseHit = 6u;
-static const uint lightingSpecularHit = 8u;
-static const uint lightingFog = 10u;
-static const uint lightingDiffuseSh = 13u;
-static const uint lightingSpecularSh = 16u;
-static const uint lightingStride = 19u;
+//! The lighting split of a pixel for DLSS-RR: the sum of the specular primary hit distances and the sum of their weights.
+static const uint lightingSpecularHit = 0u;
+static const uint lightingStride = 2u;
 
 //! One field per buffer, indexed by path slot. shadowRadiance is spectral and becomes RGB in Shadow.
 struct PathPoolRecord {
@@ -125,15 +130,13 @@ struct PathPoolRecord {
     Ptr<uint2> lightPath;
     //! The smallest pdf of the scatter directions of the path, as Cycles' min_ray_pdf, from which Filter Glossy blurs.
     Ptr<float> minRayPdf;
-    //! The octahedral direction in which the path left its primary vertex, or noPrimaryDirection; RELAX takes it for the light direction.
-    Ptr<uint> primaryDirection;
     //! The packed light receiver of the vertex that the ray left (Lights/SgLighting.slang); the light tree pdf of MIS needs it.
     Ptr<uint4> receiver;
     uint capacity;
-    //! Aligns shadowEntry and keeps the record at 144 bytes, so the uint4 fields after it in the frame stay 16-byte aligned.
-    uint padding;
-    //! The visibility cache entry of the shadow ray, cell times visibilityChoices plus choice, or visibilityNoEntry.
-    Ptr<uint> shadowEntry;
+    //! Aligns directFlags and keeps the record at 144 bytes, so the uint4 fields after it in the frame stay 16-byte aligned.
+    uint padding[3];
+    //! The path flags of a vertex whose NEE Shade asked DirectLight for.
+    Ptr<uint> directFlags;
 };
 
 //! The active and shadow queues alternate; the host passes the parity.
@@ -160,6 +163,9 @@ struct QueueRecord {
     uint unused0;
     //! The thread groups of each grid stage, three uints per slot.
     Ptr<uint> gridDispatch;
+    //! One flag per path slot: MarkActive sets the slots of the active queue, OrderActive clears them.
+    Ptr<uint> activeFlags;
+    uint2 unused1;
 };
 
 //! The film of the wavefront path tracer. output is the displayed linear RGB.
@@ -172,7 +178,7 @@ struct FilmRecord {
     Ptr<float4> albedo;
     Ptr<float4> normalDepth;
     Ptr<uint> objectIds;
-    //! Unused, credit, Sobol index base, the accumulated samples that saw no surface.
+    //! The adaptive error as float bits, credit, Sobol index base, the accumulated samples that saw no surface.
     Ptr<uint4> pixels;
     //! The lighting split for the denoiser, lightingStride atomic floats per pixel; used only when splitsLighting is 1.
     AtomicPtr<float> lighting;
@@ -203,50 +209,6 @@ struct RasterRecord {
     uint drawCount;
     //! The paths shade linear sRGB instead of spectral samples.
     uint rgb;
-};
-
-//! The shadow ray has no cell or no learned choice.
-static const uint visibilityNoEntry = 0xffffffffu;
-
-//! The learned visibility of the first light choice per cell of a hash grid over position and normal, after Pantaleoni 2019.
-struct VisibilityCacheRecord {
-    //! A nonzero key per used cell; Shade inserts keys, and the resolve pass evicts the cells that saw no shadow rays for long.
-    AtomicPtr<uint> keys;
-    //! Per cell and choice the shadow rays of this frame that arrived and that were traced.
-    AtomicPtr<uint> counts;
-    //! visibilityCellWords per cell: per choice the decayed counts of earlier frames as half2, then the cut; fixed during a frame so that NEE and MIS see the same pdf.
-    Ptr<uint> cells;
-    //! The cell count minus one; the cell count is a power of two.
-    uint mask;
-    uint padding;
-};
-
-//! The primary surface of a pixel: depth 0 means none, normal is the octahedral geometric normal toward the viewer, material bit 31 is backfacing.
-struct RestirSurfaceRecord {
-    float3 position;
-    float depth;
-    uint normal;
-    uint view;
-    uint material;
-    uint instance;
-};
-
-static const uint directVertexLast = 1u;
-static const uint directVertexSecondaryTerminated = 2u;
-static const uint directVertexRgb = 4u;
-static const uint directVertexDispersion = 8u;
-
-//! The primary vertex of a path whose direct light ReSTIR DI resamples: Shade writes it instead of the shadow ray of the vertex.
-struct DirectVertex {
-    //! The throughput of the light sample of the vertex, zero where the path lights a subsurface exit.
-    float4 throughput;
-    //! The packed light receiver of the vertex, which the MIS weight against the BSDF hits of the path takes.
-    uint4 receiver;
-    uint hero;
-    uint flags;
-    //! The frame that wrote the vertex; a pixel whose path found no surface this frame keeps an older one.
-    uint frame;
-    uint unused;
 };
 
 //! The SHaRC state of an update path: the cache entries of its last two vertices and their RGB weights; length ~0 stops the update.
@@ -286,19 +248,24 @@ struct RadianceCacheRecord {
     uint unused2;
 };
 
-//! The G-buffer that Shade writes for ReSTIR DI; surfaces is null when ReSTIR DI is off.
-struct DirectLightingRecord {
-    //! Two halves of width * height surfaces and closures; base is the first one of this frame.
-    Ptr<RestirSurfaceRecord> surfaces;
-    Ptr<PackedClosure> closures;
-    Ptr<DirectVertex> vertices;
-    uint base;
-    uint frame;
+//! Cycles' adaptive sampling: a pixel stops when its mean and the mean of every other frame differ by less than the noise threshold.
+struct AdaptiveRecord {
+    //! The pixels that take samples in this frame, which the sample list counts, and the count of the frame before.
+    AtomicPtr<uint> active;
+    AtomicPtr<uint> lastActive;
+    //! The rgb sum and sample count of the frames with odd indices in the accumulation.
+    Ptr<float4> half;
+    //! The noise threshold; 0 turns adaptive sampling off.
+    float threshold;
+    uint minSamples;
+    uint maxSamples;
+    //! 1 in a frame whose samples also go to half.
+    uint odd;
 };
 
 //! The per-frame constants of every wavefront kernel.
-struct WavefrontFrame {
-    Ptr<SceneRecord> scene;
+struct WavefrontFrameData {
+    Ptr<SceneData> scene;
     Ptr<CameraRecord> camera;
     PathPoolRecord pool;
     QueueRecord queues;
@@ -307,23 +274,121 @@ struct WavefrontFrame {
     uint4 settings;
     //! Indirect clamp (0 off), path budget, then the fixed sub-pixel position of every primary ray in [0, 1)^2, or negative for a random one.
     float4 limits;
-    //! Gaussian mode, ReSTIR on (then ReSTIR shading writes the film, not the camera paths), alpha shadow layers, regeneration on.
+    //! The frame index of the resampling decisions, the slice of the blue-noise mask of the sampler, alpha shadow layers, regeneration on.
     uint4 options;
     RasterRecord raster;
     //! x: the pixel filter width in pixels (Cycles' filter width, 0 the pixel box); y: the direct clamp; z: 1 over Cycles' Filter Glossy; 0 is off.
     float4 filter;
     //! The diffuse, glossy and transmission bounces, as Cycles' per-kind limits; w is 1 when the last vertex traces a final ray, as Cycles.
     uint4 bounces;
-    VisibilityCacheRecord visibility;
-    DirectLightingRecord direct;
     RadianceCacheRecord cache;
-    //! x: the vertices below this depth pick their lights by the light tree, the deeper ones by power alone.
+    //! x: the vertices below this depth take the light tree, the deeper ones power alone; y: the extra samples of the frame for uncovered pixels.
     uint4 lighting;
+    AdaptiveRecord adaptive;
+    RestirRecord restir;
+    //! The spatiotemporal blue-noise mask of the path sampler, or null for a hashed scramble per pixel.
+    Ptr<uint> blueNoise;
+    //! The camera of the last frame of a realtime view, or null: the pixels outside its film take extra samples, as no history holds them.
+    Ptr<CameraRecord> previousCamera;
 };
+
+#if defined(__SLANG__)
+//! The frame of a kernel: each field loads where it is read, so the kernel does not keep the whole record in registers.
+struct WavefrontFrame {
+    Ptr<WavefrontFrameData> data;
+
+    __init(Ptr<WavefrontFrameData> record) { data = record; }
+    property scene : Ptr<SceneData> {
+        get {
+            return data[0].scene;
+        }
+    }
+    property camera : Ptr<CameraRecord> {
+        get {
+            return data[0].camera;
+        }
+    }
+    property pool : PathPoolRecord {
+        get {
+            return data[0].pool;
+        }
+    }
+    property queues : QueueRecord {
+        get {
+            return data[0].queues;
+        }
+    }
+    property film : FilmRecord {
+        get {
+            return data[0].film;
+        }
+    }
+    property settings : uint4 {
+        get {
+            return data[0].settings;
+        }
+    }
+    property limits : float4 {
+        get {
+            return data[0].limits;
+        }
+    }
+    property options : uint4 {
+        get {
+            return data[0].options;
+        }
+    }
+    property raster : RasterRecord {
+        get {
+            return data[0].raster;
+        }
+    }
+    property filter : float4 {
+        get {
+            return data[0].filter;
+        }
+    }
+    property bounces : uint4 {
+        get {
+            return data[0].bounces;
+        }
+    }
+    property cache : RadianceCacheRecord {
+        get {
+            return data[0].cache;
+        }
+    }
+    property lighting : uint4 {
+        get {
+            return data[0].lighting;
+        }
+    }
+    property adaptive : AdaptiveRecord {
+        get {
+            return data[0].adaptive;
+        }
+    }
+    property restir : RestirRecord {
+        get {
+            return data[0].restir;
+        }
+    }
+    property blueNoise : Ptr<uint> {
+        get {
+            return data[0].blueNoise;
+        }
+    }
+    property previousCamera : Ptr<CameraRecord> {
+        get {
+            return data[0].previousCamera;
+        }
+    }
+};
+#endif
 
 //! The root arguments of every wavefront kernel. parity selects the queues of this iteration, bin the shade bin or the advance phase.
 struct WavefrontArguments {
-    Ptr<WavefrontFrame> frame;
+    Ptr<WavefrontFrameData> frame;
     uint parity;
     uint bin;
 };
@@ -333,17 +398,14 @@ NR_NAMESPACE_END
 #if !defined(__SLANG__)
 #include <cstddef>
 static_assert(sizeof(NoorRay::Shaders::PathPoolRecord) == 144);
-static_assert(sizeof(NoorRay::Shaders::QueueRecord) == 112);
+static_assert(sizeof(NoorRay::Shaders::QueueRecord) == 128);
 static_assert(sizeof(NoorRay::Shaders::FilmRecord) == 112);
+static_assert(sizeof(NoorRay::Shaders::AdaptiveRecord) == 40);
 static_assert(sizeof(NoorRay::Shaders::RasterRecord) == 32);
 static_assert(offsetof(NoorRay::Shaders::RasterRecord, draws) == 16);
 static_assert(sizeof(NoorRay::Shaders::WavefrontArguments) == 16);
-static_assert(sizeof(NoorRay::Shaders::VisibilityCacheRecord) == 32);
-static_assert(sizeof(NoorRay::Shaders::RestirSurfaceRecord) == 32);
-static_assert(sizeof(NoorRay::Shaders::DirectVertex) == 48);
-static_assert(sizeof(NoorRay::Shaders::DirectLightingRecord) == 32);
-static_assert(offsetof(NoorRay::Shaders::WavefrontFrame, direct) % 16 == 0);
 static_assert(sizeof(NoorRay::Shaders::RadianceCacheState) == 64);
 static_assert(sizeof(NoorRay::Shaders::RadianceCacheRecord) == 96);
-static_assert(offsetof(NoorRay::Shaders::WavefrontFrame, cache) % 16 == 0);
+static_assert(offsetof(NoorRay::Shaders::WavefrontFrameData, cache) % 16 == 0);
+static_assert(offsetof(NoorRay::Shaders::WavefrontFrameData, restir) % 8 == 0);
 #endif

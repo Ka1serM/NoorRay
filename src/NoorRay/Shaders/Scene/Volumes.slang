@@ -55,6 +55,8 @@ ShadingContext volumeContext(VolumeRecord volume, float3 worldPoint, float3 loca
     context.incoming = float4(normal, 1.0);
     context.uv01 = float4(generated.xy, generated.xy);
     context.uv23 = float4(generated.xy, generated.xy);
+    context.uv45 = float4(generated.xy, generated.xy);
+    context.uv67 = float4(generated.xy, generated.xy);
     context.color = float4(1.0, 1.0, 1.0, 1.0);
     context.uvGradients = float4(0.0, 0.0, 0.0, 0.0);
     context.dPdx = float4(0.0, 0.0, 0.0, 0.0);

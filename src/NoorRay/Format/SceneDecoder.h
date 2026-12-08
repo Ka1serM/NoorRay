@@ -65,8 +65,8 @@ private:
                 decode(values.emplace_back());
         }
     }
-    template <class T, std::size_t count>
-    void decode(std::array<T, count>& values) {
+    template <class T, std::size_t Count>
+    void decode(std::array<T, Count>& values) {
         for (T& value : values)
             decode(value);
     }

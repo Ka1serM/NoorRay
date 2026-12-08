@@ -33,6 +33,7 @@ private:
     NoorRHI::Buffer<std::uint32_t> shadow1;
     NoorRHI::Buffer<std::uint32_t> shade;
     NoorRHI::Buffer<std::uint32_t> free;
+    NoorRHI::Buffer<std::uint32_t> activeFlags;
     NoorRHI::Buffer<NoorRHI::uint2> samples;
     NoorRHI::Buffer<NoorRHI::DispatchSize> binDispatch;
     NoorRHI::Buffer<NoorRHI::DispatchSize> gridDispatch;

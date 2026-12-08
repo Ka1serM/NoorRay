@@ -66,8 +66,8 @@ private:
     void encode(const std::vector<T>& values) {
         encode(std::span<const T>(values));
     }
-    template <class T, std::size_t count>
-    void encode(const std::array<T, count>& values) {
+    template <class T, std::size_t Count>
+    void encode(const std::array<T, Count>& values) {
         for (const T& value : values)
             encode(value);
     }

@@ -34,15 +34,21 @@ using UvStreams = std::array<std::optional<UvStream>, Scene::maxUvSets>;
 //! Gives each stream the same UV set in every material where that is free, so that the materials of one mesh agree.
 class UvStreamTable {
 public:
-    //! The set of the stream in streams, or none when all sets hold other streams.
+    //! The set of the stream in streams, or none when all sets hold other streams; the shaded sets come first, because a graph reads the others slower.
     std::optional<std::size_t> assign(UvStreams& streams, const UvStream& stream) {
-        const std::size_t preferred = preferences.try_emplace(stream, 1 + preferences.size() % (Scene::maxUvSets - 1)).first->second;
-        for (std::size_t offset = 0; offset < Scene::maxUvSets - 1; ++offset) {
-            const std::size_t set = 1 + (preferred - 1 + offset) % (Scene::maxUvSets - 1);
+        const std::size_t preferred = preferences.try_emplace(stream, 1 + preferences.size() % (Scene::shadedUvSets - 1)).first->second;
+        const auto take = [&](const std::size_t set) {
             if (streams[set] && streams[set] != stream)
-                continue;
+                return false;
             streams[set] = stream;
-            return set;
+            return true;
+        };
+        if (take(preferred))
+            return preferred;
+        for (std::size_t offset = 0; offset < Scene::maxUvSets - 1; ++offset) {
+            const std::size_t set = offset < Scene::shadedUvSets - 1 ? 1 + (preferred - 1 + offset) % (Scene::shadedUvSets - 1) : offset + 1;
+            if (take(set))
+                return set;
         }
         return std::nullopt;
     }

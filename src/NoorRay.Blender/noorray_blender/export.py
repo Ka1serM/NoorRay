@@ -24,7 +24,8 @@ class NOORRAY_OT_export_scene(bpy.types.Operator, ExportHelper):
         scene = context.scene
         frames = (scene.frame_start, scene.frame_end) if self.frames == "SCENE" else None
         try:
-            warnings = noorray.export_scene(context.evaluated_depsgraph_get(), self.filepath, approximate=not self.strict, frames=frames)
+            warnings = noorray.export_scene(context.evaluated_depsgraph_get(), self.filepath, approximate=not self.strict, frames=frames,
+                                            options=scene.noorray.engine_settings(final=True))
         except RuntimeError as error:
             self.report({"ERROR"}, f"NoorRay: {error}")
             return {"CANCELLED"}

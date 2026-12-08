@@ -15,6 +15,9 @@ static const uint instanceMaskGlossy = 8u;
 static const uint instanceMaskTransmission = 16u;
 static const uint instanceMaskVolumeScatter = 32u;
 
+//! The ray flags of each query of the mesh TLAS: RAY_FLAG_CULL_BACK_FACING_TRIANGLES, which culls only the instances without the no-cull flag.
+static const uint meshRayFlags = 0x10u;
+
 static const uint instanceFlagDoubleSided = 1u;
 static const uint instanceFlagEmissive = 2u;
 static const uint instanceFlagHoldout = 4u;
@@ -26,6 +29,8 @@ static const uint lightTypeDisk = 3u;
 static const uint lightTypeSphere = 4u;
 static const uint lightTypeDirectional = 5u;
 static const uint lightTypeTriangle = 6u;
+//! LightRecord.linking.w of a triangle light whose emission varies over the triangle or the direction: next event estimation evaluates its shader.
+static const uint lightEmissionEvaluated = 1u;
 
 //! The bits of LightRecord.linking.z: a texture over the leaving direction, the falloff power, the light options, and from bit 8 the max bounces.
 static const uint lightFlagLeavingTexture = 1u;
@@ -35,6 +40,10 @@ static const uint lightFlagNoShadow = 1u << 3;
 //! A triangle emitter whose front or back face light sampling skips, as Cycles' Emission Sampling.
 static const uint lightFlagNoFront = 1u << 4;
 static const uint lightFlagNoBack = 1u << 5;
+//! A point or spot light with a radius is a sphere, as Cycles without Soft Falloff; else a disk that faces the receiver.
+static const uint lightFlagSphere = 1u << 6;
+//! Only camera rays hit the light, so next event estimation takes it at full weight, as Cycles without Multiple Importance.
+static const uint lightFlagNoMis = 1u << 7;
 //! The max bounces of a light, as Cycles: the vertices after this bounce get no light from it; 255 is no limit.
 static const uint lightBouncesShift = 8u;
 static const uint lightBouncesUnlimited = 255u;
@@ -71,6 +80,11 @@ static const uint meshCornerTangents = 2u;
 static const uint meshCornerUvs = 4u;
 static const uint meshCornerColors = 8u;
 
+//! The UV sets that a hit interpolates for its shading: set 0 is the render UV map, and the others hold named attributes, two values each.
+static const uint meshUvSets = 8u;
+//! The UV sets after meshUvSets, which a graph reads on demand.
+static const uint meshMoreUvSets = 24u;
+
 //! Vertex streams in their packed encoding; positions holds three floats per vertex.
 struct MeshRecord {
     //! boundsMin and boundsMax give the generated texture space.
@@ -80,20 +94,20 @@ struct MeshRecord {
     Ptr<uint> indices;
     Ptr<uint> normals;
     Ptr<uint> tangents;
-    Ptr<uint> uv0;
-    Ptr<uint> uv1;
-    Ptr<uint> uv2;
-    Ptr<uint> uv3;
+    Ptr<float2> uvs[meshUvSets];
     Ptr<uint> colors;
     //! The scene material index of each triangle.
     Ptr<uint> triangleMaterials;
     //! The positions and smooth vertex normals before the displacement, three floats each, or null.
     Ptr<float> restPositions;
     Ptr<float> restNormals;
+    //! The meshMoreUvSets streams after the shaded UV sets, or null when the mesh has none of them.
+    Ptr<Ptr<float2>> moreUvs;
     uint vertexCount;
     uint triangleCount;
     uint padding;
     uint cornerStreams;
+    uint2 tailPadding;
 };
 
 //! Each transform is three rows of a 3x4 matrix.
@@ -119,8 +133,16 @@ struct LightRecord {
     float4 radiance;
     //! Type, instance, primitive, unused.
     uint4 meta;
-    //! xy the light set mask, as Cycles' light linking; z the light flags; w the falloff smooth.
+    //! xy the light set mask, as Cycles' light linking; z the light flags; w the falloff smooth, or for a triangle lightEmissionEvaluated.
     uint4 linking;
+};
+
+//! A node of the sphere tree in depth-first order: a ray that misses the sphere goes on at skip, else at the next node; a leaf has its light.
+struct LightSphereNode {
+    float4 sphere;
+    uint skip;
+    uint light;
+    uint2 padding;
 };
 
 //! The light set of an instance in the high bits of its flags, and of a volume in the high bits of its kind; up to 64 sets.
@@ -133,9 +155,9 @@ struct LightTreeNode {
     float4 mean;
     //! The vMF axis of the emission, and w its sharpness; a distant light has its direction to the light and the sharpness of its disk.
     float4 axis;
-    //! x is the intensity flux / (2 pi * the integral of the vMF), or the irradiance of a distant light; y is the bounding radius; z is the plane offset.
+    //! x: flux / (2 pi * vMF integral), or a distant light's irradiance; y: bounding radius; z: plane offset; w: root share that choices by power give.
     float4 power;
-    //! x is the second child of an interior node, whose first child follows it, or the light of a leaf; y holds the node flags.
+    //! x: second child (the first follows the node) or leaf light; y: node flags; z: end of the subtree; w: float bits of the first child's power chance.
     uint4 meta;
 };
 
@@ -152,17 +174,6 @@ static const uint lightTreeMaxDepth = 64u;
 //! The first choice of a light set is among the nodes of a cut of its tree at this depth, which bound the receiver closer than the root.
 static const uint lightTreeCutDepth = 3u;
 static const uint lightTreeCutSize = 8u;
-//! A cell of the visibility cache refines the cut of its light set up to this many nodes, as Wang et al. 2021, "Learning to Cluster for Rendering with Many Lights".
-static const uint visibilityCutSize = 16u;
-//! The first choices that the visibility cache learns: the environment, then the nodes of the cut of the cell, then the first distant lights.
-static const uint visibilityChoices = 24u;
-static const uint visibilityChoiceEnvironment = 0u;
-static const uint visibilityChoiceCut = 1u;
-static const uint visibilityChoiceDistant = visibilityChoiceCut + visibilityCutSize;
-//! The words of a cell: the stats of its choices, then the nodes of its cut, then the light set that inserted it.
-static const uint visibilityCellCut = visibilityChoices;
-static const uint visibilityCellSet = visibilityCellCut + visibilityCutSize;
-static const uint visibilityCellWords = visibilityCellSet + 1u;
 
 //! The nodes of one light set: the tree from root, then the distant lights, whose importance does not fall off with distance.
 struct LightTreeSet {
@@ -237,12 +248,12 @@ static const float environmentVisible = 1.0f;
 static const float environmentBlack = 2.0f;
 
 //! The root that every kernel reads.
-struct SceneRecord {
+struct SceneData {
     Ptr<MeshRecord> meshes;
     Ptr<InstanceData> instances;
     Ptr<MaterialRecord> materials;
     Ptr<LightRecord> lights;
-    //! The light trees of all light sets, a LightTreeSet per set, and per set and light the bit trail from the root to the leaf of the light.
+    //! The light trees of all light sets, a LightTreeSet per set, and per set and light x the leaf node of the light or invalidIndex.
     Ptr<LightTreeNode> lightNodes;
     Ptr<LightTreeSet> lightSets;
     Ptr<uint2> lightTrails;
@@ -267,6 +278,9 @@ struct SceneRecord {
     uint2 environmentCamera;
     //! The attributes of the instances, instanceAttributeCount for each.
     Ptr<float4> instanceAttributes;
+    //! The sphere tree of the lights that rays can hit, and x its node count.
+    Ptr<LightSphereNode> lightSpheres;
+    uint2 lightSphereCount;
     //! rgb and strength.
     float4 environmentColor;
     //! Rotation about +Y, the average environment luminance for the light tree (0 when not sampled), the scene flags as bits, scene radius.
@@ -275,17 +289,162 @@ struct SceneRecord {
     float4 sceneCenter;
 };
 
+#if defined(__SLANG__)
+//! The scene of a kernel: each field loads where it is read, so the kernel does not keep the whole record in registers.
+struct SceneRecord {
+    Ptr<SceneData> data;
+
+    __init(Ptr<SceneData> record) { data = record; }
+    property meshes : Ptr<MeshRecord> {
+        get {
+            return data[0].meshes;
+        }
+    }
+    property instances : Ptr<InstanceData> {
+        get {
+            return data[0].instances;
+        }
+    }
+    property materials : Ptr<MaterialRecord> {
+        get {
+            return data[0].materials;
+        }
+    }
+    property lights : Ptr<LightRecord> {
+        get {
+            return data[0].lights;
+        }
+    }
+    property lightNodes : Ptr<LightTreeNode> {
+        get {
+            return data[0].lightNodes;
+        }
+    }
+    property lightSets : Ptr<LightTreeSet> {
+        get {
+            return data[0].lightSets;
+        }
+    }
+    property lightTrails : Ptr<uint2> {
+        get {
+            return data[0].lightTrails;
+        }
+    }
+    property gaussianClouds : Ptr<GaussianCloudRecord> {
+        get {
+            return data[0].gaussianClouds;
+        }
+    }
+    property volumes : Ptr<VolumeRecord> {
+        get {
+            return data[0].volumes;
+        }
+    }
+    property environmentAlias : Ptr<AliasEntry> {
+        get {
+            return data[0].environmentAlias;
+        }
+    }
+    property spectral : Ptr<SpectralEntry> {
+        get {
+            return data[0].spectral;
+        }
+    }
+    property conductors : Ptr<ConductorSample> {
+        get {
+            return data[0].conductors;
+        }
+    }
+    property energyTables : Ptr<uint> {
+        get {
+            return data[0].energyTables;
+        }
+    }
+    property tlas : AccelerationStructureHandle {
+        get {
+            return data[0].tlas;
+        }
+    }
+    property gaussianTlas : AccelerationStructureHandle {
+        get {
+            return data[0].gaussianTlas;
+        }
+    }
+    property graphParameters : Ptr<float4> {
+        get {
+            return data[0].graphParameters;
+        }
+    }
+    property emitterLights : Ptr<uint> {
+        get {
+            return data[0].emitterLights;
+        }
+    }
+    property emitterRanges : Ptr<uint2> {
+        get {
+            return data[0].emitterRanges;
+        }
+    }
+    property counts : uint4 {
+        get {
+            return data[0].counts;
+        }
+    }
+    property environment : uint4 {
+        get {
+            return data[0].environment;
+        }
+    }
+    property environmentCamera : uint2 {
+        get {
+            return data[0].environmentCamera;
+        }
+    }
+    property instanceAttributes : Ptr<float4> {
+        get {
+            return data[0].instanceAttributes;
+        }
+    }
+    property lightSpheres : Ptr<LightSphereNode> {
+        get {
+            return data[0].lightSpheres;
+        }
+    }
+    property lightSphereCount : uint2 {
+        get {
+            return data[0].lightSphereCount;
+        }
+    }
+    property environmentColor : float4 {
+        get {
+            return data[0].environmentColor;
+        }
+    }
+    property environmentParams : float4 {
+        get {
+            return data[0].environmentParams;
+        }
+    }
+    property sceneCenter : float4 {
+        get {
+            return data[0].sceneCenter;
+        }
+    }
+};
+#endif
+
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
-static_assert(sizeof(NoorRay::Shaders::MeshRecord) == 144);
+static_assert(sizeof(NoorRay::Shaders::MeshRecord) == 192);
 static_assert(sizeof(NoorRay::Shaders::InstanceData) == 176);
 static_assert(sizeof(NoorRay::Shaders::LightRecord) == 112);
+static_assert(sizeof(NoorRay::Shaders::LightSphereNode) == 32);
 static_assert(sizeof(NoorRay::Shaders::AliasEntry) == 16);
 static_assert(sizeof(NoorRay::Shaders::GaussianCloudRecord) == 144);
 static_assert(sizeof(NoorRay::Shaders::VolumeRecord) == 240);
-static_assert(sizeof(NoorRay::Shaders::SceneRecord) == 240);
+static_assert(sizeof(NoorRay::Shaders::SceneData) == 256);
 static_assert(sizeof(NoorRay::Shaders::LightTreeNode) == 64);
 static_assert(sizeof(NoorRay::Shaders::LightTreeSet) == 64);
-static_assert(offsetof(NoorRay::Shaders::SceneRecord, counts) == 144);
+static_assert(offsetof(NoorRay::Shaders::SceneData, counts) == 144);
 #endif

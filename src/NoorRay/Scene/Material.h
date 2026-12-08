@@ -48,6 +48,8 @@ struct MaterialTexture {
     std::uint32_t uvSet = 0;
     std::uint32_t channel = 0;
     UvTransform transform;
+    //! The texels hold colours scaled by alpha, which a lookup divides by alpha after the filter.
+    bool associated = false;
 
     bool operator==(const MaterialTexture&) const = default;
 };

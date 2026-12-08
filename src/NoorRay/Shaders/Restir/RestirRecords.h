@@ -2,158 +2,112 @@
 
 #include "NoorRHI/Shaders/ShaderTypes.h"
 #include "NoorRay/Shaders/Common/Shared.h"
-#if defined(__SLANG__)
-#define RTXDI_COLOR float4
-#define RTXDI_COLOR_COMPONENTS 4
-//! WGSL has no 16-bit integers; RTXDI keeps only small counters and one enum field in uint16_t.
-#define uint16_t uint
-#else
-#include <cstdint>
-
-#include "NoorRay/Shaders/Wavefront/WavefrontRecords.h"
+#if !defined(__SLANG__)
+#include "NoorRay/Shaders/Materials/MaterialRecords.h"
 #endif
-#include "Rtxdi/DI/ReSTIRDIParameters.h"
-#include "Rtxdi/PT/ReSTIRPTParameters.h"
 
 NR_NAMESPACE_BEGIN
 
-static const uint restirGroupSize = 64u;
+//! The confidence cap of a path reservoir as PathReservoir::confidenceCap of Reservoir Splatting.
+static const float restirConfidenceCap = 20.0f;
 
-static const uint restirModeTemporal = 0u;
-static const uint restirModeSpatial = 1u;
-//! The resampling of a pixel runs in three stages: the forward shifts emit their replays, then the inverse shifts, then the pixel stores its reservoir.
-static const uint restirStages = 3u;
+//! Reconnection flags: the low byte is the path length, the index of the light vertex; x1 is the primary hit.
+static const uint restirPathLengthMask = 0xffu;
+static const uint restirLightIsNee = 1u << 8;
+static const uint restirLightIsDistant = 1u << 9;
+//! The x1 -> x2 segment passes through the surface at x1.
+static const uint restirTransmission = 1u << 10;
+//! x2 is a point of an analytic light or of a triangle light that NEE sampled, not a mesh hit; secondHit holds its position.
+static const uint restirSecondIsLight = 1u << 11;
+//! A delta light: a point or a sun without size, whose "area" pdf is its selection.
+static const uint restirLightIsDelta = 1u << 12;
+//! A shift of the sample must fail: a delta scatter at x1 or x2, a subsurface walk or a Gaussian before the reconnection.
+static const uint restirNoReconnection = 1u << 13;
+//! The light of the light vertex is evaluated by the material kernels; the shift keeps its stored emission.
+static const uint restirLightIsEvaluated = 1u << 14;
 
-//! The modes of the path kernels: the initial paths, the replays, and the end of the initial paths that are still in flight.
-static const uint restirPathInitial = 0u;
-static const uint restirPathReplay = 1u;
-static const uint restirPathFinish = 2u;
+//! The bin of a shift kernel holds the step of the spatial pass from bit 26 and the first job of the dispatch below it.
+static const uint restirRoundShift = 26u;
+static const uint restirJobMask = (1u << restirRoundShift) - 1u;
+//! The distance of a primary vertex below which it is not one: -1 is a miss, -2 a vertex that a shift cannot use.
+static const float restirPrimaryMiss = -1.5f;
 
-static const uint restirReplayEmpty = 0u;
-static const uint restirReplayDone = 1u;
-//! A replay in flight at the next stage was lost or found no light; both count as a zero sample.
-static const uint restirReplayInFlight = 2u;
-static const uint restirReplayHasSurface = 4u;
-
-//! The initial sampling state of a path between its wavefront stages; the path pool keeps both throughputs.
-struct RestirPathRecord {
-    //! Running weight sum, BSDF pdf before the reconnection vertex, Russian roulette pdf, then the packed lengths, flags and random index.
-    float4 sums;
-    //! Position and octahedral normal of the reconnection vertex of the path.
-    float4 mainVertex;
-    float4 selectedVertex;
-    //! Wi pdf and partial Jacobian of the reconnection vertex of the path, then of the selected sample.
-    float4 pdfs;
-    float4 radiance;
-    float4 targetFunction;
+//! The reconnection of a sample, as ReconnectionData of Reservoir Splatting; the light fields are for paths of length 2 and 3.
+struct RestirReconnection {
+    //! Barycentrics, primitive and instance of x1.
+    uint4 firstHit;
+    //! Barycentrics, primitive and instance of x2; or with restirSecondIsLight the position or the direction of the light point and the light.
+    uint4 secondHit;
+    //! The sub-pixel of the sample, an unused 1, secondaryPathJacobian; with delta tracking the last holds the transmittance up to x2.
+    float4 pixel;
+    //! The irradiance and the light pdf: area measure for a light at x2, solid angle for a light at x3.
+    float4 irradiance;
+    //! firstWi and secondWo as octahedral directions, the flags with the path length, the light index of the light vertex.
+    uint4 meta;
+    //! The distance from x2 to a light at x3, its emitter cosine, the selection pdf of NEE at x2, and the transmittance from x2 to x3 in the integrand.
+    float4 light;
+    //! w: the share of the lens vertex copy among the temporal passes (lensCopyShare); xyz are unused.
+    float4 lens;
 };
 
-//! One random replay: the vertex before the reconnection vertex, throughput or radiance, BSDF value (half4) and pdf toward the target, light set in bits 24+.
-struct RestirReplayRecord {
-    float3 position;
-    uint normal;
-    float4 radiance;
-    uint2 bsdf;
-    uint material;
-    float bsdfPdf;
+//! The NEE of the vertex of a pixel whose shadow ray is in flight; Shadow adds it as a candidate once the ray arrives.
+struct RestirPendingLight {
+    //! The rgb integrand of the candidate and the depth of its vertex.
+    float4 integrand;
+    //! The irradiance and the light pdf, as RestirReconnection.
+    float4 irradiance;
+    //! The light point or direction and the light.
+    uint4 vertex;
+    //! As RestirReconnection.light: distance, emitter cosine, selection.
+    float4 light;
 };
 
-//! A volume scatter of an initial path that the wavefront path tracer continues, with the pool fields it writes back.
-struct RestirForkRecord {
-    float4 origin;
-    float4 direction;
-    float4 throughput;
-    uint4 state;
-    float t;
-    uint volume;
-    uint count;
-    uint frame;
-    uint lightPath;
-    uint unused0;
-    uint unused1;
-    uint unused2;
-};
-
-//! The modes of the ReSTIR DI kernel: the initial and temporal resampling, then the spatial resampling and the shading.
-static const uint restirDirectSample = 0u;
-static const uint restirDirectShade = 1u;
-
-//! The RTXDI parameters of ReSTIR DI: the temporal pass writes the initial reservoirs over temporalResamplingOutputBufferIndex.
-struct RestirDirectParameters {
-    RTXDI_ReservoirBufferParameters reservoirBuffer;
-    RTXDI_DIBufferIndices bufferIndices;
-    RTXDI_DITemporalResamplingParameters temporalResampling;
-    RTXDI_DISpatialResamplingParameters spatialResampling;
-    //! 1 resamples the reservoirs of the previous frame.
+//! The per pixel state of Reservoir Splatting.
+struct RestirRecord {
+    //! The rgb integrand of the chosen candidate and the sum of the candidate weights (CandidateReservoir).
+    Ptr<float4> candidates;
+    //! The sum of the clamped integrands of all candidates of the pixel: the estimate of the path tracer.
+    Ptr<float4> totals;
+    //! The reconnection data of the path in flight, which a chosen candidate copies.
+    Ptr<RestirReconnection> paths;
+    //! The throughput up to and with the scatter at x2 that the path state left out, so that Russian roulette sees the rest only.
+    Ptr<float4> early;
+    Ptr<RestirReconnection> chosen;
+    Ptr<RestirPendingLight> pending;
+    //! The path reservoir of this frame: rgb integrand and total weight, then sub-pixel, confidence.
+    Ptr<float4> reservoirs;
+    Ptr<float4> reservoirPixels;
+    //! The shifts of the spatial pass, one per pixel, of its sample to its neighbor: integrand and Jacobian.
+    Ptr<float4> shifts;
+    //! The reconnection of the neighbor sample after its shift to the central pixel.
+    Ptr<RestirReconnection> shifted;
+    //! The reservoirs after the spatial pass, as reservoirs, reservoirPixels and chosen; the temporal pass of the next frame reads them.
+    Ptr<float4> spatialReservoirs;
+    Ptr<float4> spatialPixels;
+    Ptr<RestirReconnection> spatialPaths;
+    //! The primary vertex of the pixel: octahedral normal, distance or restirPrimaryMiss, mean throughput, octahedral direction to the lens.
+    Ptr<float4> primaries;
+    //! The closure of the primary vertex.
+    Ptr<PackedClosure> primaryClosures;
+    //! The neighbor of the pixel in the step of the spatial pass, which the shifts pick and the resampling reads.
+    Ptr<uint> partners;
+    //! 1 when the path kernels stream their light into the candidates.
+    uint enabled;
+    uint seed;
+    //! 1 when the spatial pass resamples the neighbors and splats the result; else the resolve splats the candidates.
+    uint spatial;
+    //! The gather radius of the spatial pass in pixels; the pixels pair up in blocks of the next power of two above it.
+    float radius;
+    //! 0 without temporal reuse; 1 when the temporal pass runs without history, 2 when the spatial buffers hold the reservoirs of the frame before.
     uint temporal;
-    //! The light candidates of the initial sampling of a pixel.
-    uint candidates;
-    uint unused0;
-    uint unused1;
-};
-
-struct RestirFrame {
-    Ptr<WavefrontFrame> wavefront;
-    Ptr<RTXDI_PackedPTReservoir> reservoirs;
-    Ptr<float2> neighborOffsets;
-    //! Two halves of width * height surfaces and closures; the half of this frame is current, the other one is the previous frame.
-    Ptr<RestirSurfaceRecord> surfaces;
-    Ptr<PackedClosure> closures;
-    //! One record per path pool slot.
-    Ptr<RestirPathRecord> paths;
-    Ptr<RestirReplayRecord> replays;
-    //! The state of each replay, see restirReplay*.
-    Ptr<uint> replayStates;
-    //! Three lists of the pixels whose resampling waits for replays: stage s writes list s % 3 and reads list (s + 2) % 3.
-    Ptr<uint> pending;
-    //! The length of each pending list.
-    AtomicPtr<uint> counters;
-    uint pendingCapacity;
-    uint width;
-    uint height;
-    uint current;
-    uint history;
-    uint unused;
-    //! One fork per pixel, or null when the scene has no volumes.
-    Ptr<RestirForkRecord> forks;
-    RTXDI_RuntimeParameters runtime;
-    RTXDI_PTParameters pt;
-    RadianceCacheRecord cache;
-    //! ReSTIR DI: the reservoirs and the primary vertices of the wavefront paths; null in ReSTIR PT.
-    Ptr<RTXDI_PackedDIReservoir> lightReservoirs;
-    Ptr<DirectVertex> vertices;
-    RestirDirectParameters direct;
-};
-
-//! stage and mode select the resampling pass (mode is the path mode in the path kernels), start and count the pixels of a sweep, forward its shifts per pixel.
-struct RestirArguments {
-    Ptr<RestirFrame> frame;
-    uint parity;
-    uint stage;
-    uint mode;
-    uint start;
-    uint count;
-    uint forward;
+    //! The neighbors of the spatial pass, one round of shifts each.
+    uint neighbors;
 };
 
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
-#include <cstddef>
-static_assert(sizeof(RTXDI_PackedPTReservoir) == 80);
-static_assert(sizeof(RTXDI_PTParameters) == 240);
-static_assert(sizeof(NoorRay::Shaders::RestirPathRecord) == 96);
-static_assert(sizeof(NoorRay::Shaders::RestirReplayRecord) == 48);
-static_assert(sizeof(NoorRay::Shaders::RestirForkRecord) == 96);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, forks) == 104);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, runtime) == 112);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, pt) == 128);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, cache) == 368);
-static_assert(sizeof(RTXDI_PackedDIReservoir) == 24);
-static_assert(sizeof(NoorRay::Shaders::RestirDirectParameters) == 144);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, lightReservoirs) == 464);
-static_assert(offsetof(NoorRay::Shaders::RestirFrame, direct) == 480);
-static_assert(sizeof(NoorRay::Shaders::RestirFrame) == 624);
-static_assert(sizeof(NoorRay::Shaders::RestirArguments) == 32);
-static_assert(offsetof(RTXDI_PTReconnectionParameters, pad1) == offsetof(RTXDI_PTReconnectionParameters, reconnectionMode) + 4);
+static_assert(sizeof(NoorRay::Shaders::RestirReconnection) == 112);
+static_assert(sizeof(NoorRay::Shaders::RestirPendingLight) == 64);
+static_assert(sizeof(NoorRay::Shaders::RestirRecord) == 152);
 #endif

@@ -65,6 +65,12 @@ public:
     //! Moves the node to position index among the children of parent, or of the roots, and keeps its world transform. A node never moves below itself.
     bool setParent(NodeHandle handle, NodeHandle parent, std::size_t index);
     bool setInstanceFlags(InstanceHandle handle, InstanceFlags flags);
+    //! Motion keys change no record of the GPU scene; it moves the objects to the time of each sample with GpuScene::setMotionTime.
+    bool setInstanceMotion(InstanceHandle handle, std::vector<Core::Transform> keys);
+    bool setLightMotion(LightHandle handle, std::vector<Core::Transform> keys);
+    bool setCameraMotion(CameraHandle handle, std::vector<Core::Transform> keys);
+    //! Whether an instance, a light or the active camera has motion keys.
+    bool hasMotion() const;
     bool setInstanceInfo(InstanceHandle handle, Core::float4 color, std::uint32_t passIndex, float random, std::vector<Core::float4> attributes);
     bool setInstanceMaterial(InstanceHandle handle, MaterialHandle material);
     bool setInstanceLightLinking(InstanceHandle handle, std::uint32_t lightSet, std::uint64_t lightMask);
@@ -94,6 +100,7 @@ public:
         return true;
     }
     bool setMaterial(MaterialHandle handle, const Material& material);
+    bool setTexture(TextureHandle handle, Texture texture);
     bool setLight(LightHandle handle, const Light& light);
     bool setVolume(VolumeHandle handle, const Volume& volume);
     bool setCamera(CameraHandle handle, const Camera& camera);

@@ -40,7 +40,7 @@ void writeNodes(BinaryWriter& writer, SceneEncoder& encode, const Scene::Scene& 
     }
 }
 
-void writeScene(BinaryWriter& writer, SceneEncoder& encode, const Scene::Scene& scene) {
+void writeScene(BinaryWriter& writer, SceneEncoder& encode, const Scene::Scene& scene, const std::optional<Render::RenderOptions>& options) {
     writeObjects(writer, encode, scene.getTextures());
     writeObjects(writer, encode, scene.getMaterials());
     writeObjects(writer, encode, scene.getMeshes());
@@ -49,7 +49,7 @@ void writeScene(BinaryWriter& writer, SceneEncoder& encode, const Scene::Scene& 
     writeObjects(writer, encode, scene.getVolumes());
     writeObjects(writer, encode, scene.getLights());
     writeObjects(writer, encode, scene.getCameras());
-    encode(scene.getActiveCamera(), scene.getEnvironment());
+    encode(scene.getActiveCamera(), scene.getEnvironment(), options);
     writeNodes(writer, encode, scene);
 }
 
@@ -142,13 +142,14 @@ std::expected<AnimationDirectory, Core::Error> writeFrames(BinaryWriter& writer,
     return directory;
 }
 
-std::expected<void, Core::Error> writeFile(const Scene::Scene& scene, const AnimationData& animation, std::ostream& stream) {
+std::expected<void, Core::Error> writeFile(const Scene::Scene& scene, const AnimationData& animation, const std::optional<Render::RenderOptions>& options,
+                                           std::ostream& stream) {
     BinaryWriter writer(stream);
     FileHeader header;
     writer.write(header);
     SharedObjects shared;
     SceneEncoder encode(writer, scene, shared);
-    writeScene(writer, encode, scene);
+    writeScene(writer, encode, scene, options);
     AnimationDirectory directory;
     if (!animation.isEmpty()) {
         std::expected<AnimationDirectory, Core::Error> written = writeFrames(writer, encode, scene, animation);
@@ -179,12 +180,14 @@ std::expected<void, Core::Error> checkTextures(const Scene::Scene& scene) {
 
 }
 
-std::expected<void, Core::Error> SceneWriter::write(const Scene::Scene& scene, const std::filesystem::path& path) {
-    return write(scene, AnimationData{}, path);
+std::expected<void, Core::Error> SceneWriter::write(const Scene::Scene& scene, const std::filesystem::path& path,
+                                                    const std::optional<Render::RenderOptions>& options) {
+    return write(scene, AnimationData{}, path, options);
 }
 
 //! An open scene file stays mapped for its frames, so a save never truncates the file but replaces it.
-std::expected<void, Core::Error> SceneWriter::write(const Scene::Scene& scene, const AnimationData& animation, const std::filesystem::path& path) {
+std::expected<void, Core::Error> SceneWriter::write(const Scene::Scene& scene, const AnimationData& animation, const std::filesystem::path& path,
+                                                    const std::optional<Render::RenderOptions>& options) {
     if (std::expected<void, Core::Error> checked = checkTextures(scene); !checked)
         return checked;
     std::filesystem::path partial = path;
@@ -192,7 +195,7 @@ std::expected<void, Core::Error> SceneWriter::write(const Scene::Scene& scene, c
     std::ofstream stream(partial, std::ios::binary | std::ios::trunc);
     if (!stream)
         return Core::fail(Core::ErrorCode::Io, std::format("cannot open '{}' for writing", partial.string()));
-    std::expected<void, Core::Error> written = writeFile(scene, animation, stream);
+    std::expected<void, Core::Error> written = writeFile(scene, animation, options, stream);
     stream.close();
     if (written && !stream)
         written = Core::fail(Core::ErrorCode::Io, std::format("cannot write '{}'", partial.string()));

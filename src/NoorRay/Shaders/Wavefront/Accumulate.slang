@@ -2,6 +2,15 @@ import NoorRHI;
 import Wavefront.Records;
 import Common.Math;
 
+//! Cycles' per pixel error: the difference of the mean and the mean of half the samples over the square root of the intensity.
+float adaptiveError(float4 all, float4 half, float exposure) {
+    if (all.w <= 0.0 || half.w <= 0.0)
+        return floatMax;
+    const float3 mean = all.xyz / all.w * exposure;
+    const float3 difference = abs(mean - half.xyz / half.w * exposure);
+    return (difference.x + difference.y + difference.z) / (1e-4 + sqrt(max(mean.x + mean.y + mean.z, 0.0)));
+}
+
 //! Per pixel: adds the frame sums to the accumulation (or replaces it without accumulation) and writes the mean to output.
 void accumulateFilm(WavefrontFrame frame, uint pixel) {
     const FilmRecord film = frame.film;
@@ -26,6 +35,14 @@ void accumulateFilm(WavefrontFrame frame, uint pixel) {
     } else {
         accumulated += value;
         state.w += transparent;
+    }
+    const AdaptiveRecord adaptive = frame.adaptive;
+    if (adaptive.threshold > 0.0) {
+        float4 half = film.accumulate == 0 ? float4(0.0, 0.0, 0.0, 0.0) : adaptive.half[pixel];
+        if (adaptive.odd != 0)
+            half += value;
+        adaptive.half[pixel] = half;
+        state.x = asuint(adaptiveError(accumulated, half, film.exposure));
     }
     film.pixels[pixel] = state;
     film.accumulated[pixel] = accumulated;

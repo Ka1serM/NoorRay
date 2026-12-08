@@ -99,6 +99,10 @@ bool readsOnlyDirection(const Materials::Graph& graph) {
         case Materials::GraphInput::Uv1:
         case Materials::GraphInput::Uv2:
         case Materials::GraphInput::Uv3:
+        case Materials::GraphInput::Uv4:
+        case Materials::GraphInput::Uv5:
+        case Materials::GraphInput::Uv6:
+        case Materials::GraphInput::Uv7:
         case Materials::GraphInput::ObjectPosition:
         case Materials::GraphInput::Generated:
             return false;
@@ -190,8 +194,15 @@ std::expected<void, Core::Error> GraphBakes::average(NoorRHI::Device& device, co
     auto token = Core::check(device.submit(std::move(list)));
     if (!token)
         return std::unexpected(std::move(token.error()));
+    averageToken = *token;
     entry.pending = true;
     return {};
+}
+
+std::expected<void, Core::Error> GraphBakes::waitAverages(NoorRHI::Device& device) {
+    if (!averageToken)
+        return {};
+    return Core::check(device.wait(std::exchange(averageToken, {})));
 }
 
 std::expected<bool, Core::Error> GraphBakes::collectAverages() {
@@ -326,7 +337,8 @@ std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device,
     return {};
 }
 
-std::expected<bool, Core::Error> GraphBakes::finishVolume(NoorRHI::Device& device, const Materials::Graph& graph, const std::span<const Core::float4> parameters,
+std::expected<bool, Core::Error> GraphBakes::finishVolume(NoorRHI::Device& device, const Materials::Graph& graph,
+                                                          const std::span<const Core::float4> parameters,
                                                           const std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
                                                           VolumeGrid& grid) {
     if (!grid.counting)

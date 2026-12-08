@@ -298,6 +298,8 @@ void SceneController::openFile(const std::filesystem::path& path, const bool rep
     sceneChanged();
     if (viewports.getEvents().opened)
         viewports.getEvents().opened();
+    if (const std::optional<Render::RenderOptions>& options = session.getSceneOptions(); options && viewports.getEvents().optionsOpened)
+        viewports.getEvents().optionsOpened(*options);
 }
 
 //! An HDRI lights the current scene instead of replacing it, so it never clears the scene or moves the view.

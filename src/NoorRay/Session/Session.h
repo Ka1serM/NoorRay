@@ -4,13 +4,16 @@
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "NoorRHI/Commands/CommandList.h"
 #include "NoorRHI/Resources/Readback.h"
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Format/Animation.h"
 #include "NoorRay/Gpu/GpuScene.h"
+#include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Render/Renderer.h"
 #include "NoorRay/Scene/Scene.h"
 
@@ -26,6 +29,8 @@ public:
                                                         std::shared_ptr<Render::PipelineCache> pipelines = nullptr);
     //! A session holds the animation of one file; importing a second animated file fails.
     [[nodiscard]] std::expected<void, Core::Error> importFile(const std::filesystem::path& path);
+    //! The render settings of the last .nrs file that keeps them, which saveFile writes again.
+    const std::optional<Render::RenderOptions>& getSceneOptions() const { return sceneOptions; }
     [[nodiscard]] std::expected<void, Core::Error> setFrame(int frame);
     [[nodiscard]] std::expected<void, Core::Error> saveFile(const std::filesystem::path& path) const;
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
@@ -37,12 +42,17 @@ public:
     //! Empties the slot and removes the texture from the scene when nothing else uses it.
     void clearMaterialTexture(Scene::MaterialHandle material, Scene::TextureSlot slot);
 
-    //! Applies the scene changes and records one frame into the renderer's display image.
+    //! Uploads the scene changes; called before the frame's list opens, it frees the upload's temporary resources as it goes.
+    [[nodiscard]] std::expected<void, Core::Error> update();
+    //! Applies the scene changes that update has not, and records one frame into the renderer's display image.
     [[nodiscard]] std::expected<void, Core::Error> record(NoorRHI::CommandList& list);
 
     //! Copies the primary object id under the pixel; takePick gives the object once the GPU has written it.
     void requestPick(NoorRHI::CommandList& list, std::uint32_t x, std::uint32_t y);
     std::optional<PickResult> takePick();
+
+    //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve for motion blur; empty opens the shutter evenly.
+    void setShutter(std::vector<float> quantiles) { shutter = std::move(quantiles); }
 
     Scene::Scene& getScene() { return scene; }
     const Scene::Scene& getScene() const { return scene; }
@@ -55,12 +65,20 @@ public:
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> ensureCamera();
+    //! The shutter time of the next sample: a van der Corput sequence over the samples, so that each power of two of them covers the shutter evenly.
+    float motionTime() const;
 
     NoorRHI::Device* device = nullptr;
     Scene::Scene scene;
     Format::Animation animation;
+    std::optional<Render::RenderOptions> sceneOptions;
     Gpu::GpuScene gpuScene;
     Render::Renderer renderer;
+    std::vector<float> shutter;
+    //! The camera transform of the last sample while the camera has motion keys.
+    std::optional<Core::Transform> motionCamera;
+    //! True from update to the record of the same frame.
+    bool updated = false;
     NoorRHI::Readback<std::uint32_t> pickReadback;
     bool pickPending = false;
 };

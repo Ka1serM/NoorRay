@@ -4,6 +4,7 @@
 #include "NoorRay/Shaders/Common/Shared.h"
 //! Slang has the material records from the SceneRecords module.
 #if !defined(__SLANG__)
+#include "NoorRay/Shaders/Common/GpuRecords.h"
 #include "NoorRay/Shaders/Materials/MaterialRecords.h"
 #endif
 
@@ -66,10 +67,7 @@ struct DisplacementGraphRecord {
     Ptr<uint2> points;
     //! The shading normal and the triangle normal of each point, three floats each.
     Ptr<float> normals;
-    Ptr<uint> uv0;
-    Ptr<uint> uv1;
-    Ptr<uint> uv2;
-    Ptr<uint> uv3;
+    Ptr<float2> uvs[meshUvSets];
     Ptr<uint> colors;
     uint pointCount;
     //! The meshCorner bits of the mesh.
@@ -87,5 +85,5 @@ NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
 static_assert(sizeof(NoorRay::Shaders::DisplacementRecord) == 16 * 8 + 32 + 32);
-static_assert(sizeof(NoorRay::Shaders::DisplacementGraphRecord) == 10 * 8 + 8 + 96);
+static_assert(sizeof(NoorRay::Shaders::DisplacementGraphRecord) == 14 * 8 + 8 + 96);
 #endif

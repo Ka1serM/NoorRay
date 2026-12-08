@@ -1,7 +1,7 @@
 import bpy
 
 from . import export, helpers, noorray, ui
-from .engine import NoorRayRenderEngine
+from .engine import NoorRayRenderEngine, Previews
 from .properties import NoorRaySettings
 
 
@@ -20,6 +20,7 @@ def register():
 def unregister():
     export.unregister()
     ui.unregister()
+    Previews.release()
     bpy.utils.unregister_class(NoorRayRenderEngine)
     del bpy.types.Scene.noorray
     bpy.utils.unregister_class(NoorRaySettings)

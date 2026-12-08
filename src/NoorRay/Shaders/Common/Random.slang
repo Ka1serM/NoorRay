@@ -63,21 +63,55 @@ uint nestedUniformScramble(uint x, uint seed) {
     return reversebits(x);
 }
 
-//! Owen-scrambled Sobol (Burley 2020): four dimensions per pattern; each sample dimension draws a new shuffled, scrambled pattern.
+//! The side and the slices of the spatiotemporal blue-noise mask (tools/generate_blue_noise.py).
+static const uint blueNoiseSize = 64u;
+static const uint blueNoiseSlices = 64u;
+
+//! The hash of the mask tile of a pixel: each tile reads the mask at its own offsets, so the image shows no pattern that repeats with the tile.
+uint blueNoiseTile(uint2 coordinate) { return hashCombine(coordinate.x / blueNoiseSize, coordinate.y / blueNoiseSize); }
+
+//! The blue-noise mask value of a pixel in the top byte, at a fixed toroidal offset in space and time per dimension and tile.
+uint blueNoiseByte(Ptr<uint> mask, uint2 coordinate, uint tile, uint slice, uint dimension) {
+    const uint offset = hashPcg((dimension * 0x9e3779b9u + 0x5bd1e995u) ^ tile);
+    const uint x = (coordinate.x + offset) & (blueNoiseSize - 1u);
+    const uint y = (coordinate.y + (offset >> 8)) & (blueNoiseSize - 1u);
+    const uint t = (slice + (offset >> 16)) & (blueNoiseSlices - 1u);
+    const uint texel = (t * blueNoiseSize + y) * blueNoiseSize + x;
+    const uint value = (mask[texel >> 2] >> ((texel & 3u) * 8u)) & 0xffu;
+    return value << 24;
+}
+
+//! The blue-noise uniform of a decision of a pixel, with the hash below the mask byte: the slice follows the frame, the offsets change when it wraps.
+float blueNoiseUniform(Ptr<uint> mask, uint2 coordinate, uint frameIndex, uint dimension, uint hash) {
+    const uint value = blueNoiseByte(mask, coordinate, blueNoiseTile(coordinate), frameIndex % blueNoiseSlices, hashCombine(frameIndex / blueNoiseSlices, dimension));
+    return uintToFloat(value | (hash & 0x00ffffffu));
+}
+
+//! Owen-scrambled Sobol (Burley 2020), four dimensions per pattern; with a mask the pixels share it and XOR their blue-noise key, an Owen-safe digital shift.
 struct SobolSampler {
     uint index;
     uint seed;
     uint dimension;
+    Ptr<uint> mask;
+    uint2 coordinate;
+    uint slice;
+    //! The hash of the pixel below the mask byte of each key.
+    uint low;
+    uint tile;
 
     [mutating]
     float4 next4() {
         const uint patternSeed = hashCombine(seed, dimension);
-        dimension += 1;
         const uint shuffled = nestedUniformScramble(index, patternSeed);
         float4 values;
         [unroll]
-        for (uint d = 0; d < 4; ++d)
-            values[d] = uintToFloat(nestedUniformScramble(sobol(shuffled, d), hashCombine(patternSeed, d + 1)));
+        for (uint d = 0; d < 4; ++d) {
+            uint value = nestedUniformScramble(sobol(shuffled, d), hashCombine(patternSeed, d + 1));
+            if (!isNull(mask))
+                value ^= blueNoiseByte(mask, coordinate, tile, slice, dimension * 4u + d) | low;
+            values[d] = uintToFloat(value);
+        }
+        dimension += 1;
         return values;
     }
 
@@ -93,5 +127,10 @@ SobolSampler makeSobol(uint2 pixel, uint sampleIndex, uint frameSeed) {
     sampler.index = sampleIndex;
     sampler.seed = hashCombine(hashCombine(pixel.x, pixel.y), frameSeed);
     sampler.dimension = 0;
+    sampler.mask = Ptr<uint>(0);
+    sampler.coordinate = pixel;
+    sampler.slice = 0;
+    sampler.low = 0;
+    sampler.tile = 0;
     return sampler;
 }

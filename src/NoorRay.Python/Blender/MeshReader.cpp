@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -161,11 +162,46 @@ std::vector<float> MeshReader::derivedValues(const Object& mesh, const std::stri
     return values;
 }
 
-std::vector<Core::float2> MeshReader::cornerStream(const Object& attributes, const Materials::UvStream& stream, const std::size_t faceCount,
+std::vector<float>& MeshReader::groupWeights(const Object& mesh, const Object& owner, const std::string& name, const std::size_t vertexCount,
+                                             GroupWeights& groups) {
+    const auto [found, inserted] = groups.try_emplace(name);
+    if (!inserted || !owner || reader.failed())
+        return found->second;
+    const Object group = reader.findItem(reader.get(owner, "vertex_groups"), name);
+    if (!group)
+        return found->second;
+    const int index = reader.integer(group, "index");
+    std::vector<float> weights(vertexCount, 0.0f);
+    std::size_t vertex = 0;
+    reader.forEach(reader.get(mesh, "vertices"), [&](const Object& item) {
+        reader.forEach(reader.get(item, "groups"), [&](const Object& element) {
+            if (reader.integer(element, "group") == index)
+                weights[vertex] = reader.number(element, "weight");
+        });
+        ++vertex;
+    });
+    if (!reader.failed() && vertex == vertexCount)
+        found->second = std::move(weights);
+    return found->second;
+}
+
+std::vector<Core::float2> MeshReader::cornerStream(const Object& mesh, const Object& owner, GroupWeights& groups, const Object& attributes,
+                                                   const Materials::UvStream& stream, const std::size_t faceCount,
                                                    const std::span<const std::uint32_t> faceStarts, const std::span<const std::int32_t> cornerVertices) {
     const Object attribute = reader.findItem(attributes, stream.name);
-    const std::string type = attribute ? reader.text(attribute, "data_type") : std::string();
-    const std::string domain = attribute ? reader.text(attribute, "domain") : std::string();
+    if (!attribute) {
+        const std::vector<float>& weights = groupWeights(mesh, owner, stream.name, reader.size(reader.get(mesh, "vertices")), groups);
+        if (weights.empty() || stream.part == Materials::UvPart::High)
+            return {};
+        std::vector<Core::float2> result(cornerVertices.size());
+        for (std::size_t corner = 0; corner < result.size(); ++corner) {
+            const float weight = weights[std::size_t(cornerVertices[corner])];
+            result[corner] = {weight, stream.part == Materials::UvPart::Mean ? 1.0f : weight};
+        }
+        return result;
+    }
+    const std::string type = reader.text(attribute, "data_type");
+    const std::string domain = reader.text(attribute, "domain");
     const auto field = std::ranges::find(attributeFields, type, &AttributeField::type);
     if (field == std::end(attributeFields) || (domain != "POINT" && domain != "CORNER" && domain != "FACE"))
         return {};
@@ -215,8 +251,9 @@ std::vector<Core::float2> MeshReader::cornerStream(const Object& attributes, con
     return result;
 }
 
-Scene::Mesh MeshReader::read(const Object& mesh, const std::string& name, const MeshRequest& request, MeshLayout& layout) {
+Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std::string& name, const MeshRequest& request, MeshLayout& layout) {
     layout.reused = false;
+    GroupWeights groups;
     layout.patches.clear();
     Scene::Mesh result;
     result.name = name;
@@ -360,7 +397,7 @@ Scene::Mesh MeshReader::read(const Object& mesh, const std::string& name, const 
             for (std::size_t corner = 0; corner < cornerCount && !reader.failed(); ++corner)
                 cornerUvs[set][corner] = {values[std::size_t(cornerVertices[corner])], 1.0f};
         } else if (stream)
-            cornerUvs[set] = cornerStream(attributes, *stream, faceCount, faceStarts, cornerVertices.span());
+            cornerUvs[set] = cornerStream(mesh, owner, groups, attributes, *stream, faceCount, faceStarts, cornerVertices.span());
     }
     std::vector<std::uint32_t> packedColors;
     bool pointColors = false;
@@ -478,7 +515,7 @@ Scene::Mesh MeshReader::read(const Object& mesh, const std::string& name, const 
                 result.normals[corner] = Core::packOctahedral(normals[source]);
             for (std::size_t set = 0; set < cornerUvs.size(); ++set)
                 if (!cornerUvs[set].empty())
-                    result.uvs[set][corner] = Core::packHalf2(cornerUvs[set][source].x, cornerUvs[set][source].y);
+                    result.uvs[set][corner] = cornerUvs[set][source];
             if (request.colors && !pointColors)
                 result.colors[corner] = packedColors[source];
         }
@@ -536,6 +573,11 @@ Scene::Mesh MeshReader::read(const Object& mesh, const std::string& name, const 
     result.topology = std::move(topology);
     for (const std::string& attributeName : *request.attributes) {
         const Object attribute = reader.findItem(attributes, attributeName);
+        if (!attribute)
+            if (std::vector<float>& weights = groupWeights(mesh, owner, attributeName, vertexCount, groups); !weights.empty()) {
+                result.attributes.push_back({.name = attributeName, .components = 1, .values = std::move(weights)});
+                continue;
+            }
         if (!attribute) {
             reader.fail(std::format("mesh '{}' has no attribute '{}', which its displacement reads", name, attributeName));
             return result;
@@ -564,6 +606,41 @@ Scene::Mesh MeshReader::read(const Object& mesh, const std::string& name, const 
     return result;
 }
 
+bool MeshReader::matches(const MeshLayout& layout, const Scene::Mesh& mesh) {
+    const std::size_t corners = layout.triangleCorners.size();
+    const bool vertexNormals = layout.normalSource == Scene::NormalSource::Vertex;
+    const bool cornerNormals = layout.normalSource == Scene::NormalSource::Stored;
+    if (mesh.positions.size() != layout.vertexCount || mesh.indices.size() != corners
+        || mesh.normals.size()
+               != (vertexNormals   ? layout.vertexCount
+                   : cornerNormals ? corners
+                                   : 0)
+        || layout.sourcePositions != mesh.positions)
+        return false;
+    for (const std::uint32_t first : layout.patches) {
+        if (first + 6 > corners)
+            return false;
+        for (std::uint32_t corner = first; corner < first + 6; ++corner) {
+            const std::uint32_t source = layout.triangleCorners[corner];
+            if (mesh.indices[corner] != std::uint32_t(layout.cornerVertices[source]))
+                return false;
+            for (std::size_t set = 0; set < layout.uvs.size(); ++set)
+                if (!layout.uvs[set].empty() && mesh.uvs[set][corner] != layout.uvs[set][source])
+                    return false;
+            if (!mesh.colors.empty() && !layout.pointColors && mesh.colors[corner] != layout.colors[source])
+                return false;
+        }
+    }
+    std::atomic<bool> same = true;
+    if (vertexNormals || cornerNormals)
+        parallelFor(mesh.normals.size(), [&](std::size_t, const std::size_t begin, const std::size_t end) {
+            for (std::size_t index = begin; index < end && same.load(std::memory_order_relaxed); ++index)
+                if (mesh.normals[index] != Core::packOctahedral(layout.sourceNormals[vertexNormals ? index : layout.triangleCorners[index]]))
+                    same.store(false, std::memory_order_relaxed);
+        });
+    return same;
+}
+
 bool MeshReader::fill(const MeshLayout& layout, Scene::Mesh& mesh) {
     const std::size_t corners = layout.triangleCorners.size();
     const bool vertexNormals = layout.normalSource == Scene::NormalSource::Vertex;
@@ -582,7 +659,7 @@ bool MeshReader::fill(const MeshLayout& layout, Scene::Mesh& mesh) {
             mesh.indices[corner] = std::uint32_t(layout.cornerVertices[source]);
             for (std::size_t set = 0; set < layout.uvs.size(); ++set)
                 if (!layout.uvs[set].empty())
-                    mesh.uvs[set][corner] = Core::packHalf2(layout.uvs[set][source].x, layout.uvs[set][source].y);
+                    mesh.uvs[set][corner] = layout.uvs[set][source];
             if (!mesh.colors.empty() && !layout.pointColors)
                 mesh.colors[corner] = layout.colors[source];
         }

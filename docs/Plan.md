@@ -19,8 +19,7 @@ The whole plan is implemented first. The build and the tests come after the impl
 | Materials | No MaterialX. Blender node tree and glTF PBR become one material IR. The IR compiles to SPIR-V functions at runtime. Closure model: Principled BSDF + Emission + one Mix Shader of two Principled BSDFs. |
 | Renderer | One `Renderer`. Primary visibility (raster, traced), shading (raster RGB, path traced spectral), reuse, denoiser, accumulation and adaptive sampling are settings. Presets `Viewport` (raster) and `PathTraced` are setting values. `PathTraced` is used for preview and final frames: unbiased reuse, display-only denoising, converges. |
 | ReSTIR | RTXDI (own fork `Ka1serM/RTXDI-Library`), ReSTIR DI and ReSTIR PT, made spectral with an `RTXDI_COLOR` macro. Used for realtime and progressive rendering. |
-| Denoiser | NRD RELAX (diffuse + specular, no SH, and a second RELAX diffuse for fog light), unmodified upstream. The NRD C++ library plans the dispatches; the RELAX shaders compile offline with slangc to SPIR-V and WGSL through NoorRay wrappers that map the NRD resource macros to NoorRHI bindings. |
-| Upscaler | AMD FSR 3.1 upscaler, unmodified upstream FidelityFX SDK. The FidelityFX C++ library plans the passes through a NoorRHI backend; the shaders compile offline like RELAX. Realtime only (no accumulation). |
+| Denoiser | OpenDLSS-RR (`external/OpenDLSS-RR`, the Vulkan port of DLSS Ray Reconstruction) through a denoiser plugin. It denoises and upscales realtime frames in one pass, and denoises the accumulated film of a final render once. A build without the plugin (web) has no denoiser and no upscaler. NRD and FSR were removed. |
 | Gaussians | Ray-traced proxy geometry, stochastic sorting-free traversal (arXiv 2603.23637). Differentiable with Slang autodiff. |
 | UI | RmlKit app. No ImGui. Materials are authored in Blender, the app has no node editor. |
 | Blender | A native `bpy.types.RenderEngine` on `NoorRay.Python`. The C++ module reads the depsgraph through bpy and fills the session scene directly: no scene file, no USD, no Hydra. |
@@ -35,8 +34,8 @@ NoorRay/
   AGENTS.md  README.md  LICENSE  CMakeLists.txt  CMakePresets.json
   cmake/            CompilerOptions.cmake, NoorRayShaders.cmake
   tools/            check_comments.py, pre_commit.py, githooks/, serve_web.py
-  external/         NoorRHI, RmlKit, RTXDI-Library (fork), NRD, MathLib and ShaderMake (for NRD), FidelityFX-SDK,
-                    Compat (Emscripten headers for NRD), tinygltf, tinyobjloader, stb, tinyexr,
+  external/         NoorRHI, RmlKit, RTXDI-Library (fork), SHARC, OpenDLSS-RR, wuffs,
+                    Compat (Blender sky headers), tinygltf, tinyobjloader, stb, tinyexr,
                     oneTBB (from RmlKit).
   web/              shell page, service worker, test page
   tests/            Test.h (NoorRHI style), unit tests, image tests, benchmarks, scenes/
@@ -80,8 +79,8 @@ Render/      Renderer, RendererSettings (+ presets), FrameGraph (passes, transie
   Raster/      VisibilityBuffer, RasterShading (RGB PBR), GaussianSplatting (sorted raster splats), Sky, ToneMap,
                Bloom, AmbientOcclusion
   Reuse/       Restir (RTXDI DI + PT host side, temporal and spatial passes, validation)
-  Denoise/     Relax (NRD instance, pools and RELAX dispatches)
-  Upscale/     Fsr (FidelityFX FSR 3.1 context on a NoorRHI backend)
+  Denoise/     DenoiserPlugin (the interface of the OpenDLSS-RR plugin)
+  Upscale/     DlssRr (OpenDLSS-RR inputs, feature and evaluation)
   Training/    GaussianTrainer, Dataset (COLMAP, transforms.json), Loss (L1 + D-SSIM), Adam, Densify
 Shaders/     Slang modules and entry files (section 6)
 Session/     Session (device + scene + renderer, the API that App, Cli and Python use)
@@ -184,8 +183,7 @@ There is one `Renderer`. Raster, hybrid, realtime and progressive rendering are 
 | Primary visibility | `Raster`, `Traced` | `Raster` writes the visibility buffer. |
 | Shading | `Raster`, `PathTraced` | `Raster`: RGB PBR, environment map, AO, splatted Gaussians, no secondary rays. `PathTraced`: spectral wavefront path tracing. |
 | Reuse | `Off`, `Di`, `DiPt` | `PathTraced` only. |
-| Denoiser | `Off`, `Relax` | `PathTraced` only. Display only, never written into the accumulation (5.6). |
-| Upscaler | `Off`, `Fsr` | `PathTraced` without accumulation only. Render scale and sharpness are settings. |
+| Denoiser | `Off`, `OpenDlssRr` | `PathTraced` with temporal frames only. Without accumulation it also upscales from the render scale; with accumulation it denoises the film once at the end. |
 | Accumulation | on, off | Resets on camera, scene or setting changes. |
 | Adaptive sampling | on, off | `PathTraced` only. Per-pixel candidate rate from reuse confidence and, with accumulation, the error (5.4). |
 | Path budget | paths per frame | Default: one per pixel. Adaptive sampling moves it, it does not add to it. |
@@ -201,7 +199,7 @@ Presets are plain `RendererSettings` values, not separate code:
 | Primary visibility | Raster | Raster (Traced when the camera has depth of field or motion blur) |
 | Shading | Raster | PathTraced |
 | Reuse | Off | DiPt |
-| Denoiser | Off | Relax |
+| Denoiser | Off | OpenDlssRr |
 | Accumulation | off | on |
 | Adaptive sampling | off | on (rate `[1/8, 4]`) |
 
@@ -222,13 +220,13 @@ unbiased:
   reads and writes. The graph orders the passes, places the NoorRHI barriers, and aliases transient targets. A
   pass that a setting does not use is not recorded, and its pipelines and targets are not opened. Settings change
   only the frame graph, targets and pipelines. The scene and the GPU data stay.
-- Temporal resources (film half-buffers, reservoirs, RELAX history, FSR history, previous depth and normal) live in
+- Temporal resources (film half-buffers, reservoirs, previous depth and normal) live in
   the graph under a fixed key and survive between frames. A resize or a setting that changes their format drops
   only the affected keys.
 - Debug view: the app can show any graph resource of the last frame (pass name and resource name), with a value
   range. This replaces separate debug AOV code.
 - One `Reprojection` pass per frame writes the reprojection map (motion vector + validity from depth and normal
-  tests). RTXDI temporal reuse, RELAX and FSR all read it. No pass computes its own reprojection.
+  tests). RTXDI temporal reuse and DLSS-RR read it. No pass computes its own reprojection.
 - Acceleration structures are built on first use. With `Raster` shading and no traced primary, no BLAS or TLAS is
   built, so the `Viewport` preset has no ray tracing cost.
 - Reuse off is plain wavefront path tracing: the resampling passes are not recorded, and the link constant
@@ -372,8 +370,7 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
   of its own strategy. Hero shot, 16 frames, 960x540, against Cycles: relMSE 2.20 to 0.50, largest pixel 2680 to 347,
   spikes (pixel > 3 where Cycles < 0.5) 172 to 113; 10.9 ms per frame (10.5 before). The rest are sub-pixel
   reflections of the small spot disks (4 cm, radiance about 4000) on the bevels; PT has as many (108). They are true
-  signal; only more samples remove them without bias. RELAX anti-firefly was measured and stays off: it darkened the
-  image by 5% and the highlights by 25%. Delta BSDF lobes take no BSDF candidate, so a mirror still shows no analytic
+  signal; only more samples remove them without bias. Delta BSDF lobes take no BSDF candidate, so a mirror still shows no analytic
   area light; where two analytic lights overlap along a ray, only the nearest one is a BSDF candidate.
 - No age-based rejection in temporal reuse: it drops the bright samples that live longest. Measured on the hero shot at
   512 spp: ReSTIR/Cycles 1.013 with it, 1.004 without it; the history cap of 8 limits the life of a sample.
@@ -385,13 +382,13 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
   Update: the initial paths of one pixel per 5x5 block (offset per frame) feed the cache with the NEE and emission of
   each vertex (`SHARC_SEPARATE_EMISSIVE`), with RGB weights from the spectral throughput; a resolve kernel runs after
   shading. 2^22 entries, 64-bit keys, 160 MB. WebGPU has no buffer pointers for the atomics, so the cache is off there.
-  Hero shot, 960x540: 9.6 ms against 11.2 ms per frame without denoising (10.9 against 12.5 with RELAX); 256 frames
+  Hero shot, 960x540: 9.6 ms against 11.2 ms per frame without denoising; 256 frames
   accumulated with the cache forced on: 0.992 of Cycles (1.002 without), relMSE at 16 frames unchanged (0.50).
   Ending at depth 2 was 8.6 ms but 0.978 of Cycles.
 - Alpha-tested graph materials are opaque in the ReSTIR visibility rays; materials without a graph test their alpha.
 - ReSTIR PT follows the path depth setting up to 15 bounces (the replay flags keep the bounce count in 4 bits).
-- ReSTIR PT and RELAX are the defaults (CLI `--no-restir` and `--no-denoise` turn them off; Python `restir` and
-  `denoise` are on). Scenes with Gaussians use the wavefront path tracer, as Gaussian vertices cannot reconnect.
+- ReSTIR PT and OpenDLSS-RR are the defaults (CLI `--reuse off` turns ReSTIR off, `--open-dlss-rr` renders realtime
+  frames with DLSS-RR; Python `reuse` and `denoiser`). Scenes with Gaussians use the wavefront path tracer, as Gaussian vertices cannot reconnect.
 - Volumes in ReSTIR PT: the resampled paths are surface paths. Every segment multiplies the throughput by the closed
   form transmittance (ratio tracking for grid volumes), so the shift is deterministic; the shift and replay segments
   and the light samples of the primary vertex do the same. On each fog segment of an initial path, the volume direct
@@ -401,8 +398,7 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
   samples. Measured on the hero shot with fog at 512 spp: ReSTIR/PT 1.000, both 1.026 against Cycles; 17.7 ms per
   frame against 20.9 ms for PT at 960x540.
 - The `temporal` setting (off: CLI `--no-temporal`, app "Temporal reuse", Python `temporal`) keeps each frame apart,
-  so nothing smears. ReSTIR PT runs in the RTXDI `Spatial` mode with two neighbors per pixel, RELAX restarts its
-  history every frame, and FSR is off. More neighbors cost much time and remove little noise (measured: the same
+  so nothing smears. ReSTIR PT runs in the RTXDI `Spatial` mode with two neighbors per pixel, and DLSS-RR is off. More neighbors cost much time and remove little noise (measured: the same
   denoised error with 2, 3 and 4). The frame cost is about the same as with temporal reuse.
 - With accumulation, frames are correlated by the temporal reuse. Each frame is unbiased, so the average converges.
   The M-cap and random spatial neighbors keep the correlation short. With a still camera the temporal reprojection
@@ -410,8 +406,8 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
 - Denoising never changes the converged result. `Accumulate` always stores the raw frames (two half-buffers). The
   display is `lerp(raw, denoised, w)` per pixel, where `w` falls from 1 to 0 as the half-buffer relative error falls
   to the error target. A converged pixel shows the raw unbiased average. While the camera moves, `w` is 1 and the
-  image is the RELAX output. The final image output option `denoise final` is explicit and off by default.
-- RELAX gets the raw frame, not the accumulation, so its own history works the same while moving and standing.
+  image is the denoiser output. The final image output option `denoise final` is explicit and off by default.
+- DLSS-RR gets the raw frame, not the accumulation, so its own history works the same while moving and standing.
 - Validation (idea from kajiya, made unbiased): the reconnection shift reuses the cached suffix radiance. After a
   light, material or object change, that cache is stale and the reuse would be biased. On such a frame, a
   `Validate` pass replays the suffix of every temporal reservoir with its stored random seed (RTXDI random replay)
@@ -419,31 +415,15 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
   same estimator in the new scene, so the reuse stays unbiased. A camera-only change needs no validation.
 - For animation renders, each frame validates, then starts with the reservoirs of the previous animation frame
   (temporal reuse through the reprojection map), then accumulates to the error target.
-- No own TAA: without accumulation, FSR resolves the sub-pixel jitter (its own jitter sequence). With accumulation,
-  the denoised image blends into the accumulated mean with weight `samples / (samples + denoiseBlend)`.
-- `Relax`: the NRD library plans the RELAX dispatches; NoorRay runs the unmodified shaders with NoorRHI pools.
-  Inputs from the `denoisePrepare` kernel: diffuse and specular radiance divided by an RGB demodulation albedo
-  (from the rgb wavelengths, so free of hero wavelength noise) + the primary-to-secondary hit distance, normal +
-  roughness, view Z, and 2D motion in pixels with the view Z change. The diffuse prepass is off: the diffuse
-  signal is never zeroed by a lobe choice, and the prepass blurs contact and cast shadows away. Unused NRD passes
-  (split screen) fail only when they are dispatched.
-- RELAX settings: luminance edge stopping 4 (default 2 and 1), fast history clamp 3 sigma (default 2), anti-firefly
-  off. The defaults reject the rare bright paths of a few samples: on the hero shot without fog the 16-frame
-  realtime image was 0.72 of the reference (metal highlights lost up to 30%); now 0.97 (PT) and 0.96 (ReSTIR).
-- Fog light in front of the primary vertex (the camera segment light and the forks of the camera segment) goes to
-  its own lighting bucket and a second denoiser, RELAX diffuse with the same guides and no demodulation. In the
-  diffuse bucket, the surface albedo divides it (metal: 0.01) and the blur multiplies it by the neighbors' albedo,
-  which made the card 5x too bright. The fog denoiser has the prepass on, luminance stopping 8 and no fast history:
-  fog changes slowly and its multiple scattering comes from few bright forks. A miss through fog writes fog guides
-  (albedo 1, the depth of the middle of the fog). Hero shot with fog, 16 realtime frames, ReSTIR + RELAX: ratio
-  1.004, median relative error 0.11 (raw ReSTIR 0.90). The wavefront path tracer with RELAX stays noisy in fog: a
-  scatter on the camera segment is its primary vertex, so the guides change from pixel to pixel.
-- `Fsr`: FSR 3.1 reads the colour, depth and motion that the denoise kernels write at render resolution and writes
-  the display image, which tone mapping reads. On WGSL, `Shaders/Upscale/Overrides/spd/ffx_spd.h` shadows the SPD
-  include to load the SPD counter with `workgroupUniformLoad`, which WGSL uniformity analysis needs.
-- `Composite` (`denoiseComposite`): denoised lighting times albedo plus denoised fog plus primary emission (a pixel
-  without guides takes all its light from its raw frame), the display blend, then FSR or tone mapping. Browsers need the WebGPU `texture-formats-tier2`
-  feature for the storage images: Chrome 140 does not have it, Chrome 156 does.
+- No own TAA: without accumulation, DLSS-RR resolves the sub-pixel jitter (its own Halton sequence). Without a
+  denoiser a realtime frame samples each pixel centre; a still view averages its frames.
+- `DlssRr`: the `denoisePrepare` kernel writes the guides (diffuse and specular albedo, normal, roughness, linear view
+  depth or the distance for a panorama, motion in render pixels, specular hit distance) and `denoiseComposite` the
+  noisy colour. The only lighting split is the specular primary hit distance. Fog in front of the surface fades the
+  guides to diffuse light of albedo one that faces the camera. A panorama passes a zero projection, so DLSS-RR takes
+  the surface motion for its reflections.
+- A final render with DLSS-RR gathers the guides of all its frames and denoises the film once at the end, with a few
+  reset frames so the history settles on the film.
 
 ### 5.7 Raster
 
@@ -473,8 +453,7 @@ Lights/      AliasTable, Analytic, Environment, Emitters
 Scene/       SceneSurface (hit record to surface), Gaussians, Volumes, Camera, Lens
 Wavefront/   SampleRate, Generate, Extend, Shade (template), Shadow, Accumulate, Regenerate, Sort
 Reuse/       RtxdiBridge, RestirDi, RestirPt, Validate
-Denoise/     Denoise (prepare and composite), NrdPass and the RELAX entry wrappers
-Upscale/     FsrPass, FsrCallbacks, the FSR entry wrappers, Overrides/spd
+Denoise/     Denoise (gather, prepare and composite of the DLSS-RR inputs)
 Render/      Reprojection, Histogram, RayCone
 Raster/      VisibilityBuffer, Shade (template), GaussianSplat, Sky, ToneMap, Bloom, Ao, Overlays
 Training/    Forward, Backward, Adam, Loss, Densify
@@ -621,7 +600,7 @@ Branch `spectral` in `external/RTXDI`.
   list `BLENDER_RENDER`.
 - Memory: the path pool takes the capacity that suits the VRAM; allocator blocks grow by an eighth; one upload is at
   most 128 MB; the host copy of the texels goes after the upload; textures over the limit of Simplify shrink; unused
-  textures and shaders nothing reads are pruned; the fog RELAX denoiser opens only with volumes.
+  textures and shaders nothing reads are pruned.
 - Displacement: a program that the register interpreter knows runs as before; every other graph compiles to the
   `DisplaceGraph` kernel. A displaced mesh keeps its rest positions and normals for Generated coordinates and for the
   bump of Displacement and Bump.
@@ -661,8 +640,8 @@ Everything is written before the first build. The order follows the dependencies
 7. Shaders: `Common`, `Spectral`, `Bsdf`, `Lights`, `Scene`.
 8. `Render` core, `Wavefront`, adaptive sampling.
 9. `Renderer`, `RendererSettings`, `FrameGraph`, `Raster` shading and raster primary visibility.
-10. `Reuse` (RTXDI bridge, reservoir recording in the wavefront kernels, ReSTIR DI and PT) and `Denoise` (RELAX SH,
-    composite), the presets.
+10. `Reuse` (RTXDI bridge, reservoir recording in the wavefront kernels, ReSTIR DI and PT) and `Denoise` (DLSS-RR
+    guides, composite), the presets.
 11. `Training`.
 12. `Session`, `NoorRay.Cli`, `NoorRay.App`, `NoorRay.Python`, `NoorRay.Blender`.
 13. Tests and reference scenes.
@@ -681,7 +660,7 @@ on Vulkan, the same on Dawn, the web build in Chrome, the app, then Python and B
 | Gaussians | `GaussianHit.slang`, `GaussianAnyHit.slang`, `GaussianSplat.slang`, `Mesh/Assets` |
 | Volumes | `Shaders/Viewport/ViewportVolumes.slang`, scene volume code |
 | Import | `src/libnoorray/Scene/Import` (glTF, OBJ, PLY), `IO` |
-| ReSTIR, RELAX | `Realtime/Restir.cpp`, `Realtime/Denoiser.cpp`, `Shaders/RealtimeRaytracer`, NRD RELAX shaders |
+| ReSTIR | `Realtime/Restir.cpp`, `Shaders/RealtimeRaytracer` |
 | Raster | verylia `src/Verylia/UI/Viewport` |
 | Training | `origin/gaussians:src/libnoorray/Training` |
 | Adaptive sampling | `origin/gpgpu:src/Kernels/Finalize.cu`, `Generate.cu`, `KernelHelpers.h` |
@@ -723,7 +702,7 @@ Not taken, because it does not converge to the reference or the plan already cov
 
 ## 12. Open points
 
-- NRD (library and RELAX shaders) and RTXDI use the NVIDIA RTX SDK license; FidelityFX uses MIT. All 58 RTXDI headers in the fork
+- RTXDI uses the NVIDIA RTX SDK license. All 58 RTXDI headers in the fork
   carry `LicenseRef-NvidiaProprietary`. The license allows distribution only "in object code format" inside an
   application, with the notice "This software contains source code provided by NVIDIA Corporation." The web build
   ships WGSL text, which is close to source. Check this before a public web build. Fallback: an own ReSTIR PT in

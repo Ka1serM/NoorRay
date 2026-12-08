@@ -109,10 +109,7 @@ void compileLight(const NodeTree& tree, Scene::Light& light, NodeDiagnostics& di
     light.color = toFloat3(values(settings, "color")) * shaderColor;
     if (flag(settings, "use_temperature"))
         light.color = light.color * toFloat3(values(settings, "temperature_color"));
-    const bool round = light.type == Scene::LightType::Disk;
-    const bool area = round || light.type == Scene::LightType::Rect;
-    if (area && findProperty(settings, "normalize") && !flag(settings, "normalize"))
-        light.power *= light.width * light.height * (round ? Core::pi / 4.0f : 1.0f);
+    light.normalized = !findProperty(settings, "normalize") || flag(settings, "normalize");
 }
 
 Scene::Environment compileEnvironment(const NodeTree& tree, const Scene::Environment& last, NodeDiagnostics& diagnostics, NodeTextureSource& textures) {
@@ -140,7 +137,7 @@ Scene::Environment compileEnvironment(const NodeTree& tree, const Scene::Environ
             if (uniform) {
                 environment.color = {uniform->x, uniform->y, uniform->z};
             } else {
-                environment.graph = same ? last.graph : std::move(compiled->graph);
+                environment.graph = same ? last.graph : compiled->graph;
                 environment.graphParameters = std::move(compiled->parameters);
                 environment.graphTextures = std::move(compiled->textures);
             }

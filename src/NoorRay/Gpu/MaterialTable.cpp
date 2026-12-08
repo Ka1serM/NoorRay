@@ -1,6 +1,7 @@
 #include "NoorRay/Gpu/MaterialTable.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 
 #include "NoorRay/Gpu/BufferUpload.h"
@@ -54,20 +55,40 @@ std::optional<Core::float4> uniformOutput(const Scene::Material& material, const
     return material.graph->evaluateUniform(material.graph->getOutput(output), material.graphParameters);
 }
 
+bool isNormalized(const NoorRHI::ImageFormat format) {
+    using NoorRHI::ImageFormat;
+    constexpr std::array formats{ImageFormat::Rgba8Unorm, ImageFormat::Rgba8Srgb, ImageFormat::Bc1Unorm, ImageFormat::Bc1Srgb,
+                                 ImageFormat::Bc2Unorm,   ImageFormat::Bc2Srgb,   ImageFormat::Bc3Unorm, ImageFormat::Bc3Srgb,
+                                 ImageFormat::Bc4Unorm,   ImageFormat::Bc5Unorm,  ImageFormat::Bc7Unorm, ImageFormat::Bc7Srgb};
+    return std::ranges::contains(formats, format);
+}
+
+//! What a graph texture lookup returns: UNORM formats stay in [0, 1], an opaque texture has alpha 1 unless Clip reads the clear border.
+Materials::GraphRange getTextureRange(const Scene::Scene& scene, const TextureTable& textures, const Scene::MaterialTexture& binding) {
+    const Scene::Texture* texture = scene.find(binding.texture);
+    if (!texture || !isNormalized(texture->format))
+        return {};
+    const float alpha = textures.isOpaque(binding.texture) && binding.wrap != Scene::TextureWrap::Clip ? 1.0f : 0.0f;
+    return {{0.0f, 0.0f, 0.0f, alpha}, {1.0f, 1.0f, 1.0f, 1.0f}};
+}
+
 //! The flags of a graph material: the graph replaces the inputs, so only the flags of the outputs that can change stay.
-std::uint32_t getGraphFlags(const Scene::Material& material) {
+std::uint32_t getGraphFlags(const Scene::Material& material, const std::span<const Materials::GraphRange> textureRanges) {
     std::uint32_t flags = Shaders::materialFlagGraph;
     const std::optional<Core::float4> transmission = uniformOutput(material, Materials::GraphOutput::TangentTransmission);
     if (!transmission || transmission->w > 0.0f)
         flags |= Shaders::materialFlagTransmissive;
-    const std::optional<Core::float4> transparency = uniformOutput(material, Materials::GraphOutput::Transparency);
-    if (!transparency || transparency->x != 0.0f)
+    //! A transparency that the bounds keep at zero needs no alpha test, as where the graph reads only the alpha of opaque textures.
+    const Materials::GraphRange transparency =
+        material.graph->evaluateRange(material.graph->getOutput(Materials::GraphOutput::Transparency), material.graphParameters, {.textures = textureRanges});
+    if (transparency.high.x > 0.0f || transparency.low.x < 0.0f)
         flags |= Shaders::materialFlagAlphaTest;
     const std::optional<Core::float4> emission = uniformOutput(material, Materials::GraphOutput::Emission);
     if (!emission || (emission->w > 0.0f && std::max({emission->x, emission->y, emission->z}) > 0.0f))
         flags |= Shaders::materialFlagEmissive;
-    const std::optional<Core::float4> thinFilm = uniformOutput(material, Materials::GraphOutput::ThinFilmDispersion);
-    if (!thinFilm || thinFilm->z > 0.0f)
+    const std::optional<float> dispersion =
+        material.graph->evaluateUniformComponent(material.graph->getOutput(Materials::GraphOutput::ThinFilmDispersion), 2, material.graphParameters);
+    if (!dispersion || *dispersion > 0.0f)
         flags |= Shaders::materialFlagDispersive;
     const std::optional<Core::float4> subsurface = uniformOutput(material, Materials::GraphOutput::Subsurface);
     if (!subsurface || subsurface->w > 0.0f)
@@ -104,10 +125,26 @@ Shaders::MaterialTextureRecord makeTextureRecord(const Scene::MaterialTexture& t
         .texture = textures.getTexture(texture.texture).value,
         .sampler = textures.getSampler(texture.wrap, texture.filter).value,
         .uvSet = texture.uvSet,
-        .channel = texture.channel,
+        .channel = texture.channel | (texture.associated ? Shaders::textureChannelAssociated : 0u),
         .row0 = widen(texture.transform.row0, 0.0f),
         .row1 = widen(texture.transform.row1, 0.0f),
     };
+}
+
+bool showsFrontOnly(const Scene::Scene& scene, const TextureTable& textures, const Scene::Material& material, const std::span<const Core::float4> attributes) {
+    if (!material.graph)
+        return false;
+    std::vector<Materials::GraphRange> textureRanges;
+    textureRanges.reserve(material.graphTextures.size());
+    for (const Scene::MaterialTexture& texture : material.graphTextures)
+        textureRanges.push_back(getTextureRange(scene, textures, texture));
+    const std::uint32_t transparency = material.graph->getOutput(Materials::GraphOutput::Transparency);
+    const auto sideIs = [&](const float backfacing, const float expected) {
+        const Materials::GraphRange range = material.graph->evaluateRange(
+            transparency, material.graphParameters, {.textures = textureRanges, .knowsInstance = true, .attributes = attributes, .backfacing = backfacing});
+        return range.low.x == expected && range.high.x == expected;
+    };
+    return sideIs(0.0f, 0.0f) && sideIs(1.0f, 1.0f);
 }
 
 std::expected<void, Core::Error> MaterialTable::updateGraphCode(std::vector<std::shared_ptr<const Materials::Graph>> graphs, const std::string_view name,
@@ -138,6 +175,7 @@ std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, 
     std::vector<NoorRHI::float4> parameterValues;
     std::vector<std::shared_ptr<const Materials::Graph>> graphs;
     std::vector<std::shared_ptr<const Materials::Graph>> alphaGraphs;
+    std::vector<Materials::GraphRange> textureRanges;
     recordValues.reserve(materials.size());
     firstTextures.reserve(materials.size());
     infos.assign(materials.size(), {});
@@ -156,7 +194,10 @@ std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, 
             const auto index = static_cast<std::uint32_t>(found - graphs.begin());
             if (found == graphs.end())
                 graphs.push_back(material.graph);
-            const std::uint32_t flags = getGraphFlags(material);
+            textureRanges.clear();
+            for (const Scene::MaterialTexture& texture : material.graphTextures)
+                textureRanges.push_back(getTextureRange(scene, textures, texture));
+            const std::uint32_t flags = getGraphFlags(material, textureRanges);
             Shaders::MaterialRecord record = makeRecord(material, flags);
             const auto alphaFound = std::ranges::find(alphaGraphs, graphs[index]);
             const auto alphaIndex = static_cast<std::uint32_t>(alphaFound - alphaGraphs.begin());
@@ -171,9 +212,11 @@ std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, 
             recordValues.push_back(record);
             const bool emissive = (flags & Shaders::materialFlagEmissive) != 0;
             const bool varies = emissive && !uniformOutput(material, Materials::GraphOutput::Emission);
+            //! Next event estimation evaluates a varying emission at the light point along the shadow ray, so it may read the direction and the distance.
             const bool sampled = material.emissionSampling != Scene::EmissionSampling::Disabled
-                                 && !graph.reads(Materials::GraphOutput::Emission, Materials::GraphInput::Incoming)
-                                 && !graph.reads(Materials::GraphOutput::Emission, Materials::GraphInput::Distance);
+                                 && (varies
+                                     || (!graph.reads(Materials::GraphOutput::Emission, Materials::GraphInput::Incoming)
+                                         && !graph.reads(Materials::GraphOutput::Emission, Materials::GraphInput::Distance)));
             infos[i] = {flags, emissive ? getGraphEmission(material) : Core::float3{}, varies ? index : Shaders::invalidIndex, sampled,
                         skippedFaces(material.emissionSampling)};
             flagUnion |= flags;

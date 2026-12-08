@@ -17,7 +17,7 @@ NodeProperty textureRecord(const NodeTextureUse use, const NodeTexture& texture)
     record.kind = NodePropertyKind::Texture;
     record.integer = static_cast<std::int64_t>(use);
     record.texture = texture.texture;
-    record.number = {float(texture.columns), float(texture.rows), 0.0f, 0.0f};
+    record.number = {float(texture.columns), float(texture.rows), texture.associated ? 1.0f : 0.0f, 0.0f};
     return record;
 }
 
@@ -45,7 +45,8 @@ void addTextureRecord(Node& node, NodeProperty record) {
 std::expected<NodeTexture, std::string> RecordedTextures::load(const NodeTree& tree, const std::uint32_t node, const NodeTextureUse use) {
     for (const NodeProperty& record : tree.nodes[node].properties)
         if (record.name == textureName && record.integer == static_cast<std::int64_t>(use))
-            return NodeTexture{record.texture, static_cast<std::uint32_t>(record.number.x), static_cast<std::uint32_t>(record.number.y)};
+            return NodeTexture{record.texture, static_cast<std::uint32_t>(record.number.x), static_cast<std::uint32_t>(record.number.y),
+                               record.number.z != 0.0f};
     if (use == NodeTextureUse::Ies)
         return std::unexpected("has no IES table");
     return std::unexpected("has no texture");

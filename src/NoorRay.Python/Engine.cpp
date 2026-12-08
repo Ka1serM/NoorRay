@@ -42,7 +42,7 @@ std::expected<void, Core::Error> makeDevice(NoorRHI::Device& device, std::shared
                                                .applicationName = "NoorRay",
                                                .extensions = &extensions,
                                                .pipelineDirectory = *cache,
-                                             .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
+                                               .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
         !opened)
         return opened;
     pipelines = std::make_shared<Render::PipelineCache>();
@@ -230,7 +230,7 @@ std::expected<void, Core::Error> FrameExport::record(const FrameRange range) {
 }
 
 std::expected<std::vector<std::string>, Core::Error> exportAnimation(const Object& depsgraph, const std::filesystem::path& path, const bool approximate,
-                                                                     const FrameRange frames) {
+                                                                     const FrameRange frames, const std::optional<EngineSettings>& options) {
     Reader reader;
     const Object render = reader.get(reader.get(depsgraph, "scene"), "render");
     const float framesPerSecond = reader.number(render, "fps") / reader.number(render, "fps_base");
@@ -240,7 +240,7 @@ std::expected<std::vector<std::string>, Core::Error> exportAnimation(const Objec
     if (std::expected<void, Core::Error> recorded = frameExport.record(frames); !recorded)
         return std::unexpected(std::move(recorded.error()));
     const Format::RecordedAnimation recorded = frameExport.take(framesPerSecond);
-    if (std::expected<void, Core::Error> written = Format::SceneWriter::write(recorded.scene, recorded.animation, path); !written)
+    if (std::expected<void, Core::Error> written = Format::SceneWriter::write(recorded.scene, recorded.animation, path, options); !written)
         return std::unexpected(std::move(written.error()));
     return frameExport.takeWarnings();
 }
@@ -248,21 +248,20 @@ std::expected<std::vector<std::string>, Core::Error> exportAnimation(const Objec
 }
 
 std::expected<std::vector<std::string>, Core::Error> exportScene(const Object& depsgraph, const std::filesystem::path& path, const bool approximate,
-                                                                 const std::optional<FrameRange> frames) {
+                                                                 const std::optional<FrameRange> frames, const std::optional<EngineSettings>& options) {
     if (frames)
-        return exportAnimation(depsgraph, path, approximate, *frames);
+        return exportAnimation(depsgraph, path, approximate, *frames, options);
     Scene::Scene scene;
     SceneSync blender;
     if (std::expected<void, Core::Error> synced = blender.sync(scene, depsgraph, approximate); !synced)
         return std::unexpected(std::move(synced.error()));
-    if (std::expected<void, Core::Error> written = Format::SceneWriter::write(scene, path); !written)
+    if (std::expected<void, Core::Error> written = Format::SceneWriter::write(scene, path, options); !written)
         return std::unexpected(std::move(written.error()));
     return blender.takeWarnings();
 }
 
-std::expected<void, Core::Error> Engine::sync(const Object& depsgraph, const bool approximate, const bool accumulates) {
+std::expected<void, Core::Error> Engine::sync(const Object& depsgraph, const bool approximate) {
     changed = true;
-    session.getRenderer().setAccumulatesChanges(accumulates);
     std::expected<void, Core::Error> synced = blender.sync(session.getScene(), depsgraph, approximate);
     warnings = blender.takeWarnings();
     if (!synced)
@@ -275,6 +274,16 @@ std::expected<void, Core::Error> Engine::sync(const Object& depsgraph, const boo
     return setCamera(*view);
 }
 
+std::expected<void, Core::Error> Engine::syncMotion(const Object& depsgraph, const std::uint32_t key, const std::uint32_t keys) {
+    return blender.syncMotion(session.getScene(), depsgraph, key, keys);
+}
+
+void Engine::setShutter(std::vector<float> quantiles) {
+    if (quantiles.empty())
+        blender.clearMotion(session.getScene());
+    session.setShutter(std::move(quantiles));
+}
+
 std::expected<void, Core::Error> Engine::resize(const std::uint32_t width, const std::uint32_t height) {
     if (width == getWidth() && height == getHeight())
         return {};
@@ -283,43 +292,7 @@ std::expected<void, Core::Error> Engine::resize(const std::uint32_t width, const
 }
 
 void Engine::configure(const EngineSettings& settings) {
-    Render::RendererSettings renderer = Render::RendererSettings::pathTraced();
-    renderer.maxSamples = settings.samples;
-    renderer.denoiser = settings.denoiser;
-    renderer.temporal = settings.temporal;
-    //! The viewport renders each frame on its own, as in a game; a final render accumulates up to samples.
-    renderer.accumulate = settings.finalRender;
-    renderer.upscaler = settings.temporal && settings.upscale ? Render::Upscaler::Fsr : Render::Upscaler::Off;
-    renderer.renderScale = settings.renderScale;
-    renderer.sharpness = settings.sharpness;
-    renderer.reuse = settings.reuse;
-    renderer.radianceCache = settings.radianceCache;
-    renderer.wavefront.lightTree = settings.lightTree;
-    renderer.wavefront.visibilityCache = settings.visibilityCache;
-    renderer.wavefront.gaussianShading = settings.gaussianShading;
-    renderer.wavefront.seed = settings.seed;
-    renderer.wavefront.compilesInBackground = !settings.finalRender;
-    if (settings.denoiser == Render::Denoiser::OpenDlssRr) {
-        //! DLSS-RR needs temporal frames (RendererSettings::validated); it replaces RELAX and FSR.
-        renderer.temporal = true;
-        renderer.upscaler = Render::Upscaler::Off;
-    }
-    //! DLSS-RR does not accumulate, so RELAX denoises a final render.
-    if (settings.finalRender && renderer.denoiser == Render::Denoiser::OpenDlssRr)
-        renderer.denoiser = Render::Denoiser::Nrd;
-    accumulates = renderer.accumulate;
-    samples = settings.samples;
-    renderer.wavefront.maxDepth = settings.maxBounces + 1;
-    renderer.wavefront.maxVolumeBounces = settings.volumeBounces;
-    renderer.wavefront.maxTransparentBounces = settings.transparentBounces;
-    renderer.wavefront.maxDiffuseBounces = settings.diffuseBounces;
-    renderer.wavefront.maxGlossyBounces = settings.glossyBounces;
-    renderer.wavefront.maxTransmissionBounces = settings.transmissionBounces;
-    renderer.wavefront.filterGlossy = settings.filterGlossy;
-    renderer.wavefront.exposure = settings.exposure;
-    renderer.wavefront.directClamp = settings.clampDirect;
-    renderer.wavefront.indirectClamp = settings.clampIndirect;
-    renderer.wavefront.filterWidth = settings.filterWidth;
+    Render::RendererSettings renderer = settings.toRendererSettings();
     renderer.display = session.getRenderer().getSettings().display;
     session.getRenderer().setSettings(renderer);
     changed = true;
@@ -353,11 +326,34 @@ void Engine::setProjection(Scene::Camera& camera, const CameraView& view) const 
     camera.sensor.height = 2.0f * focal * std::tan(0.5f * view.verticalFov);
     camera.verticalFov = view.verticalFov;
     camera.orthographicHeight = view.orthographicHeight;
-    const float aspect = float(getWidth()) / float(std::max(getHeight(), 1u));
+    const float filmAspect = float(getWidth()) / float(std::max(getHeight(), 1u));
+    const float aspect = view.aspect > 0.0f ? view.aspect : filmAspect;
     camera.sensor.width = camera.sensor.height * aspect;
+    //! The GPU camera takes its width from the film, so a film that keeps its old size during a resize gets non-square pixels instead.
+    camera.pixelAspect = aspect / filmAspect;
     camera.sensor.offset = {0.5f * view.shift.x * camera.sensor.width, 0.5f * view.shift.y * camera.sensor.height};
     camera.near = view.near;
     camera.far = view.far;
+}
+
+std::expected<void, Core::Error> Engine::setEye(const Core::Transform& transform, const float offsetX) {
+    Scene::Scene& scene = session.getScene();
+    const Scene::Camera* active = scene.findActiveCamera();
+    if (!active)
+        return Core::fail(Core::ErrorCode::InvalidState, "the scene has no camera");
+    Scene::Camera camera = *active;
+    //! The eye keeps its place beside the camera at each motion key.
+    const Core::Transform eye = blender.getCamera().transform.inverse() * transform;
+    std::vector<Core::Transform> motion;
+    for (const Core::Transform& key : blender.getCameraMotion())
+        motion.push_back(key * eye);
+    camera.transform = transform;
+    camera.previousTransform = transform;
+    camera.sensor.offset.x = offsetX;
+    scene.setCamera(scene.getActiveCamera(), camera);
+    scene.setCameraMotion(scene.getActiveCamera(), std::move(motion));
+    changed = true;
+    return {};
 }
 
 std::expected<void, Core::Error> Engine::crop(const Core::float4 window) {
@@ -376,11 +372,13 @@ std::expected<void, Core::Error> Engine::crop(const Core::float4 window) {
 std::expected<void, Core::Error> Engine::render() {
     Render::Renderer& renderer = session.getRenderer();
     const std::size_t slot = (sharedSlot + 1) % GlInterop::slotCount;
-    const bool shares = gl.isOpen() && shared[slot].getWidth() == getWidth() && shared[slot].getHeight() == getHeight();
-    if (shares)
+    const bool shares = (gl.isOpen() || copies) && shared[slot].getWidth() == getWidth() && shared[slot].getHeight() == getHeight();
+    if (shares && !copies)
         if (auto waited = gl.waitForCopy(slot); !waited)
             return waited;
     renderer.setSharedOutput(shares ? &shared[slot] : nullptr);
+    if (auto updated = session.update(); !updated)
+        return updated;
     NoorRHI::CommandList list(kept.device);
     if (changed)
         frames = 0;
@@ -390,6 +388,12 @@ std::expected<void, Core::Error> Engine::render() {
         session.getScene().releaseTextureData();
     changed = false;
     ++frames;
+    const bool packs = copies && renderer.wroteSharedOutput();
+    if (packs) {
+        if (auto packed = renderer.recordPackedCopy(list, shared[slot], this->packed[slot]); !packed)
+            return packed;
+        list.download(this->packed[slot], copied[slot]);
+    }
     //! The CPU records the next frame while the GPU renders this one; it waits only when more than slotCount frames are in flight.
     auto token = Core::check(kept.device.submit(std::move(list)));
     if (!token)
@@ -397,6 +401,10 @@ std::expected<void, Core::Error> Engine::render() {
     while (!inFlight.empty() && kept.device.isFinished(inFlight.front()))
         inFlight.pop_front();
     inFlight.push_back(*token);
+    if (packs) {
+        copyTokens[slot] = *token;
+        copySerials[slot] = ++copySerial;
+    }
     for (; inFlight.size() > GlInterop::slotCount; inFlight.pop_front())
         if (auto waited = Core::check(kept.device.wait(inFlight.front())); !waited)
             return waited;
@@ -416,13 +424,15 @@ std::expected<void, Core::Error> Engine::denoise() {
 
 std::expected<void, Core::Error> Engine::read(const std::span<float> pixels) {
     Render::Renderer& renderer = session.getRenderer();
-    const std::size_t size = std::size_t{getWidth()} * getHeight();
+    const std::size_t size = std::size_t{renderer.getWidth()} * renderer.getHeight();
     if (pixels.size() != size * 4)
         return Core::fail(Core::ErrorCode::InvalidArgument, "the pixel buffer does not have four floats for each pixel of the image");
     NoorRHI::CommandList list(kept.device);
-    //! FSR and DLSS-RR resolve to the display size into their own image; the output of the targets then has the render size.
+    //! DLSS-RR resolves to the display size into its own image; the output of the targets then has the render size.
     const NoorRHI::Buffer<NoorRHI::float4>* source = &renderer.getTargets().getOutput();
-    if (renderer.getFrameSettings().upscales()) {
+    if (const NoorRHI::Buffer<NoorRHI::float4>* mean = renderer.getStillMean())
+        source = mean;
+    else if (renderer.getFrameSettings().upscales()) {
         if (!upscaled || upscaled.getSize() != size)
             if (auto opened = Core::check(upscaled.open(kept.device, size)); !opened)
                 return opened;
@@ -430,7 +440,7 @@ std::expected<void, Core::Error> Engine::read(const std::span<float> pixels) {
             return copied;
         source = &upscaled;
     }
-    if (!film.getBackend() || film.getSize() != size)
+    if (!film || film.getSize() != size)
         if (auto opened = Core::check(film.open(kept.device, size)); !opened)
             return opened;
     list.download(*source, film);
@@ -452,7 +462,7 @@ std::expected<void, Core::Error> Engine::readPass(const FilmPass pass, const std
     if (values.size() != count * channels)
         return Core::fail(Core::ErrorCode::InvalidArgument, "the pass buffer does not have the size of the film");
     const NoorRHI::Buffer<NoorRHI::float4>& source = pass == FilmPass::DiffuseColor ? targets.getAlbedo() : targets.getNormalDepth();
-    if (!film.getBackend() || film.getSize() != count)
+    if (!film || film.getSize() != count)
         if (auto opened = Core::check(film.open(kept.device, count)); !opened)
             return opened;
     NoorRHI::CommandList list(kept.device);
@@ -499,19 +509,84 @@ std::expected<void, Core::Error> Engine::openGl() {
         if (auto opened = Core::check(image.open(kept.device, desc)); !opened)
             return opened;
     sharedPending = false;
+    copies = false;
     //! The new images hold no frame, so the next render traces one even when the film was complete.
     session.getRenderer().restartAccumulation();
     changed = true;
     return gl.open(kept.device, shared);
 }
 
-std::expected<void, Core::Error> Engine::presentGl() {
+std::expected<void, Core::Error> Engine::openCopy() {
+    const NoorRHI::ImageDesc desc{
+        .width = getWidth(),
+        .height = getHeight(),
+        .format = NoorRHI::ImageFormat::Rgba16Float,
+        .usage = NoorRHI::ImageUsage::Storage,
+        .name = "NoorRay copied film",
+    };
+    const std::size_t pixels = std::size_t{desc.width} * desc.height;
+    for (std::size_t slot = 0; slot < GlInterop::slotCount; ++slot) {
+        if (auto opened = Core::check(shared[slot].open(kept.device, desc)); !opened)
+            return opened;
+        if (auto opened = Core::check(packed[slot].open(kept.device, pixels)); !opened)
+            return opened;
+        if (auto opened = Core::check(copied[slot].open(kept.device, pixels)); !opened)
+            return opened;
+    }
+    copySerials = {};
+    copyShown = false;
+    copies = true;
+    sharedPending = false;
+    //! The new images hold no frame, so the next render traces one even when the film was complete.
+    session.getRenderer().restartAccumulation();
+    changed = true;
+    return {};
+}
+
+std::expected<bool, Core::Error> Engine::readCopy(const std::span<std::uint32_t> pixels) {
+    if (!copies)
+        return Core::fail(Core::ErrorCode::InvalidState, "the copied film is not open");
+    if (pixels.size() != copied[0].getSize() * 2)
+        return Core::fail(Core::ErrorCode::InvalidArgument, "the pixel buffer does not have two 32-bit words for each pixel of the copied film");
+    //! The newest finished frame wins; only when none is finished and nothing shows yet does the CPU wait, for the newest.
+    std::optional<std::size_t> newest;
+    std::optional<std::size_t> finished;
+    for (std::size_t slot = 0; slot < GlInterop::slotCount; ++slot) {
+        if (copySerials[slot] == 0)
+            continue;
+        if (!newest || copySerials[slot] > copySerials[*newest])
+            newest = slot;
+        if (kept.device.isFinished(copyTokens[slot]) && (!finished || copySerials[slot] > copySerials[*finished]))
+            finished = slot;
+    }
+    if (!finished && newest && !copyShown) {
+        if (auto waited = Core::check(kept.device.wait(copyTokens[*newest])); !waited)
+            return std::unexpected(std::move(waited.error()));
+        finished = newest;
+    }
+    if (!finished)
+        return false;
+    auto values = Core::check(copied[*finished].read());
+    if (!values)
+        return std::unexpected(std::move(values.error()));
+    std::memcpy(pixels.data(), values->data(), pixels.size_bytes());
+    const std::uint64_t serial = copySerials[*finished];
+    for (std::uint64_t& waiting : copySerials)
+        if (waiting <= serial)
+            waiting = 0;
+    copyShown = true;
+    return true;
+}
+
+std::expected<bool, Core::Error> Engine::presentGl() {
     if (!gl.isOpen())
         return Core::fail(Core::ErrorCode::InvalidState, "the OpenGL film is not open");
     if (!sharedPending)
-        return {};
+        return false;
     sharedPending = false;
-    return gl.present(sharedSlot);
+    if (auto presented = gl.present(sharedSlot); !presented)
+        return std::unexpected(std::move(presented.error()));
+    return true;
 }
 
 std::expected<void, Core::Error> Engine::submit(NoorRHI::CommandList&& list) {

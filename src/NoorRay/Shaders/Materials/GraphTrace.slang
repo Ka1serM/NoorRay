@@ -6,12 +6,12 @@ import Common.Random;
 import Scene.SceneSurface;
 
 //! The hit whose material the graph evaluates, for the helpers that trace rays; a kernel without a scene leaves the instance invalid, and they trace nothing.
-static Ptr<SceneRecord> graphTraceScene;
+static Ptr<SceneData> graphTraceScene;
 static uint graphTraceInstance = invalidIndex;
 static uint graphTracePrimitive = 0;
 static uint graphTraceSeed = 0;
 
-void setGraphTrace(Ptr<SceneRecord> scene, uint instance, uint primitive, uint seed) {
+void setGraphTrace(Ptr<SceneData> scene, uint instance, uint primitive, uint seed) {
     graphTraceScene = scene;
     graphTraceInstance = instance;
     graphTracePrimitive = primitive;
@@ -95,7 +95,7 @@ GraphTraceHit loadGraphTraceHit(SceneRecord scene, uint instanceIndex, uint prim
 float4 graphInstanceAttribute(float slot) {
     if (!graphTraces())
         return float4(0.0, 0.0, 0.0, 0.0);
-    const SceneRecord scene = graphTraceScene[0];
+    const SceneRecord scene = SceneRecord(graphTraceScene);
     if (isNull(scene.instanceAttributes))
         return float4(0.0, 0.0, 0.0, 0.0);
     return scene.instanceAttributes[scene.instances[graphTraceInstance].info.w + uint(slot)];
@@ -107,13 +107,35 @@ bool graphTriangle(float3 position, out float3 corners[3]) {
         corners[corner] = float3(0.0, 0.0, 0.0);
     if (!graphTraces())
         return false;
-    const SceneRecord scene = graphTraceScene[0];
+    const SceneRecord scene = SceneRecord(graphTraceScene);
     const InstanceData instance = scene.instances[graphTraceInstance];
     const MeshRecord mesh = scene.meshes[instance.meta.x];
     const uint3 vertices = loadTriangle(mesh, graphTracePrimitive);
     for (uint corner = 0; corner < 3; ++corner)
         corners[corner] = transformPoint(instance.objectToWorld, loadPosition(mesh, vertices[corner])) - position;
     return true;
+}
+
+//! A UV set after the shaded ones at the position on the triangle of the hit, 0 for a kernel without a scene.
+[noinline]
+float2 graphMeshUv(float set, float3 position) {
+    float3 corners[3];
+    if (!graphTriangle(position, corners))
+        return float2(0.0, 0.0);
+    const SceneRecord scene = SceneRecord(graphTraceScene);
+    const MeshRecord mesh = scene.meshes[scene.instances[graphTraceInstance].meta.x];
+    const uint index = uint(set) - meshUvSets;
+    if (isNull(mesh.moreUvs) || index >= meshMoreUvSets)
+        return float2(0.0, 0.0);
+    const Ptr<float2> stream = mesh.moreUvs[index];
+    if (isNull(stream))
+        return float2(0.0, 0.0);
+    const float3 normal = cross(corners[1] - corners[0], corners[2] - corners[0]);
+    const float scale = 1.0 / max(dot(normal, normal), 1e-30);
+    const float first = dot(cross(corners[1], corners[2]), normal) * scale;
+    const float second = dot(cross(corners[2], corners[0]), normal) * scale;
+    const uint3 elements = streamElements(mesh, meshCornerUvs, graphTracePrimitive, loadTriangle(mesh, graphTracePrimitive));
+    return stream[elements.x] * first + stream[elements.y] * second + stream[elements.z] * (1.0 - first - second);
 }
 
 //! The barycentric weights of the hit, which Cycles' Parametric shows.
@@ -147,7 +169,7 @@ float graphAo(float3 position, float3 normal, float4 settings) {
     const uint samples = uint(max(settings.y, 0.0));
     if (!graphTraces() || settings.x <= 0.0 || samples == 0)
         return 1.0;
-    const SceneRecord scene = graphTraceScene[0];
+    const SceneRecord scene = SceneRecord(graphTraceScene);
     const Frame frame = makeFrame(safeNormalize(normal) * (settings.z > 0.5 ? -1.0 : 1.0));
     Random random = makeRandom(hashCombine(graphTraceSeed, 0x0a0a0a0au));
     uint unoccluded = 0;
@@ -158,7 +180,7 @@ float graphAo(float3 position, float3 normal, float4 settings) {
         const float3 direction = frame.toWorld(float3(disk, sqrt(max(1.0 - dot(disk, disk), 0.0))));
         GraphTraceFilter filter = makeGraphTraceFilter(settings.w > 0.5, true, true);
         RayHit hit;
-        const uint flags = RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
+        const uint flags = RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags;
         if (!traceRayInline(scene.tlas, flags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), filter, hit))
             ++unoccluded;
     }
@@ -221,7 +243,7 @@ float3 graphBevel(float3 position, float3 geometricNormal, float3 normal, float4
     const float radius = settings.x;
     if (!graphTraces() || radius <= 0.0 || samples == 0 || settings.w > 0.5)
         return normal;
-    const SceneRecord scene = graphTraceScene[0];
+    const SceneRecord scene = SceneRecord(graphTraceScene);
     Random random = makeRandom(hashCombine(graphTraceSeed, 0x64c6a40eu));
     float3 sum = float3(0.0, 0.0, 0.0);
     for (uint sample = 0; sample < samples; ++sample) {
@@ -253,7 +275,7 @@ float3 graphBevel(float3 position, float3 geometricNormal, float3 normal, float4
         filter.count = 0;
         filter.random = makeRandom(hashCombine(graphTraceSeed, sample));
         RayHit ignored;
-        traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE, 0xffu, makeGraphRay(position + diskNormal * height + offset, -diskNormal, 0.0, 2.0 * height),
+        traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, makeGraphRay(position + diskNormal * height + offset, -diskNormal, 0.0, 2.0 * height),
                        filter, ignored);
         const uint hits = min(filter.count, localHitLimit);
         for (uint index = 0; index < hits; ++index) {
@@ -280,9 +302,9 @@ GraphTraceHit traceGraphRaycast(float3 position, float3 direction, float4 settin
     GraphTraceHit result = (GraphTraceHit)0;
     if (!graphTraces() || settings.x <= 0.0)
         return result;
-    const SceneRecord scene = graphTraceScene[0];
+    const SceneRecord scene = SceneRecord(graphTraceScene);
     GraphTraceFilter filter = makeGraphTraceFilter(settings.y > 0.5, settings.z > 0.5, false);
-    if (!traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), filter, hit)) {
+    if (!traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), filter, hit)) {
         hit.instanceId = invalidIndex;
         return result;
     }

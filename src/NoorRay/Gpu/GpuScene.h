@@ -61,15 +61,17 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> buildAccelerationStructures(const Scene::Scene& scene, bool tracesGaussians);
     //! The medium kernels run the density graphs at each point instead of their sparse grids; takes effect at the next update.
     void setExactVolumeDensity(bool exact);
+    //! Moves the objects with motion keys to time in [0, 1] of the shutter; the light trees keep the synced bounds, which only steer the sampling.
+    [[nodiscard]] std::expected<void, Core::Error> setMotionTime(const Scene::Scene& scene, float time);
     //! False picks the lights by their power alone instead of by the light tree; a change uploads the record at once.
     [[nodiscard]] std::expected<void, Core::Error> setLightTree(bool enabled);
 
-    NoorRHI::Ptr<Shaders::SceneRecord> getRecord() const { return record.getPtr(); }
-    const Shaders::SceneRecord& getHostRecord() const { return hostRecord; }
+    NoorRHI::Ptr<Shaders::SceneData> getRecord() const { return record.getPtr(); }
+    const Shaders::SceneData& getHostRecord() const { return hostRecord; }
     //! The changes that the last update applied, so that the renderer can restart accumulation or validate reservoirs.
     Scene::Change getLastChange() const { return lastChange; }
     //! True while the environment maps or a volume grid still bake on the device.
-    bool isBaking() const { return environment.isBaking() || volumes.isBaking(); }
+    bool isBaking() const { return environment.isBaking() || volumes.isBaking() || lights.awaitsEmission(); }
     std::uint64_t getLightLayout() const { return lights.getLayout(); }
     std::uint64_t getLightTrees() const { return lights.getTrees(); }
     //! Each graph with varying emission and the number of its triangle lights, which its material kernel bakes each frame.
@@ -89,6 +91,8 @@ public:
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> uploadInstances(const Scene::Scene& scene);
+    //! Culls the back faces of the instances whose materials show only the front, and lets them skip the alpha test.
+    void updateInstanceFlags(const Scene::Scene& scene);
     [[nodiscard]] std::expected<void, Core::Error> uploadRasterDraws(const Scene::Scene& scene);
     [[nodiscard]] std::expected<void, Core::Error> uploadRecord();
     void fillFlags();
@@ -110,11 +114,15 @@ private:
     Spectral::SpectralTables spectral;
     EnergyTables energy;
     NoorRHI::Buffer<Shaders::InstanceData> instances;
+    std::vector<Shaders::InstanceData> instanceValues;
+    //! The transform of each instance on the device while motion blur moves them, else empty.
+    std::vector<Core::Transform> motionTransforms;
+    bool lightsMoved = false;
     NoorRHI::Buffer<Core::float4> instanceAttributes;
     std::vector<RasterDraw> rasterDraws;
     NoorRHI::Buffer<NoorRHI::uint2> rasterDrawRecords;
-    NoorRHI::Buffer<Shaders::SceneRecord> record;
-    Shaders::SceneRecord hostRecord{};
+    NoorRHI::Buffer<Shaders::SceneData> record;
+    Shaders::SceneData hostRecord{};
     SceneContent content;
     Core::Bounds bounds;
     Scene::Change lastChange = Scene::Change::None;

@@ -27,6 +27,8 @@ private:
     void onRestart(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
 
     Render::RenderOptions readOptions() const;
+    //! Shows the render settings of an opened scene file; the viewport keeps its own frame count, as the add-on keeps its viewport samples.
+    void showOptions(const Render::RenderOptions& options);
     Render::RendererSettings read() const;
     void apply(const Render::RendererSettings& settings);
 

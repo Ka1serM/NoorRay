@@ -78,6 +78,8 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> updateLights(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures);
     //! Takes the means that the device has sent back since the last call; true when one changes the light weights.
     [[nodiscard]] std::expected<bool, Core::Error> collectAverages();
+    //! Waits for the means that the bakes so far send back, so that collectAverages takes them all.
+    [[nodiscard]] std::expected<void, Core::Error> waitAverages(NoorRHI::Device& device);
     std::span<const LightBake> getLights() const { return lights; }
 
     //! Starts to bake a volume graph density into a sparse grid of cells (bricks of volumeBrickSize voxels) in the local bounds; finishVolume completes it.
@@ -87,9 +89,8 @@ public:
                                                               VolumeGrid& grid);
     //! Fills the bricks once their count is back; true when the grid is complete.
     [[nodiscard]] std::expected<bool, Core::Error> finishVolume(NoorRHI::Device& device, const Materials::Graph& graph,
-                                                                std::span<const Core::float4> parameters,
-                                                                std::span<const Scene::MaterialTexture> graphTextures, const TextureTable& textures,
-                                                                VolumeGrid& grid);
+                                                                std::span<const Core::float4> parameters, std::span<const Scene::MaterialTexture> graphTextures,
+                                                                const TextureTable& textures, VolumeGrid& grid);
 
     //! Starts the bake of a world graph in the axes of the environment without rotation; the texels are back once its readback is ready.
     [[nodiscard]] std::expected<void, Core::Error> bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment, const TextureTable& textures,
@@ -113,6 +114,9 @@ private:
         bool pending = false;
         bool used = false;
     };
+
+    //! The submission of the last mean, after which the queue holds no mean in flight.
+    NoorRHI::Token averageToken;
 
     [[nodiscard]] std::expected<const NoorRHI::ComputePipeline*, Core::Error> getKernel(NoorRHI::Device& device, const Materials::Graph& graph);
     //! Queues threads of the kernel of graph over the record, whose output the caller sets; later work on the queue sees the result.

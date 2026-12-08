@@ -170,9 +170,11 @@ def view_layer_attribute(depsgraph, name):
 
 #! The values of an attribute of each instance that geometry nodes make, or None.
 def instance_attribute(parent, name):
-    points = parent.evaluated_geometry().instances_pointcloud() if hasattr(parent, "evaluated_geometry") else None
+    #! The geometry set owns the point cloud, so it must live until the values are read.
+    geometry = parent.evaluated_geometry() if hasattr(parent, "evaluated_geometry") else None
+    points = geometry.instances_pointcloud() if geometry else None
     attribute = points.attributes.get(name) if points else None
     if attribute is None:
         return None
-    return [rgba(item.color if "COLOR" in attribute.data_type else item.vector if "VECTOR" in attribute.data_type or attribute.data_type == "FLOAT2" else item.value) or (0.0,) * 4
-            for item in attribute.data]
+    field = "color" if "COLOR" in attribute.data_type else "vector" if "VECTOR" in attribute.data_type or attribute.data_type == "FLOAT2" else "value"
+    return [rgba(getattr(item, field)) or (0.0,) * 4 for item in attribute.data]

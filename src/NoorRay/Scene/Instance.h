@@ -47,6 +47,8 @@ struct Instance {
     float random = 0.0f;
     //! The values that the materials read by slot; the device pads the instances to one length.
     std::vector<Core::float4> attributes;
+    //! The world transforms at evenly spaced times over the shutter for motion blur, or none for an instance that keeps transform.
+    std::vector<Core::Transform> motion;
 };
 
 }

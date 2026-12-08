@@ -12,13 +12,14 @@
 #include "NoorRay/Materials/Graph.h"
 #include "NoorRay/Materials/NodeTree.h"
 #include "NoorRay/Materials/Program.h"
+#include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Scene/MeshTopology.h"
 #include "NoorRay/Scene/Scene.h"
 
 namespace NoorRay::Format {
 
 inline constexpr std::array<char, 4> fileMagic{'N', 'R', 'S', 'C'};
-inline constexpr std::uint32_t fileVersion = 1;
+inline constexpr std::uint32_t fileVersion = 7;
 
 //! The start of a scene file. The scene follows it, then the frame area, the shared objects and the animation directory.
 struct FileHeader {
@@ -133,6 +134,12 @@ template <>
 inline constexpr auto lastValue<Materials::NodePropertyKind> = Materials::NodePropertyKind::Texture;
 template <>
 inline constexpr auto lastValue<AnimationTarget> = AnimationTarget::Volume;
+template <>
+inline constexpr auto lastValue<Render::Denoiser> = Render::Denoiser::OpenDlssRr;
+template <>
+inline constexpr auto lastValue<Render::GaussianShading> = Render::GaussianShading::Scattering;
+template <>
+inline constexpr auto lastValue<Render::Reuse> = Render::Reuse::Pt;
 
 template <class T, class Object>
 concept Of = std::same_as<std::remove_const_t<T>, Object>;
@@ -149,7 +156,7 @@ void transfer(auto& archive, Of<Scene::Texture> auto& texture) {
 }
 
 void transfer(auto& archive, Of<Scene::MaterialTexture> auto& texture) {
-    archive(texture.texture, texture.wrap, texture.filter, texture.uvSet, texture.channel, texture.transform);
+    archive(texture.texture, texture.wrap, texture.filter, texture.uvSet, texture.channel, texture.transform, texture.associated);
 }
 
 void transfer(auto& archive, Of<Scene::Material> auto& material) {
@@ -184,7 +191,7 @@ void transfer(auto& archive, Of<Scene::Instance> auto& instance) {
 void transfer(auto& archive, Of<Scene::Light> auto& light) {
     archive(light.name, light.type, light.transform, light.color, light.power, light.radius, light.width, light.height, light.spotAngle, light.spotBlend,
             light.angle, light.falloffPower, light.falloffSmooth, light.castsShadow, light.maxBounces, light.hidden, light.visibleToCamera, light.spread,
-            light.graph, light.graphParameters, light.graphTextures, light.nodeTree, light.lightMask);
+            light.softFalloff, light.usesMis, light.normalized, light.graph, light.graphParameters, light.graphTextures, light.nodeTree, light.lightMask);
 }
 
 void transfer(auto& archive, Of<Scene::GaussianCloud> auto& cloud) {
@@ -207,6 +214,14 @@ void transfer(auto& archive, Of<Scene::Environment> auto& environment) {
     archive(environment.texture, environment.color, environment.strength, environment.rotation, environment.visibleToCamera, environment.opaque,
             environment.sampled, environment.hidden, environment.filter, environment.graph, environment.graphParameters, environment.graphTextures,
             environment.nodeTree);
+}
+
+//! The render settings of the add-on that wrote the file, so the app and the command line tool render the scene as Blender does.
+void transfer(auto& archive, Of<Render::RenderOptions> auto& options) {
+    archive(options.samples, options.denoiser, options.temporal, options.finalRender, options.maxBounces, options.volumeBounces, options.transparentBounces,
+            options.diffuseBounces, options.glossyBounces, options.transmissionBounces, options.filterGlossy, options.exposure, options.clampDirect,
+            options.clampIndirect, options.filterWidth, options.adaptiveThreshold, options.adaptiveMinSamples, options.lightTree, options.gaussianShading,
+            options.seed, options.reuse, options.radianceCache, options.renderScale);
 }
 
 void transfer(auto& archive, Of<Materials::GraphParameter> auto& parameter) {

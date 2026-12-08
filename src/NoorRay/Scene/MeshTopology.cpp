@@ -42,12 +42,7 @@ std::expected<void, Core::Error> MeshTopology::open(const NormalSource source, s
     tangentUvs.clear();
     if (mesh.tangents.empty())
         return {};
-    tangentUvs.resize(mesh.uvs[0].size());
-    for (std::size_t index = 0; index < tangentUvs.size(); ++index) {
-        const std::uint32_t packed = mesh.uvs[0][index];
-        tangentUvs[index] = {Core::fromHalf(Core::half{static_cast<std::uint16_t>(packed & 0xFFFFu)}),
-                             Core::fromHalf(Core::half{static_cast<std::uint16_t>(packed >> 16)})};
-    }
+    tangentUvs = mesh.uvs[0];
     return {};
 }
 

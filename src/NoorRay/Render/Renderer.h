@@ -13,7 +13,6 @@
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Gpu/CameraBuffers.h"
 #include "NoorRay/Gpu/GpuScene.h"
-#include "NoorRay/Render/Denoise/Relax.h"
 #include "NoorRay/Render/GpuProfiler.h"
 #include "NoorRay/Render/PipelineCache.h"
 #include "NoorRay/Render/Raster/GaussianSplats.h"
@@ -21,7 +20,6 @@
 #include "NoorRay/Render/Raster/VisibilityBuffer.h"
 #include "NoorRay/Render/RendererSettings.h"
 #include "NoorRay/Render/Upscale/DlssRr.h"
-#include "NoorRay/Render/Upscale/Fsr.h"
 #include "NoorRay/Render/Wavefront/WavefrontPathTracer.h"
 #include "NoorRay/Scene/Camera.h"
 
@@ -36,9 +34,7 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void setSettings(const RendererSettings& changed);
     void restartAccumulation() { restartPending = true; }
-    //! Motion blur accumulates the steps of the shutter interval, so a scene change then keeps the film.
-    void setAccumulatesChanges(const bool accumulates) { accumulatesChanges = accumulates; }
-    //! A camera cut: RELAX, FSR and DLSS-RR drop their history at the next frame.
+    //! A camera cut: DLSS-RR drops their history at the next frame.
     void resetHistory() { historyPending = true; }
     //! Each traced frame also writes its linear display output to this storage image of display size, which another API shares; null stops it.
     void setSharedOutput(const NoorRHI::Image* image) { sharedOutput = image; }
@@ -50,50 +46,61 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> record(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const Scene::Camera& camera);
 
     const RendererSettings& getSettings() const { return settings; }
-    //! The settings of the last frame after validation, which accumulate while a realtime view converges.
+    //! The settings of the last frame after validation.
     const RendererSettings& getFrameSettings() const { return frameSettings; }
-    //! True while a realtime view stands still and accumulates.
+    //! True while a realtime view stands still and averages its final images.
     bool isConverging() const { return converging; }
+    //! The mean of the final images of a still view, or the denoised film of a final render, at display size; null when the last frame shows a single image.
+    const NoorRHI::Buffer<NoorRHI::float4>* getStillMean() const { return stillFrames == 0 ? nullptr : &stillMean; }
     const std::shared_ptr<PipelineCache>& getPipelines() const { return pipelines; }
     const NoorRHI::Image& getDisplay() const { return display; }
     const Targets& getTargets() const { return pathTracer.getTargets(); }
     std::uint32_t getWidth() const { return display.getWidth(); }
     std::uint32_t getHeight() const { return display.getHeight(); }
-    //! The film resolution, below the display resolution while FSR upscales.
+    //! The display size of the last resize, which the next record opens while a film is open.
+    std::uint32_t getRequestedWidth() const { return pendingDisplay ? (*pendingDisplay)[0] : display.getWidth(); }
+    std::uint32_t getRequestedHeight() const { return pendingDisplay ? (*pendingDisplay)[1] : display.getHeight(); }
+    //! The film resolution, below the display resolution while DLSS-RR upscales.
     std::uint32_t getRenderWidth() const { return pathTracer.getTargets().getWidth(); }
     std::uint32_t getRenderHeight() const { return pathTracer.getTargets().getHeight(); }
     //! The DLSS-RR inputs, output and call values of the last frame.
     const DlssRr& getDlssRr() const { return dlssRr; }
     //! The camera of the last rendered frame.
     const Shaders::CameraRecord& getCameraRecord() const { return lastCamera; }
-    //! FSR writes an image, so the readback of the linear display output goes through this copy to a buffer of display size.
+    //! DLSS-RR writes an image, so the readback of the linear display output goes through this copy to a buffer of display size.
     [[nodiscard]] std::expected<void, Core::Error> recordUpscaledCopy(NoorRHI::CommandList& list, NoorRHI::Buffer<NoorRHI::float4>& destination);
+    //! Packs a storage image of RGBA floats into half floats, top row first.
+    [[nodiscard]] std::expected<void, Core::Error> recordPackedCopy(NoorRHI::CommandList& list, const NoorRHI::Image& image,
+                                                                    NoorRHI::Buffer<NoorRHI::uint2>& destination);
     //! The accumulated samples, or the realtime frames since the last change when the renderer does not accumulate.
     std::uint32_t getSampleCount() const { return frameSettings.accumulate ? pathTracer.getAccumulatedFrames() : realtimeFrames; }
     //! True when accumulation reached the sample limit; later frames only refresh the display.
     bool isComplete() const;
-    //! A final render with NRD denoises its film once, in the frame that reaches the sample limit; this denoises a film that stopped before it.
+    //! A final render with DLSS-RR denoises its film once, in the frame that reaches the sample limit; this denoises a film that stopped before it.
     [[nodiscard]] std::expected<void, Core::Error> recordFilmDenoise(NoorRHI::CommandList& list);
     //! What still compiles in the background and what the frames show until it is ready; empty when nothing does.
     std::string getCompileNotice() const;
 
 private:
-    [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool fog, bool splatsGaussians);
+    [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool splatsGaussians);
     [[nodiscard]] std::expected<void, Core::Error> openDisplay();
     //! Frees every image and buffer of the film size.
     void closeFilm();
-    enum class DenoisePass { Prepare, Gather, Composite, Blend };
-    //! An accumulation with NRD gathers the split of each frame and denoises the film once at the end, as Cycles does.
-    bool denoisesFilm(const RendererSettings& frame) const { return frame.accumulate && !converging && frame.denoiser == Denoiser::Nrd; }
+    enum class DenoisePass { Prepare, Gather, Composite };
+    //! An accumulation with DLSS-RR gathers the guides of each frame and denoises the film once at the end, as Cycles does.
+    bool denoisesFilm(const RendererSettings& frame) const { return frame.accumulate && frame.denoiser != Denoiser::Off; }
     [[nodiscard]] std::expected<void, Core::Error> recordLightingClear(NoorRHI::CommandList& list);
-    [[nodiscard]] std::expected<void, Core::Error> recordFilmPasses(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrame> frame);
-    [[nodiscard]] std::expected<void, Core::Error> recordDenoise(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrame> frame,
+    [[nodiscard]] std::expected<void, Core::Error> recordDenoise(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrameData> frame,
                                                                  const RendererSettings& settings, DenoisePass pass);
-    //! The image that FSR or DLSS-RR resolves, or null when the frame has no temporal resolve.
+    //! The image that DLSS-RR resolves, or null when the frame has no temporal resolve.
     const NoorRHI::Image* getResolved(const RendererSettings& frame) const;
-    //! Copies the image that FSR resolved to the shared output.
+    //! Copies the image that DLSS-RR resolved to the shared output.
     [[nodiscard]] std::expected<void, Core::Error> recordSharedCopy(NoorRHI::CommandList& list, const NoorRHI::Image& resolved);
-    [[nodiscard]] std::expected<void, Core::Error> recordPost(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrame> frame,
+    //! Runs DLSS-RR once on the accumulated film and puts its image into the still mean.
+    [[nodiscard]] std::expected<void, Core::Error> recordFilmReconstruct(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrameData> frame);
+    //! Adds the resolved image, or the film without one, to the still mean.
+    [[nodiscard]] std::expected<void, Core::Error> recordStillMean(NoorRHI::CommandList& list, const NoorRHI::Image* resolved);
+    [[nodiscard]] std::expected<void, Core::Error> recordPost(NoorRHI::CommandList& list, NoorRHI::Ptr<Shaders::WavefrontFrameData> frame,
                                                               const RendererSettings& settings, NoorRHI::float2 jitter);
 
     NoorRHI::Device* device = nullptr;
@@ -101,10 +108,12 @@ private:
     RendererSettings frameSettings;
     bool restartPending = true;
     bool sceneBaking = false;
-    bool accumulatesChanges = false;
     //! The last frame with a change of the image, from which a realtime view waits stillSettle before it converges.
     std::chrono::steady_clock::time_point lastChange;
     bool converging = false;
+    NoorRHI::Buffer<NoorRHI::float4> stillMean;
+    //! The final images that stillMean holds; zero while the view moves.
+    std::uint32_t stillFrames = 0;
     WavefrontPathTracer pathTracer;
     VisibilityBuffer visibility;
     GaussianSplats splats;
@@ -118,19 +127,16 @@ private:
     NoorRHI::Image display;
     //! The display size that the next record opens.
     std::optional<std::array<std::uint32_t, 2>> pendingDisplay;
-    Relax relax;
-    //! True while the film output holds the denoised film; the next traced frame clears it.
+    //! True while the still mean holds the denoised film; the next traced frame clears it.
     bool filmDenoised = false;
-    bool volumes = false;
-    Fsr fsr;
     DlssRr dlssRr;
-    //! Set for each DLSS-RR runtime that failed; RELAX takes its place until the denoiser setting changes, so the view keeps rendering.
+    //! Set for each DLSS-RR runtime that failed; the frames go without a denoiser until the denoiser setting changes, so the view keeps rendering.
     bool dlssRrFailed = false;
-    //! The camera of the previous frame, for the motion of FSR.
+    //! The camera of the previous frame, for the motion of DLSS-RR.
     NoorRHI::Buffer<Shaders::CameraRecord> previousCamera;
     Shaders::CameraRecord lastCamera{};
     bool hasLastCamera = false;
-    //! RELAX, FSR and DLSS-RR drop their history after a resize, a settings change or a camera cut; a camera move keeps it.
+    //! DLSS-RR drops its history after a resize, a settings change or a camera cut; a camera move keeps it.
     bool historyPending = true;
     std::chrono::steady_clock::time_point lastFrame;
     std::uint32_t frameIndex = 0;

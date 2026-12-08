@@ -24,7 +24,7 @@ float srgbToLinear(const float value) {
 constexpr std::uint32_t minBakeWidth = 2048;
 constexpr std::uint32_t maxBakeWidth = 8192;
 
-constexpr std::array rayInputs{Materials::GraphInput::IsCameraRay,   Materials::GraphInput::IsDiffuseRay, Materials::GraphInput::RayDepth,
+constexpr std::array rayInputs{Materials::GraphInput::IsCameraRay,  Materials::GraphInput::IsDiffuseRay, Materials::GraphInput::RayDepth,
                                Materials::GraphInput::DiffuseDepth, Materials::GraphInput::IsGlossyRay,  Materials::GraphInput::IsTransmissionRay};
 
 Core::float3 unpackRgb9e5(const std::uint32_t packed) {
@@ -82,13 +82,14 @@ std::expected<void, Core::Error> EnvironmentBuffers::takeMap(NoorRHI::Device& de
         std::memcpy(baked.data.data() + index * sizeof(texel), &texel, sizeof(texel));
     }
     target = {};
-    if (auto opened = Core::check(target.open(device, {.width = side, .height = side / 2, .format = baked.format, .name = "World"})); !opened)
+    if (auto opened = Core::check(
+            target.open(device, {.width = side, .height = side / 2, .format = baked.format, .usage = NoorRHI::ImageUsage::Bindless, .name = "World"}));
+        !opened)
         return opened;
     return Core::check(target.upload(baked.data));
 }
 
-std::expected<void, Core::Error> EnvironmentBuffers::bake(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures,
-                                                           GraphBakes& bakes) {
+std::expected<void, Core::Error> EnvironmentBuffers::bake(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures, GraphBakes& bakes) {
     const Scene::Environment& environment = scene.getEnvironment();
     if (!environment.graph) {
         baked = {};
@@ -135,7 +136,7 @@ std::expected<void, Core::Error> EnvironmentBuffers::bake(NoorRHI::Device& devic
 }
 
 std::expected<void, Core::Error> EnvironmentBuffers::update(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures,
-                                                             GraphBakes& bakes) {
+                                                            GraphBakes& bakes) {
     const Scene::Environment& environment = scene.getEnvironment();
     color = environment.color;
     strength = environment.strength;
@@ -183,7 +184,7 @@ std::expected<void, Core::Error> EnvironmentBuffers::update(NoorRHI::Device& dev
     return uploadValues<Shaders::AliasEntry>(device, alias, table);
 }
 
-void EnvironmentBuffers::fill(Shaders::SceneRecord& record) const {
+void EnvironmentBuffers::fill(Shaders::SceneData& record) const {
     record.environmentAlias = alias.getPtr();
     record.environment = {texture.value, sampler.value, width, height};
     record.environmentCamera = {cameraImage ? cameraImage.getSampledHandle().value : 0, sampler.value};

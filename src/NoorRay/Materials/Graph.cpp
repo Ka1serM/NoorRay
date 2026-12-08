@@ -43,14 +43,36 @@ constexpr std::array<GraphFunctionInfo, graphFunctionCount> functionInfos{{
     {"graphInstanceAttribute", {1}, 4},
     {"graphParametric", {3}, 3},
     {"graphWireframe", {3, 1}, 1},
+    {"graphMeshUv", {1, 3}, 2},
 }};
 
 constexpr std::array<GraphInputLayout, graphInputCount> inputLayouts{{
-    {0, 0, 3},  {1, 0, 3},  {2, 0, 3},  {3, 0, 4},  {4, 0, 3},  {5, 0, 2},  {5, 2, 2},  {6, 0, 2},  {6, 2, 2},  {7, 0, 4},  {11, 0, 3}, {12, 0, 3}, {1, 3, 1},
-    {4, 3, 1},  {11, 3, 1}, {12, 3, 1}, {9, 0, 3},  {10, 0, 3}, {8, 0, 4},  {13, 0, 3}, {13, 3, 1}, {14, 0, 3}, {15, 0, 3}, {16, 0, 3}, {17, 0, 4}, {18, 0, 4},
-    {19, 0, 4}, {20, 0, 4}, {21, 0, 4}, {22, 0, 4}, {23, 0, 4}, {24, 0, 4}, {25, 0, 4}, {26, 0, 4}, {27, 0, 1}, {27, 1, 1}, {27, 2, 1}, {27, 3, 1}, {28, 0, 1},
-    {28, 1, 1}, {28, 2, 1}, {28, 3, 1}, {29, 0, 1}, {29, 1, 1}, {29, 2, 1}, {29, 3, 1}, {30, 0, 4}, {31, 0, 1}, {31, 1, 1}, {31, 2, 1},
+    {0, 0, 3},  {1, 0, 3},  {2, 0, 3},  {3, 0, 4},  {4, 0, 3},  {5, 0, 2},  {5, 2, 2},  {6, 0, 2},  {6, 2, 2},  {7, 0, 4},  {11, 0, 3},
+    {12, 0, 3}, {1, 3, 1},  {4, 3, 1},  {11, 3, 1}, {12, 3, 1}, {9, 0, 3},  {10, 0, 3}, {8, 0, 4},  {13, 0, 3}, {13, 3, 1}, {14, 0, 3},
+    {15, 0, 3}, {16, 0, 3}, {17, 0, 4}, {18, 0, 4}, {19, 0, 4}, {20, 0, 4}, {21, 0, 4}, {22, 0, 4}, {23, 0, 4}, {24, 0, 4}, {25, 0, 4},
+    {26, 0, 4}, {27, 0, 1}, {27, 1, 1}, {27, 2, 1}, {27, 3, 1}, {28, 0, 1}, {28, 1, 1}, {28, 2, 1}, {28, 3, 1}, {29, 0, 1}, {29, 1, 1},
+    {29, 2, 1}, {29, 3, 1}, {30, 0, 4}, {31, 0, 1}, {31, 1, 1}, {31, 2, 1}, {32, 0, 2}, {32, 2, 2}, {33, 0, 2}, {33, 2, 2},
 }};
+
+//! The Blackbody of the shaders (graphBlackbody), so a constant temperature folds to the same color on the CPU.
+Values blackbody(const float temperature) {
+    const float t = std::clamp(temperature, 1667.0f, 25000.0f);
+    const float u = 1000.0f / t;
+    const float x =
+        t <= 4000.0f ? ((-0.2661239f * u - 0.2343589f) * u + 0.8776956f) * u + 0.17991f : ((-3.0258469f * u + 2.1070379f) * u + 0.2226347f) * u + 0.24039f;
+    float y = ((3.081758f * x - 5.8733867f) * x + 3.75112997f) * x - 0.37001483f;
+    if (t <= 2222.0f)
+        y = ((-1.1063814f * x - 1.3481102f) * x + 2.18555832f) * x - 0.20219683f;
+    else if (t <= 4000.0f)
+        y = ((-0.9549476f * x - 1.37418593f) * x + 2.09137015f) * x - 0.16748867f;
+    const float cieX = x / y;
+    const float cieZ = (1.0f - x - y) / y;
+    const float r = std::max(3.2404542f * cieX - 1.5371385f - 0.4985314f * cieZ, 0.0f);
+    const float g = std::max(-0.969266f * cieX + 1.8760108f + 0.041556f * cieZ, 0.0f);
+    const float b = std::max(0.0556434f * cieX - 0.2040259f + 1.0572252f * cieZ, 0.0f);
+    const float scale = 1.0f / std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 1e-6f);
+    return {r * scale, g * scale, b * scale, 0.0f};
+}
 
 bool isElementWise(const GraphOp op) {
     return (op >= GraphOp::Add && op <= GraphOp::Select) || op == GraphOp::Clamp || op == GraphOp::Mix || op == GraphOp::Smoothstep || op == GraphOp::MulAdd;
@@ -406,9 +428,12 @@ std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, co
             values[index] = combined;
             break;
         }
+        case GraphOp::Call:
+            if (static_cast<GraphFunction>(instruction.index) == GraphFunction::Blackbody)
+                values[index] = blackbody(component(0, 0));
+            break;
         case GraphOp::Input:
         case GraphOp::Texture:
-        case GraphOp::Call:
         case GraphOp::Reflect:
         case GraphOp::Refract:
         case GraphOp::FaceForward:
@@ -422,6 +447,289 @@ std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, co
         return std::nullopt;
     const Values& result = *values[value];
     return Core::float4{result[0], result[1], result[2], result[3]};
+}
+
+namespace {
+
+struct Interval {
+    float low;
+    float high;
+};
+
+constexpr Interval unbounded{-std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
+
+Interval checked(const Interval range) {
+    return std::isnan(range.low) || std::isnan(range.high) ? unbounded : range;
+}
+
+Interval exact(const float value) {
+    return checked({value, value});
+}
+
+bool isExactly(const Interval range, const float value) {
+    return range.low == value && range.high == value;
+}
+
+Interval hull(const Interval a, const Interval b) {
+    return {std::min(a.low, b.low), std::max(a.high, b.high)};
+}
+
+Interval add(const Interval a, const Interval b) {
+    return checked({a.low + b.low, a.high + b.high});
+}
+
+Interval sub(const Interval a, const Interval b) {
+    return checked({a.low - b.high, a.high - b.low});
+}
+
+Interval mul(const Interval a, const Interval b) {
+    if (isExactly(a, 0.0f) || isExactly(b, 0.0f))
+        return {0.0f, 0.0f};
+    const std::array products{a.low * b.low, a.low * b.high, a.high * b.low, a.high * b.high};
+    if (std::ranges::any_of(products, [](const float value) { return std::isnan(value); }))
+        return unbounded;
+    return {std::ranges::min(products), std::ranges::max(products)};
+}
+
+Interval div(const Interval a, const Interval b) {
+    if (b.low <= 0.0f && b.high >= 0.0f)
+        return unbounded;
+    return mul(a, {1.0f / b.high, 1.0f / b.low});
+}
+
+Interval minimum(const Interval a, const Interval b) {
+    return {std::min(a.low, b.low), std::min(a.high, b.high)};
+}
+
+Interval maximum(const Interval a, const Interval b) {
+    return {std::max(a.low, b.low), std::max(a.high, b.high)};
+}
+
+//! A function that does not decrease maps the bounds to the bounds.
+template <class Function>
+Interval rising(const Interval a, const Function& function) {
+    return checked({function(a.low), function(a.high)});
+}
+
+Interval evaluateRangeUnary(const GraphOp op, const Interval a) {
+    switch (op) {
+    case GraphOp::Abs:
+        if (a.low >= 0.0f)
+            return a;
+        if (a.high <= 0.0f)
+            return {-a.high, -a.low};
+        return {0.0f, std::max(-a.low, a.high)};
+    case GraphOp::Floor:
+    case GraphOp::Ceil:
+    case GraphOp::Round:
+    case GraphOp::Trunc:
+    case GraphOp::Sign:
+    case GraphOp::Sqrt:
+    case GraphOp::Exp:
+    case GraphOp::Tanh:
+    case GraphOp::Atan:
+    case GraphOp::Asin:
+        return rising(a, [op](const float x) { return evaluateUnary(op, x); });
+    case GraphOp::Acos:
+        return checked({evaluateUnary(op, a.high), evaluateUnary(op, a.low)});
+    case GraphOp::Log:
+        return a.low > 0.0f ? rising(a, [](const float x) { return std::log(x); }) : unbounded;
+    case GraphOp::Fract:
+        return {0.0f, 1.0f};
+    case GraphOp::Sin:
+    case GraphOp::Cos:
+        return {-1.0f, 1.0f};
+    default:
+        return unbounded;
+    }
+}
+
+Interval evaluateRangeOperation(const GraphOp op, const Interval a, const Interval b, const Interval c) {
+    switch (op) {
+    case GraphOp::Add:
+        return add(a, b);
+    case GraphOp::Sub:
+        return sub(a, b);
+    case GraphOp::Mul:
+        return mul(a, b);
+    case GraphOp::Div:
+        return div(a, b);
+    case GraphOp::Min:
+        return minimum(a, b);
+    case GraphOp::Max:
+        return maximum(a, b);
+    case GraphOp::Pow:
+        if (isExactly(b, 1.0f))
+            return a;
+        if (a.low >= 0.0f && b.low == b.high && b.low >= 0.0f)
+            return rising(a, [&](const float x) { return std::pow(x, b.low); });
+        return unbounded;
+    case GraphOp::Less:
+        return a.high < b.low ? Interval{1.0f, 1.0f} : a.low >= b.high ? Interval{0.0f, 0.0f} : Interval{0.0f, 1.0f};
+    case GraphOp::Greater:
+        return a.low > b.high ? Interval{1.0f, 1.0f} : a.high <= b.low ? Interval{0.0f, 0.0f} : Interval{0.0f, 1.0f};
+    case GraphOp::Select:
+        return a.low > 0.5f ? b : a.high <= 0.5f ? c : hull(b, c);
+    case GraphOp::Clamp:
+        return minimum(maximum(a, minimum(b, c)), maximum(b, c));
+    case GraphOp::Mix:
+        if (isExactly(c, 0.0f))
+            return a;
+        if (isExactly(c, 1.0f))
+            return b;
+        if (c.low >= 0.0f && c.high <= 1.0f)
+            return hull(a, b);
+        return add(a, mul(sub(b, a), c));
+    case GraphOp::Smoothstep:
+        return {0.0f, 1.0f};
+    case GraphOp::MulAdd:
+        return add(mul(a, b), c);
+    default:
+        return evaluateRangeUnary(op, a);
+    }
+}
+
+}
+
+GraphRange Graph::evaluateRange(const std::uint32_t value, const std::span<const Core::float4> parameters, const GraphRangeInputs& known) const {
+    using Intervals = std::array<Interval, 4>;
+    const auto toIntervals = [](const GraphRange& range) {
+        return Intervals{checked({range.low.x, range.high.x}), checked({range.low.y, range.high.y}), checked({range.low.z, range.high.z}),
+                         checked({range.low.w, range.high.w})};
+    };
+    std::vector<Intervals> values(value + 1, Intervals{unbounded, unbounded, unbounded, unbounded});
+    for (std::uint32_t index = 0; index <= value; ++index) {
+        const GraphInstruction& instruction = source.instructions[index];
+        const std::span<const std::uint32_t> inputs = operands(instruction);
+        Intervals& result = values[index];
+        const auto component = [&](const std::size_t operand, const std::size_t at) {
+            if (operand >= inputs.size())
+                return unbounded;
+            return source.instructions[inputs[operand]].width == 1 ? values[inputs[operand]][0] : values[inputs[operand]][at];
+        };
+        switch (instruction.op) {
+        case GraphOp::Constant:
+            for (std::size_t at = 0; at < instruction.width; ++at)
+                result[at] = exact(source.constants[instruction.index + at]);
+            break;
+        case GraphOp::Parameter:
+            if (instruction.index < parameters.size()) {
+                const Core::float4& parameter = parameters[instruction.index];
+                result = {exact(parameter.x), exact(parameter.y), exact(parameter.z), exact(parameter.w)};
+            }
+            break;
+        case GraphOp::Texture:
+            if (instruction.index < known.textures.size())
+                result = toIntervals(known.textures[instruction.index]);
+            break;
+        case GraphOp::Input:
+            if (static_cast<GraphInput>(instruction.index) == GraphInput::Backfacing)
+                result[0] = known.backfacing ? exact(*known.backfacing) : Interval{0.0f, 1.0f};
+            break;
+        case GraphOp::Call: {
+            //! The device pads the attributes of each instance with zeros to one length.
+            const Interval slot = component(0, 0);
+            if (static_cast<GraphFunction>(instruction.index) != GraphFunction::InstanceAttribute || !known.knowsInstance || slot.low != slot.high
+                || slot.low < 0.0f)
+                break;
+            const auto at = static_cast<std::size_t>(slot.low);
+            const Core::float4 attribute = at < known.attributes.size() ? known.attributes[at] : Core::float4{0.0f, 0.0f, 0.0f, 0.0f};
+            result = {exact(attribute.x), exact(attribute.y), exact(attribute.z), exact(attribute.w)};
+            break;
+        }
+        case GraphOp::Extract:
+            result[0] = values[inputs[0]][instruction.index];
+            break;
+        case GraphOp::Combine: {
+            std::size_t at = 0;
+            for (const std::uint32_t input : inputs)
+                for (std::size_t part = 0; part < source.instructions[input].width && at < result.size(); ++part)
+                    result[at++] = values[input][part];
+            break;
+        }
+        case GraphOp::Dot: {
+            Interval sum{0.0f, 0.0f};
+            for (std::size_t at = 0; at < source.instructions[inputs[0]].width; ++at)
+                sum = add(sum, mul(component(0, at), component(1, at)));
+            result[0] = sum;
+            break;
+        }
+        default:
+            if (isElementWise(instruction.op))
+                for (std::size_t at = 0; at < instruction.width; ++at)
+                    result[at] = evaluateRangeOperation(instruction.op, component(0, at), component(1, at), component(2, at));
+            break;
+        }
+    }
+    const Intervals& result = values[value];
+    return {{result[0].low, result[1].low, result[2].low, result[3].low}, {result[0].high, result[1].high, result[2].high, result[3].high}};
+}
+
+std::optional<float> Graph::evaluateUniformComponent(const std::uint32_t value, const std::uint32_t component,
+                                                     const std::span<const Core::float4> parameters) const {
+    const GraphInstruction& instruction = source.instructions[value];
+    const std::span<const std::uint32_t> inputs = operands(instruction);
+    const auto operand = [&](const std::size_t at) {
+        return evaluateUniformComponent(inputs[at], source.instructions[inputs[at]].width == 1 ? 0u : component, parameters);
+    };
+    switch (instruction.op) {
+    case GraphOp::Constant:
+        return source.constants[instruction.index + std::min(component, instruction.width - 1u)];
+    case GraphOp::Parameter:
+        if (instruction.index >= parameters.size())
+            return std::nullopt;
+        return std::array{parameters[instruction.index].x, parameters[instruction.index].y, parameters[instruction.index].z,
+                          parameters[instruction.index].w}[component];
+    case GraphOp::Extract:
+        return evaluateUniformComponent(inputs[0], instruction.index, parameters);
+    case GraphOp::Combine: {
+        std::uint32_t at = component;
+        for (const std::uint32_t input : inputs) {
+            if (at < source.instructions[input].width)
+                return evaluateUniformComponent(input, at, parameters);
+            at -= source.instructions[input].width;
+        }
+        return std::nullopt;
+    }
+    case GraphOp::Mul: {
+        const std::optional<float> a = operand(0);
+        const std::optional<float> b = operand(1);
+        if ((a && *a == 0.0f) || (b && *b == 0.0f))
+            return 0.0f;
+        return a && b ? std::optional<float>(*a * *b) : std::nullopt;
+    }
+    case GraphOp::MulAdd: {
+        const std::optional<float> a = operand(0);
+        const std::optional<float> b = operand(1);
+        const std::optional<float> c = operand(2);
+        if (!c)
+            return std::nullopt;
+        if ((a && *a == 0.0f) || (b && *b == 0.0f))
+            return c;
+        return a && b ? std::optional<float>(*a * *b + *c) : std::nullopt;
+    }
+    case GraphOp::Mix:
+    case GraphOp::Select: {
+        const std::size_t first = instruction.op == GraphOp::Mix ? 0 : 1;
+        const std::optional<float> a = operand(first);
+        const std::optional<float> b = operand(first + 1);
+        if (a && b && *a == *b)
+            return a;
+        break;
+    }
+    default:
+        break;
+    }
+    if (!isElementWise(instruction.op))
+        return std::nullopt;
+    std::array<float, 3> known{};
+    for (std::size_t at = 0; at < inputs.size(); ++at) {
+        const std::optional<float> input = operand(at);
+        if (!input)
+            return std::nullopt;
+        known[at] = *input;
+    }
+    return evaluateOperation(instruction.op, 1, inputs.size(), 1, [&](const std::size_t at, std::size_t) { return known[at]; })[0];
 }
 
 bool Graph::reads(const GraphOutput output, const GraphInput input) const {
@@ -585,6 +893,7 @@ std::uint32_t GraphBuilder::resize(const std::uint32_t value, const std::uint8_t
     if (current == target)
         return value;
     std::vector<std::uint32_t> parts;
+    parts.reserve(target);
     for (std::uint8_t component = 0; component < target; ++component)
         parts.push_back(current == 1 ? value : (component < current ? extract(value, component) : constant(fill)));
     return combine(parts);
@@ -621,6 +930,7 @@ std::uint32_t GraphBuilder::fold(const GraphOp op, const std::uint8_t resultSize
     if (resultSize == 4)
         return constant(Core::float4{result[0], result[1], result[2], result[3]});
     std::vector<std::uint32_t> parts;
+    parts.reserve(resultSize);
     for (std::size_t at = 0; at < resultSize; ++at)
         parts.push_back(constant(result[at]));
     return combine(parts);

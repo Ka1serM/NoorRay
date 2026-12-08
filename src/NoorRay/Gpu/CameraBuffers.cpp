@@ -15,6 +15,17 @@ void writeRows(Core::float4 (&rows)[3], const Core::Transform& transform) {
         rows[row] = {transform.rows[row][0], transform.rows[row][1], transform.rows[row][2], transform.rows[row][3]};
 }
 
+//! The camera transform without its scale, as Cycles clears it, so that camera space has world units.
+Core::Transform withoutScale(Core::Transform transform) {
+    for (int column = 0; column < 3; ++column) {
+        const float length = Core::length(transform.getColumn(column));
+        if (length > 0.0f)
+            for (int row = 0; row < 3; ++row)
+                transform.rows[row][column] /= length;
+    }
+    return transform;
+}
+
 struct Ray {
     Core::float3 origin;
     Core::float3 direction;
@@ -115,15 +126,16 @@ std::expected<void, Core::Error> CameraBuffers::update(NoorRHI::Device& device, 
     const float focal = camera.getFocalLength();
 
     record = {};
-    writeRows(record.cameraToWorld, camera.transform);
-    writeRows(record.worldToCamera, camera.transform.inverse());
-    writeRows(record.previousCameraToWorld, camera.previousTransform);
-    writeRows(record.previousWorldToCamera, camera.previousTransform.inverse());
+    const Core::Transform transform = withoutScale(camera.transform);
+    const Core::Transform previousTransform = withoutScale(camera.previousTransform);
+    writeRows(record.cameraToWorld, transform);
+    writeRows(record.worldToCamera, transform.inverse());
+    writeRows(record.previousCameraToWorld, previousTransform);
+    writeRows(record.previousWorldToCamera, previousTransform.inverse());
     record.sensor = {sensorWidth, sensorHeight, offsetX, offsetY};
     const float spread = std::atan(sensorHeight / (focal * float(std::max(height, 1u))));
     record.projection = {focal, orthographicHeight, camera.focusDistance, spread};
-    record.aperture = {camera.type == Scene::CameraType::Orthographic ? 0.0f : camera.getApertureRadius(), float(camera.blades), camera.apertureRotation,
-                       1.0f / std::max(camera.apertureRatio, 1e-3f)};
+    record.aperture = {camera.getApertureRadius(), float(camera.blades), camera.apertureRotation, 1.0f / std::max(camera.apertureRatio, 1e-3f)};
     record.clip = {camera.near, camera.far, orthographicHeight / float(std::max(height, 1u)), 0.0f};
     record.panorama[0] = {camera.panorama[0], camera.panorama[1], camera.panorama[2], camera.panorama[3]};
     record.panorama[1] = {camera.panorama[4], camera.panorama[5], camera.panorama[6], camera.panorama[7]};

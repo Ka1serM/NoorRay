@@ -1,6 +1,8 @@
 #include "NoorRay/Gpu/AccelerationStructures.h"
 
+#include <algorithm>
 #include <span>
+#include <utility>
 
 #include "NoorRHI/Device/Device.h"
 #include "NoorRay/Gpu/MeshBuffers.h"
@@ -22,6 +24,13 @@ std::uint8_t AccelerationStructures::getMask(const Scene::InstanceFlags flags) {
     return static_cast<std::uint8_t>(mask);
 }
 
+void AccelerationStructures::setInstanceFlags(std::vector<std::uint8_t> flags) {
+    if (flags == instanceFlags)
+        return;
+    instanceFlags = std::move(flags);
+    instanceSetChanged = true;
+}
+
 std::expected<void, Core::Error> AccelerationStructures::build(NoorRHI::Device& device, const Scene::Scene& scene, MeshBuffers& meshes) {
     bool blasChanged = false;
     for (std::uint32_t index = 0; index < meshes.getCount(); ++index) {
@@ -32,9 +41,14 @@ std::expected<void, Core::Error> AccelerationStructures::build(NoorRHI::Device& 
             mesh.blas = {};
             continue;
         }
+        if (mesh.blasRefit && !mesh.blasStale && mesh.blas && !mesh.deforms) {
+            mesh.deforms = true;
+            mesh.blasStale = true;
+        }
         if (mesh.blasStale || !mesh.blas) {
             const NoorRHI::TriangleGeometry geometry{mesh.positions.getPtr(), mesh.indices.getPtr(), source.getTriangleCount(), 3 * sizeof(float), mesh.opaque};
-            if (auto result = mesh.blas.build(device, std::span(&geometry, 1), NoorRHI::BuildMode::Dynamic); !result)
+            const NoorRHI::BuildMode mode = mesh.deforms ? NoorRHI::BuildMode::Dynamic : NoorRHI::BuildMode::Static;
+            if (auto result = mesh.blas.build(device, std::span(&geometry, 1), mode); !result)
                 return Core::fail(Core::ErrorCode::Gpu, "BLAS of mesh '" + source.name + "': " + result.error().message);
             blasChanged = true;
         } else if (mesh.blasRefit) {
@@ -54,7 +68,9 @@ std::expected<void, Core::Error> AccelerationStructures::build(NoorRHI::Device& 
         const Scene::Instance& instance = sceneInstances[index];
         const std::uint32_t mesh = scene.getMeshes().denseIndex(instance.mesh);
         if (mesh < meshes.getCount() && meshes.getMesh(mesh).blas)
-            instances.push_back({&meshes.getMesh(mesh).blas, instance.transform.toMatrix(), index, 0, getMask(instance.flags)});
+            instances.push_back({&meshes.getMesh(mesh).blas, (index < motionTransforms.size() ? motionTransforms[index] : instance.transform).toMatrix(), index,
+                                 0, getMask(instance.flags),
+                                 index < instanceFlags.size() ? instanceFlags[index] : static_cast<std::uint8_t>(NoorRHI::instanceNoCull)});
     }
     if (instances.empty()) {
         tlas = {};

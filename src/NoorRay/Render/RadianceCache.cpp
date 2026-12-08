@@ -10,8 +10,7 @@ namespace {
 
 //! SHaRC's baseline: 2^22 entries of 40 bytes.
 constexpr std::uint32_t capacity = 1u << 22;
-//! The first bounce depth that may end in the cache, counting the primary vertex as 1: the vertex after the first indirect bounce, so two BSDF bounces blur its
-//! voxels.
+//! The first depth that may end in the cache, with the primary vertex at 1: the vertex after the first indirect bounce, so two bounces blur its voxels.
 constexpr std::uint32_t endDepth = 3;
 //! One update path per 5x5 pixels, about 4% of the pixels, as SHaRC proposes.
 constexpr std::uint32_t updateStride = 5;

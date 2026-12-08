@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <span>
 
 #include "NoorRHI/Core/Types.h"
 
@@ -151,6 +152,9 @@ struct Transform {
     float4x4 toMatrix() const;
     bool operator==(const Transform&) const = default;
 };
+
+//! The transform at time in [0, 1] between even keys: translation and polar scale blend, the rotation turns the short way, as Cycles.
+Transform interpolateMotion(std::span<const Transform> keys, float time);
 
 float4x4 multiply(const float4x4& a, const float4x4& b);
 float4x4 inverse(const float4x4& m);

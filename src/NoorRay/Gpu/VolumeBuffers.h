@@ -35,14 +35,25 @@ private:
         VolumeGrid device;
         bool used = false;
     };
+    //! The last grid of a volume that finished baking, with the shape that it was baked for.
+    struct Shown {
+        std::uint64_t hash = 0;
+        Core::Bounds bounds;
+        Core::uint3 resolution;
+        Core::uint3 maskResolution;
+        bool emission = false;
+        bool mask = false;
+    };
 
     [[nodiscard]] std::expected<void, Core::Error> updateGraphCode(std::span<const Scene::Volume> volumes);
-    //! Null while the grid still bakes.
+    //! Null while the grid still bakes; hash gets the key of the grid in grids.
     [[nodiscard]] std::expected<const VolumeGrid*, Core::Error> getGrid(NoorRHI::Device& device, const Scene::Volume& volume, GraphBakes& bakes,
-                                                                        const TextureTable& textures);
+                                                                        const TextureTable& textures, std::uint64_t& hash);
 
     //! The device grids by the hash of their graph and grid or of their file densities; a grid no volume uses at an update goes.
     std::unordered_map<std::uint64_t, Grid> grids;
+    //! By volume handle: while a changed density graph bakes, as in each frame of an animation, the volume keeps its last grid.
+    std::unordered_map<std::uint64_t, Shown> shown;
     NoorRHI::Buffer<Shaders::VolumeRecord> records;
     bool exactDensity = false;
     bool baking = false;

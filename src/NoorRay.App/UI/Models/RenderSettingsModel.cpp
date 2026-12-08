@@ -10,16 +10,13 @@ void bind(Rml::DataModelConstructor& model, RenderSettingsModel& state) {
     fields.RegisterMember("openDlssRrBuilt", &RenderSettingsModel::openDlssRrBuilt);
     fields.RegisterMember("maxFrames", &RenderSettingsModel::maxFrames);
     fields.RegisterMember("lightTree", &RenderSettingsModel::lightTree);
-    fields.RegisterMember("visibilityCache", &RenderSettingsModel::visibilityCache);
     fields.RegisterMember("gaussianShading", &RenderSettingsModel::gaussianShading);
     fields.RegisterMember("gaussianTracingBuilt", &RenderSettingsModel::gaussianTracingBuilt);
     fields.RegisterMember("seed", &RenderSettingsModel::seed);
     fields.RegisterMember("temporal", &RenderSettingsModel::temporal);
     fields.RegisterMember("reuse", &RenderSettingsModel::reuse);
     fields.RegisterMember("radianceCache", &RenderSettingsModel::radianceCache);
-    fields.RegisterMember("upscale", &RenderSettingsModel::upscale);
     fields.RegisterMember("upscaleQuality", &RenderSettingsModel::upscaleQuality);
-    fields.RegisterMember("sharpness", &RenderSettingsModel::sharpness);
     fields.RegisterMember("maxBounces", &RenderSettingsModel::maxBounces);
     fields.RegisterMember("diffuseBounces", &RenderSettingsModel::diffuseBounces);
     fields.RegisterMember("glossyBounces", &RenderSettingsModel::glossyBounces);

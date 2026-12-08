@@ -21,7 +21,7 @@ public:
     static constexpr std::uint32_t maxWidth = 1024;
 
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures, GraphBakes& bakes);
-    void fill(Shaders::SceneRecord& record) const;
+    void fill(Shaders::SceneData& record) const;
     //! The mean radiance over the sphere, for the selection probability against the lights.
     float getAverageLuminance() const { return averageLuminance; }
     std::uint32_t getHidden() const { return hidden; }

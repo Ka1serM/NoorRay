@@ -26,7 +26,7 @@ float3 loadPosition(MeshRecord mesh, uint vertex) {
     return float3(positions[0], positions[1], positions[2]);
 }
 
-float2 loadUv(Ptr<uint> stream, uint vertex) { return isNull(stream) ? float2(0.0, 0.0) : unpackHalf2(stream[vertex]); }
+float2 loadUv(Ptr<float2> stream, uint vertex) { return isNull(stream) ? float2(0.0, 0.0) : stream[vertex]; }
 
 float2 interpolate(float2 a, float2 b, float2 c, float3 weights) { return a * weights.x + b * weights.y + c * weights.z; }
 float3 interpolate(float3 a, float3 b, float3 c, float3 weights) { return a * weights.x + b * weights.y + c * weights.z; }
@@ -146,14 +146,14 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
         const float3 t = transformVector(instance.objectToWorld, interpolate(t0.xyz, t1.xyz, t2.xyz, weights));
         tangent = float4(safeNormalize(t - normal * dot(normal, t)), t0.w * mirror);
     } else {
-        const float2 uv0 = loadUv(mesh.uv0, uvElements.x);
-        const float2 duv1 = loadUv(mesh.uv0, uvElements.y) - uv0;
-        const float2 duv2 = loadUv(mesh.uv0, uvElements.z) - uv0;
+        const float2 uv0 = loadUv(mesh.uvs[0], uvElements.x);
+        const float2 duv1 = loadUv(mesh.uvs[0], uvElements.y) - uv0;
+        const float2 duv2 = loadUv(mesh.uvs[0], uvElements.z) - uv0;
         const float uvDeterminant = duv1.x * duv2.y - duv1.y * duv2.x;
         float3 t = abs(uvDeterminant) > 1e-12 ? (e1 * duv2.y - e2 * duv1.y) / uvDeterminant : makeFrame(normal).tangent;
         t = t - normal * dot(normal, t);
         //! The sign 0 tells a normal map that the mesh has no UV map.
-        tangent = float4(dot(t, t) > 1e-20 ? normalize(t) : makeFrame(normal).tangent, isNull(mesh.uv0) ? 0.0 : uvDeterminant < 0.0 ? -1.0 : 1.0);
+        tangent = float4(dot(t, t) > 1e-20 ? normalize(t) : makeFrame(normal).tangent, isNull(mesh.uvs[0]) ? 0.0 : uvDeterminant < 0.0 ? -1.0 : 1.0);
     }
 
     float3 dPdx;
@@ -173,16 +173,13 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
     context.tangent = tangent;
     context.incoming = float4(-direction, distance);
 
-    float2 uvs[4];
-    uvs[0] = float2(0.0, 0.0);
-    uvs[1] = float2(0.0, 0.0);
-    uvs[2] = float2(0.0, 0.0);
-    uvs[3] = float2(0.0, 0.0);
+    float2 uvs[meshUvSets];
     float2 uvGradientX = float2(0.0, 0.0);
     float2 uvGradientY = float2(0.0, 0.0);
     [unroll]
-    for (uint set = 0; set < 4; ++set) {
-        const Ptr<uint> stream = set == 0 ? mesh.uv0 : (set == 1 ? mesh.uv1 : (set == 2 ? mesh.uv2 : mesh.uv3));
+    for (uint set = 0; set < meshUvSets; ++set) {
+        uvs[set] = float2(0.0, 0.0);
+        const Ptr<float2> stream = mesh.uvs[set];
         if (isNull(stream))
             continue;
         const float2 a = loadUv(stream, uvElements.x);
@@ -196,6 +193,8 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
     }
     context.uv01 = float4(uvs[0], uvs[1]);
     context.uv23 = float4(uvs[2], uvs[3]);
+    context.uv45 = float4(uvs[4], uvs[5]);
+    context.uv67 = float4(uvs[6], uvs[7]);
     context.uvGradients = float4(uvGradientX, uvGradientY);
 
     context.color = float4(1.0, 1.0, 1.0, 1.0);

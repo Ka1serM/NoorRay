@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -42,14 +43,11 @@ struct Options {
     std::uint32_t samples = 64;
     std::uint32_t width = 1280;
     std::uint32_t height = 720;
-    //! --reuse off|di|pt picks no reuse, ReSTIR DI or ReSTIR PT.
-    NoorRay::Render::Reuse reuse = NoorRay::Render::Reuse::Off;
-    //! --gaussians off|emissive|scattering leaves the Gaussians out of the rays, shows their colour, or lights them.
-    NoorRay::Render::GaussianShading gaussianShading = NoorRay::Render::GaussianShading::Emissive;
-    bool denoise = true;
-    //! --upscale renders at half size for FSR.
-    bool upscale = false;
-    //! --no-temporal keeps each frame apart, so it excludes --upscale.
+    //! --reuse off|di|pt picks no reuse, ReSTIR DI or ReSTIR PT; without it the render settings of the scene file pick, else ReSTIR PT.
+    std::optional<NoorRay::Render::Reuse> reuse;
+    //! --gaussians off|emissive|scattering leaves the Gaussians out of the rays, shows their colour, or lights them; the scene file picks without it.
+    std::optional<NoorRay::Render::GaussianShading> gaussianShading;
+    //! --no-temporal keeps each frame apart, so it excludes --open-dlss-rr.
     bool temporal = true;
     //! --no-cache turns the SHaRC radiance cache off.
     bool cache = true;
@@ -58,25 +56,24 @@ struct Options {
     bool profile = false;
     std::optional<std::uint32_t> depth;
     std::optional<std::uint32_t> pool;
-    //! --scale S renders at S times the output size and implies --upscale, or scales --open-dlss-rr.
+    //! --scale S renders --open-dlss-rr at S times the output size.
     std::optional<float> scale;
-    //! --open-dlss-rr renders at half size for OpenDLSS-RR, which replaces NRD and FSR.
+    //! --open-dlss-rr renders realtime frames at half size for OpenDLSS-RR, which denoises and upscales them.
     bool dlssRr = false;
     //! --open-dlss-rr-dump D implies --open-dlss-rr and writes the inputs and output of each of the samples frames as a fixture in D.
     std::optional<std::filesystem::path> dlssRrDump;
     //! --exact-volumes runs the volume density graphs at each point instead of their sparse grids.
     bool exactVolumes = false;
-    //! --clamp C scales each indirect sample down to a component sum of C, as Cycles' indirect clamp does; 0 turns it off.
-    float clamp = 0.0f;
+    //! --clamp C scales each indirect sample down to a component sum of C, as Cycles' indirect clamp does; 0 turns it off, and the scene file picks without it.
+    std::optional<float> clamp;
     //! With --frames, each # run in the output name becomes the zero-padded frame number.
     std::optional<FrameRange> frames;
 };
 
-constexpr std::string_view usage =
-    "Usage: noorray <scene> <output.exr> [samples [width height]] [--reuse off|di|pt] [--gaussians off|emissive|scattering] [--no-denoise] [--upscale] "
-    "[--no-temporal] [--no-cache] [--timings | --profile] [--depth N] [--pool N] [--scale S] [--clamp C] [--exact-volumes]\n"
-    "       [--frames N | --frames A-B] [--open-dlss-rr] [--open-dlss-rr-dump folder]\n"
-    "       noorray --previews <scene> <folder>";
+constexpr std::string_view usage = "Usage: noorray <scene> <output.exr> [samples [width height]] [--reuse off|di|pt] [--gaussians off|emissive|scattering] "
+                                   "[--no-temporal] [--no-cache] [--timings | --profile] [--depth N] [--pool N] [--scale S] [--clamp C] [--exact-volumes]\n"
+                                   "       [--frames N | --frames A-B] [--open-dlss-rr] [--open-dlss-rr-dump folder]\n"
+                                   "       noorray --previews <scene> <folder>";
 
 std::expected<std::uint32_t, Error> parseNumber(const std::string_view text) {
     std::uint32_t value = 0;
@@ -151,10 +148,6 @@ std::expected<Options, Error> parseOptions(const std::span<char*> arguments) {
                 return NoorRay::Core::fail(ErrorCode::InvalidArgument, "--gaussians needs off, emissive or scattering: " + std::string(text));
             continue;
         }
-        if (argument == "--no-denoise") {
-            options.denoise = false;
-            continue;
-        }
         if (argument == "--no-temporal") {
             options.temporal = false;
             continue;
@@ -203,10 +196,6 @@ std::expected<Options, Error> parseOptions(const std::span<char*> arguments) {
             options.clamp = value;
             continue;
         }
-        if (argument == "--upscale") {
-            options.upscale = true;
-            continue;
-        }
         if (argument != "--frames") {
             positional.push_back(argument);
             continue;
@@ -218,12 +207,11 @@ std::expected<Options, Error> parseOptions(const std::span<char*> arguments) {
             return std::unexpected(frames.error());
         options.frames = *frames;
     }
-    options.upscale = options.upscale || (options.scale && !options.dlssRr);
-    if (options.upscale && !options.temporal)
-        return NoorRay::Core::fail(ErrorCode::InvalidArgument, "--upscale needs temporal history, so it cannot go with --no-temporal");
-    if (options.dlssRr && (options.upscale || !options.temporal || !options.denoise))
-        return NoorRay::Core::fail(ErrorCode::InvalidArgument, "--open-dlss-rr denoises and upscales with temporal history, so it cannot go with --upscale, "
-                                                               "--no-temporal or --no-denoise");
+    if (options.scale && !options.dlssRr)
+        return NoorRay::Core::fail(ErrorCode::InvalidArgument, "--scale sets the render size of --open-dlss-rr, so it needs it");
+    if (options.dlssRr && !options.temporal)
+        return NoorRay::Core::fail(ErrorCode::InvalidArgument,
+                                   "--open-dlss-rr denoises and upscales with temporal history, so it cannot go with --no-temporal");
     if (positional.size() != 2 && positional.size() != 3 && positional.size() != 5)
         return NoorRay::Core::fail(ErrorCode::InvalidArgument, std::string(usage));
     options.scene = positional[0];
@@ -249,13 +237,13 @@ std::expected<Options, Error> parseOptions(const std::span<char*> arguments) {
     return options;
 }
 
-//! A realtime frame samples each pixel once, so only FSR or DLSS-RR anti-aliases it; without them the CLI accumulates, as a final render does.
+//! A realtime frame samples each pixel once, so only DLSS-RR anti-aliases it; without them the CLI accumulates, as a final render does.
 bool rendersRealtime(const Options& options) {
-    return options.upscale || options.dlssRr || std::getenv("NR_RT") != nullptr;
+    return options.dlssRr || std::getenv("NR_RT") != nullptr;
 }
 
 bool resolvesTemporally(const Options& options) {
-    return (options.upscale || options.dlssRr) && options.temporal;
+    return options.dlssRr && options.temporal;
 }
 
 std::expected<void, Error> submitFrame(NoorRHI::Device& device, NoorRHI::CommandList&& list) {
@@ -270,9 +258,9 @@ std::size_t steadyFrame(const std::uint32_t frames) {
     return frames / 4;
 }
 
-void printTimings(const std::vector<double>& times, const NoorRay::Render::GpuProfiler& profiler) {
+void printTimings(const std::vector<double>& times, const std::vector<double>& records, const NoorRay::Render::GpuProfiler& profiler) {
     for (std::size_t index = 0; index < times.size(); ++index)
-        std::printf("frame %zu: %.2f ms\n", index, times[index]);
+        std::printf("frame %zu: %.2f ms, record %.2f ms on the CPU\n", index, times[index], index < records.size() ? records[index] : 0.0);
     const double frames = std::max(profiler.getFrameCount(), 1u);
     for (const NoorRay::Render::GpuProfiler::Total& total : profiler.getTotals())
         std::printf("  %-28s %8.3f ms %6.1f calls per frame\n", total.name.c_str(), total.milliseconds / frames, total.calls / frames);
@@ -354,7 +342,7 @@ std::expected<void, Error> renderPreviews(const Options& options) {
     }
     const std::uint32_t size = NoorRay::Session::MaterialPreviews::defaultSize;
     for (std::uint32_t i = 0; i < films.size(); ++i) {
-        if (!films[i].getBackend())
+        if (!films[i])
             continue;
         auto pixels = NoorRay::Core::check(films[i].read());
         if (!pixels)
@@ -378,6 +366,7 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
         if (auto opened = NoorRay::Core::check(query.open(device)); !opened)
             return opened;
     std::vector<double> times;
+    std::vector<double> records;
     NoorRay::Cli::DlssRrFixture fixture;
     if (options.dlssRrDump)
         if (auto opened = fixture.open(*options.dlssRrDump); !opened)
@@ -389,13 +378,18 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
         session.getRenderer().setProfiler(&profiler);
     }
     do {
+        if (auto updated = session.update(); !updated)
+            return updated;
         NoorRHI::CommandList list(device);
         if (options.timings)
             list.beginTimestamp(query);
+        const auto started = std::chrono::steady_clock::now();
         if (auto recorded = session.record(list); !recorded)
             return recorded;
-        if (options.timings)
+        if (options.timings) {
+            records.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
             list.endTimestamp(query);
+        }
         if (auto submitted = submitFrame(device, std::move(list)); !submitted)
             return submitted;
         if (options.dlssRrDump)
@@ -414,7 +408,7 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
         if (auto closed = fixture.close(session.getRenderer().getDlssRr()); !closed)
             return closed;
     if (options.timings)
-        printTimings(times, profiler);
+        printTimings(times, records, profiler);
     NoorRHI::CommandList list(device);
     NoorRHI::Buffer<NoorRHI::float4> upscaled;
     if (resolvesTemporally(options)) {
@@ -423,7 +417,9 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
         if (auto copied = session.getRenderer().recordUpscaledCopy(list, upscaled); !copied)
             return copied;
     }
-    list.download(resolvesTemporally(options) ? upscaled : session.getRenderer().getTargets().getOutput(), readback);
+    //! The denoised film of an accumulation with DLSS-RR is in the still mean.
+    const NoorRHI::Buffer<NoorRHI::float4>* still = session.getRenderer().getStillMean();
+    list.download(resolvesTemporally(options) ? upscaled : still ? *still : session.getRenderer().getTargets().getOutput(), readback);
     if (auto submitted = submitFrame(device, std::move(list)); !submitted)
         return submitted;
     auto pixels = NoorRay::Core::check(readback.read());
@@ -447,28 +443,34 @@ std::expected<void, Error> render(const Options& options) {
     const NoorRay::Format::Animation& animation = session.getAnimation();
     if (options.frames && animation.isEmpty())
         return NoorRay::Core::fail(ErrorCode::InvalidArgument, "--frames needs an animated scene");
+    //! A scene file from the add-on keeps its render settings, the light paths of Cycles among them, so the tool renders as Blender; flags override them.
+    const std::optional<NoorRay::Render::RenderOptions>& stored = session.getSceneOptions();
     NoorRay::Render::RendererSettings settings = NoorRay::Render::RendererSettings::pathTraced();
+    if (stored) {
+        NoorRay::Render::RenderOptions scene = *stored;
+        scene.samples = options.samples;
+        scene.finalRender = !rendersRealtime(options);
+        settings = scene.toRendererSettings();
+    }
     settings.maxSamples = options.samples;
     settings.wavefront.compilesInBackground = false;
-    settings.reuse = options.reuse;
-    settings.wavefront.gaussianShading = options.gaussianShading;
-    settings.denoiser = options.dlssRr    ? NoorRay::Render::Denoiser::OpenDlssRr
-                        : options.denoise ? NoorRay::Render::Denoiser::Nrd
-                                          : NoorRay::Render::Denoiser::Off;
+    settings.reuse = options.reuse.value_or(stored ? stored->reuse : NoorRay::Render::Reuse::Pt);
+    settings.wavefront.gaussianShading = options.gaussianShading.value_or(stored ? stored->gaussianShading : NoorRay::Render::GaussianShading::Emissive);
+    settings.denoiser = options.dlssRr ? NoorRay::Render::Denoiser::OpenDlssRr : NoorRay::Render::Denoiser::Off;
     //! A realtime run renders samples frames and keeps the last; any other run accumulates samples per pixel at once, without the settle of a viewport.
     settings.accumulate = !rendersRealtime(options);
     settings.convergesWhenStill = false;
     settings.temporal = options.temporal;
-    settings.radianceCache = options.cache;
+    settings.radianceCache = options.cache && (!stored || stored->radianceCache);
     if (const char* tree = std::getenv("NR_TREE"))
         settings.wavefront.lightTreeDepth = std::atoi(tree);
-    settings.wavefront.indirectClamp = options.clamp;
+    if (options.clamp || !stored)
+        settings.wavefront.indirectClamp = options.clamp.value_or(0.0f);
     if (options.depth)
         settings.wavefront.maxDepth = *options.depth;
     if (options.pool)
         settings.wavefront.poolCapacity = *options.pool;
-    settings.upscaler = resolvesTemporally(options) && !options.dlssRr ? NoorRay::Render::Upscaler::Fsr : NoorRay::Render::Upscaler::Off;
-    settings.renderScale = options.scale.value_or(options.upscale || options.dlssRr ? 0.5f : 1.0f);
+    settings.renderScale = options.scale.value_or(options.dlssRr ? 0.5f : 1.0f);
     session.getRenderer().setSettings(settings);
     session.setExactVolumeDensity(options.exactVolumes);
     NoorRHI::Readback<NoorRHI::float4> readback;

@@ -108,8 +108,7 @@ std::expected<void, Core::Error> MeshDisplacement::openPipelines(NoorRHI::Device
     return {};
 }
 
-std::expected<void, Core::Error> MeshDisplacement::prepare(NoorRHI::Device& device, const Scene::Mesh& mesh, const Materials::Program* program,
-                                                           Entry& entry) {
+std::expected<void, Core::Error> MeshDisplacement::prepare(NoorRHI::Device& device, const Scene::Mesh& mesh, const Materials::Program* program, Entry& entry) {
     const Scene::MeshTopology& topology = *mesh.topology;
     const std::span<const std::string> names = program ? std::span<const std::string>(program->getAttributes()) : std::span<const std::string>();
     const std::uint32_t vertexCount = mesh.getVertexCount();
@@ -276,7 +275,7 @@ std::expected<void, Core::Error> MeshDisplacement::updateGraphs(NoorRHI::Device&
         if (auto result = uploadValues<Shaders::MaterialTextureRecord>(device, pass.textures, textureRecords, false); !result)
             return result;
         const auto uv = [&](const std::uint32_t set) {
-            return (mesh.uvAliases >> set & 1u) != 0 ? getPointer(gpu.uvs[0]) : mesh.uvs[set].empty() ? NoorRHI::Ptr<std::uint32_t>{} : gpu.uvs[set].getPtr();
+            return (mesh.uvAliases >> set & 1u) != 0 ? getPointer(gpu.uvs[0]) : mesh.uvs[set].empty() ? NoorRHI::Ptr<Core::float2>{} : gpu.uvs[set].getPtr();
         };
         const auto bit = [](const Scene::MeshDomain domain, const std::uint32_t value) { return domain == Scene::MeshDomain::Corner ? value : 0u; };
         Shaders::DisplacementGraphRecord values{};
@@ -285,10 +284,8 @@ std::expected<void, Core::Error> MeshDisplacement::updateGraphs(NoorRHI::Device&
         values.textures = pass.textures.getPtr();
         values.points = pass.points.getPtr();
         values.normals = pass.normals.getPtr();
-        values.uv0 = uv(0);
-        values.uv1 = uv(1);
-        values.uv2 = uv(2);
-        values.uv3 = uv(3);
+        for (std::uint32_t set = 0; set < Scene::shadedUvSets; ++set)
+            values.uvs[set] = uv(set);
         values.colors = mesh.colors.empty() ? NoorRHI::Ptr<std::uint32_t>{} : gpu.colors.getPtr();
         values.pointCount = pass.pointCount;
         values.cornerStreams = bit(mesh.uvDomain, Shaders::meshCornerUvs) | bit(mesh.tangentDomain, Shaders::meshCornerTangents)

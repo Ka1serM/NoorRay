@@ -31,8 +31,10 @@ def main():
     start = time.monotonic()
     noorray.set_helpers(helpers)
     try:
+        #! The render settings come with the scene when the add-on is enabled, which registers them.
+        settings = scene.noorray.engine_settings(final=True) if hasattr(scene, "noorray") else None
         warnings = noorray.export_scene(bpy.context.evaluated_depsgraph_get(), os.path.abspath(options.output), approximate=options.approximate,
-                                        frames=(first, last))
+                                        frames=(first, last), options=settings)
     except RuntimeError as error:
         print(f"NoorRay export failed: {error}", file=sys.stderr)
         sys.exit(1)

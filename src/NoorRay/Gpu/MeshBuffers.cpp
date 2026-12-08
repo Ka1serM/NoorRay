@@ -1,5 +1,8 @@
 #include "NoorRay/Gpu/MeshBuffers.h"
 
+#include <algorithm>
+#include <optional>
+#include <span>
 #include <unordered_set>
 
 #include "NoorRay/Gpu/BufferUpload.h"
@@ -50,7 +53,7 @@ std::expected<void, Core::Error> MeshBuffers::upload(NoorRHI::Device& device, co
         return result;
     for (std::size_t set = 0; set < Scene::maxUvSets; ++set)
         if (!mesh.uvs[set].empty())
-            if (auto result = uploadValues<std::uint32_t>(device, gpu.uvs[set], mesh.uvs[set], false); !result)
+            if (auto result = uploadValues<Core::float2>(device, gpu.uvs[set], mesh.uvs[set], false); !result)
                 return result;
     if (!mesh.colors.empty())
         if (auto result = uploadValues<std::uint32_t>(device, gpu.colors, mesh.colors, false); !result)
@@ -140,6 +143,22 @@ std::expected<void, Core::Error> MeshBuffers::update(NoorRHI::Device& device, co
 
 std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& device, const Scene::Scene& scene) {
     const Core::SlotMap<Scene::Mesh>& sceneMeshes = scene.getMeshes();
+    static_assert(Scene::shadedUvSets == Shaders::meshUvSets && Scene::maxUvSets == Shaders::meshUvSets + Shaders::meshMoreUvSets);
+    const auto stream = [](const Scene::Mesh& mesh, const MeshGpu& gpu, const std::size_t set) {
+        return set != 0 && (mesh.uvAliases >> set & 1u) != 0 ? getPointer(gpu.uvs[0], !mesh.uvs[0].empty()) : getPointer(gpu.uvs[set], !mesh.uvs[set].empty());
+    };
+    std::vector<NoorRHI::Ptr<Core::float2>> moreUvValues;
+    std::vector<std::optional<std::size_t>> moreUvOffsets(dense.size());
+    for (std::uint32_t index = 0; index < dense.size(); ++index) {
+        const Scene::Mesh& mesh = sceneMeshes.getValues()[index];
+        if (std::ranges::all_of(std::span(mesh.uvs).subspan(Scene::shadedUvSets), [](const auto& uv) { return uv.empty(); }))
+            continue;
+        moreUvOffsets[index] = moreUvValues.size();
+        for (std::size_t set = Scene::shadedUvSets; set < Scene::maxUvSets; ++set)
+            moreUvValues.push_back(stream(mesh, *dense[index], set));
+    }
+    if (auto result = uploadValues<NoorRHI::Ptr<Core::float2>>(device, moreUvs, moreUvValues); !result)
+        return result;
     std::vector<Shaders::MeshRecord> values(dense.size());
     byteSize = 0;
     for (std::uint32_t index = 0; index < dense.size(); ++index) {
@@ -153,13 +172,9 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
         record.indices = gpu.indices.getPtr();
         record.normals = getPointer(gpu.normals, !mesh.normals.empty());
         record.tangents = getPointer(gpu.tangents, !mesh.tangents.empty());
-        const auto uv = [&](const std::size_t set) {
-            return (mesh.uvAliases >> set & 1u) != 0 ? record.uv0 : getPointer(gpu.uvs[set], !mesh.uvs[set].empty());
-        };
-        record.uv0 = getPointer(gpu.uvs[0], !mesh.uvs[0].empty());
-        record.uv1 = uv(1);
-        record.uv2 = uv(2);
-        record.uv3 = uv(3);
+        for (std::size_t set = 0; set < Scene::shadedUvSets; ++set)
+            record.uvs[set] = stream(mesh, gpu, set);
+        record.moreUvs = moreUvOffsets[index] ? moreUvs.getPtr() + *moreUvOffsets[index] : NoorRHI::Ptr<NoorRHI::Ptr<Core::float2>>{};
         record.colors = getPointer(gpu.colors, !mesh.colors.empty());
         record.triangleMaterials = gpu.triangleMaterials.getPtr();
         record.restPositions = gpu.restPositions;
@@ -172,7 +187,7 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
                                | corner(mesh.uvDomain, Shaders::meshCornerUvs) | corner(mesh.colorDomain, Shaders::meshCornerColors);
         byteSize += getBytes(gpu.positions) + getBytes(gpu.indices) + getBytes(gpu.normals) + getBytes(gpu.tangents) + getBytes(gpu.colors)
                     + getBytes(gpu.triangleMaterials);
-        for (const NoorRHI::Buffer<std::uint32_t>& uv : gpu.uvs)
+        for (const NoorRHI::Buffer<Core::float2>& uv : gpu.uvs)
             byteSize += getBytes(uv);
     }
     return uploadValues<Shaders::MeshRecord>(device, records, values);

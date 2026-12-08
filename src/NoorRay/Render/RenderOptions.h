@@ -8,7 +8,7 @@
 
 namespace NoorRay::Render {
 
-//! The quality modes of FSR 3 and DLSS; the render scale of each is in upscaleQualityScales.
+//! The quality modes of DLSS; the render scale of each is in upscaleQualityScales.
 enum class UpscaleQuality : std::uint8_t { Native, Quality, Balanced, Performance, UltraPerformance };
 
 constexpr std::array<float, 5> upscaleQualityScales{1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 3.0f};
@@ -17,7 +17,7 @@ constexpr std::array<float, 5> upscaleQualityScales{1.0f, 1.0f / 1.5f, 1.0f / 1.
 struct RenderOptions {
     //! The accumulated samples of a final render, or the realtime frames of a viewport before it stops; zero renders without a limit.
     std::uint32_t samples = 256;
-    //! NRD (RELAX) denoises the accumulated film; OpenDLSS-RR denoises and upscales frames that it does not accumulate.
+    //! OpenDLSS-RR denoises and upscales frames that it does not accumulate, and denoises the accumulated film once.
     Denoiser denoiser = Denoiser::OpenDlssRr;
     //! False keeps each frame apart: no denoiser history.
     bool temporal = true;
@@ -38,21 +38,20 @@ struct RenderOptions {
     float clampIndirect = 10.0f;
     //! Cycles' Pixel Filter width in pixels.
     float filterWidth = 1.5f;
+    //! Cycles' Noise Threshold of a final render, 0 for none, and the Min Samples of a pixel before it may stop.
+    float adaptiveThreshold = 0.0f;
+    std::uint32_t adaptiveMinSamples = 0;
     //! Cycles' Light Tree; false picks the lights by their power alone.
     bool lightTree = true;
-    //! Learns which lights are occluded where, so that fewer shadow rays miss.
-    bool visibilityCache = true;
     //! Off leaves the Gaussians out of the traced rays; emissive shows their colour; scattering lights them as isotropic scatterers.
     GaussianShading gaussianShading = GaussianShading::Emissive;
     //! Cycles' Seed, with the frame added for an animated seed.
     std::uint32_t seed = 0;
-    //! The realtime settings: ReSTIR DI or PT, the SHaRC radiance cache, and FSR with its sharpness.
-    Reuse reuse = Reuse::Off;
+    //! The realtime settings: ReSTIR DI or PT and the SHaRC radiance cache.
+    Reuse reuse = Reuse::Pt;
     bool radianceCache = true;
-    bool upscale = true;
-    //! The render resolution over the display resolution of FSR and DLSS-RR.
+    //! The render resolution over the display resolution of DLSS-RR.
     float renderScale = upscaleQualityScales[static_cast<std::size_t>(UpscaleQuality::Quality)];
-    float sharpness = 0.2f;
 
     //! The path tracer settings of these options; the display settings stay at their defaults.
     RendererSettings toRendererSettings() const;

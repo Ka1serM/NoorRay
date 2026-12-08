@@ -600,7 +600,11 @@ PrincipledBsdf makePrincipled(BsdfInputs inputs, float3 view, float3 geometricNo
         specularEnergy[i] = bsdf.base.isDelta() ? tintedF0 + (1.0 - tintedF0) * pow(1.0 - cosO, 5.0)
                                                 : lut.dielectricDirectional(bsdf.baseRoughness, cosO, tintedF0);
     }
-    float4 diffuseWeights = specularWeights * saturate(1.0 - specularEnergy) * bsdf.baseColor;
+    bsdf.diffuseColor = saturate(wavelengths.upsample(saturate(inputs.diffuseColor.xyz)));
+    float4 diffuseWeights = specularWeights * saturate(1.0 - specularEnergy) * bsdf.diffuseColor;
+    //! Without reflectance the specular lobe reflects nothing, as for a Diffuse node, so the BSDF skips it.
+    if (bsdf.specularF0 <= 0.0 && bsdf.thinFilmThickness <= 0.0)
+        specularWeights = float4(0.0, 0.0, 0.0, 0.0);
 
     //! A graph picks one closure and weights it by its weight over its probability.
     const float4 closure = wavelengths.upsample(max(inputs.closure.xyz, 0.0));
@@ -612,7 +616,6 @@ PrincipledBsdf makePrincipled(BsdfInputs inputs, float3 view, float3 geometricNo
     diffuseWeights *= closure;
     bsdf.translucent = inputs.closure.w == float(closureTranslucent);
     bsdf.diffuseRoughness = saturate(inputs.sheen.z);
-    bsdf.diffuseColor = bsdf.baseColor;
     bsdf.lobeWeights[lobeSheen] = sheenColor;
     bsdf.lobeWeights[lobeCoat] = coatWeights;
     bsdf.lobeWeights[lobeMetal] = metalWeights;

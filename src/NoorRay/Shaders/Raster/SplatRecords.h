@@ -37,7 +37,7 @@ static const uint splatDispatchCount = 2u;
 
 //! The root arguments of every splat kernel and draw; one sort pass reads keys and values and writes the sorted pair.
 struct SplatArguments {
-    Ptr<SceneRecord> scene;
+    Ptr<SceneData> scene;
     Ptr<CameraRecord> camera;
     //! The depth of each visible splat as float bits until the first pass quantizes it.
     Ptr<uint> keys;

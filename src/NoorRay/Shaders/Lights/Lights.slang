@@ -12,9 +12,9 @@ struct LightSample {
     float distance;
     float3 radiance;
     float pdf;
+    //! The chance that sampleLights picked the light, which pdf takes in already.
+    float selection;
     uint light;
-    //! The first choice of the light tree that led to the light, which the visibility cache learns, or invalidIndex.
-    uint choice;
     bool delta;
 };
 
@@ -24,8 +24,8 @@ LightSample emptyLightSample() {
     sample.distance = 0.0;
     sample.radiance = float3(0.0, 0.0, 0.0);
     sample.pdf = 0.0;
+    sample.selection = 1.0;
     sample.light = invalidIndex;
-    sample.choice = invalidIndex;
     sample.delta = false;
     return sample;
 }
@@ -78,10 +78,25 @@ float3 surfaceTexture(LightRecord light, float2 uv, float3 leaving) {
     return lightTexture(light, (light.linking.z & lightFlagLeavingTexture) != 0 ? sphereUv(light, leaving) : uv);
 }
 
-//! The radiance of the disk of a spot of radius r toward the receiver: the intensity spread over the disk area, with the gobo and the cone seen from the point.
-float3 spotDiskRadiance(LightRecord light, float3 toReceiver) {
+//! The radiance of a point or spot light of radius r toward the receiver: the intensity over the area of a disk of radius r, as Cycles' eval_fac,
+//! with the shader, the gobo and the cone seen from the emitting point.
+float3 shapeRadiance(LightRecord light, float3 toReceiver) {
     const float radius = light.position.w;
-    return light.radiance.xyz * lightTexture(light, spotUv(light, toReceiver)) * (spotMask(light, toReceiver) / (pi * radius * radius));
+    const bool spot = light.meta.x == lightTypeSpot;
+    const float3 shader = lightTexture(light, spot ? spotUv(light, toReceiver) : sphereUv(light, toReceiver));
+    return light.radiance.xyz * shader * ((spot ? spotMask(light, toReceiver) : 1.0) / (pi * radius * radius));
+}
+
+bool isSphereShape(LightRecord light) { return (light.linking.z & lightFlagSphere) != 0; }
+
+//! Whether rays other than camera rays hit the light; else next event estimation alone takes it, at full weight.
+bool lightTakesMis(SceneRecord scene, uint light) { return light >= scene.counts.y || (scene.lights[light].linking.z & lightFlagNoMis) == 0; }
+
+//! The distance to the sphere of radius r around center along a unit direction from origin outside it, or -1.
+float sphereDistance(float3 toCenter, float radius, float3 direction) {
+    const float b = dot(toCenter, direction);
+    const float discriminant = b * b - (dot(toCenter, toCenter) - radius * radius);
+    return discriminant < 0.0 || b <= 0.0 ? -1.0 : b - sqrt(discriminant);
 }
 
 //! The attenuation of a rect or disk light of limited spread for the cosine of the leaving direction: direction.w is the tangent of the half spread.
@@ -89,6 +104,34 @@ float spreadAttenuation(LightRecord light, float cosine) {
     if (light.direction.w <= 0.0)
         return 1.0;
     return max(1.0 - safeSqrt(1.0 - cosine * cosine) / (max(cosine, 1e-6) * light.direction.w), 0.0);
+}
+
+//! The offsets of a rect or disk light with a spread that can light origin, as Cycles' area_light_spread_clamp_light: the square around the spread cone
+//! of origin on the light, so that samples land where the light reaches; false when no point reaches origin.
+bool spreadBounds(LightRecord light, float3 origin, out float2 low, out float2 high) {
+    low = float2(-1.0, -1.0);
+    high = float2(1.0, 1.0);
+    if (light.direction.w <= 0.0)
+        return true;
+    const float3 local = origin - light.position.xyz;
+    const float height = dot(local, light.direction.xyz);
+    if (height <= 0.0)
+        return false;
+    const float2 extents = float2(length(light.tangent.xyz), length(light.bitangent.xyz));
+    const float2 centre = float2(dot(local, light.tangent.xyz), dot(local, light.bitangent.xyz)) / (extents * extents);
+    const float2 reach = height * light.direction.w / extents;
+    low = max(centre - reach, -1.0);
+    high = min(centre + reach, 1.0);
+    return all(high > low);
+}
+
+bool isSpreadClamped(float2 low, float2 high) { return any(low > -1.0) || any(high < 1.0); }
+
+//! The area that a rect or disk light samples between the offsets low and high: all of the light, or the clamped rectangle.
+float spreadArea(LightRecord light, float2 low, float2 high) {
+    if (!isSpreadClamped(low, high))
+        return light.radiance.w;
+    return (high.x - low.x) * length(light.tangent.xyz) * (high.y - low.y) * length(light.bitangent.xyz);
 }
 
 //! offset is the point of a rect or disk light in its half extents, from -1 to 1.
@@ -109,7 +152,125 @@ float lightFalloff(LightRecord light, float distance) {
 //! The light flag of the face of a triangle light that a receiver sees, from the cosine of cross(tangent, bitangent) with the direction to the light.
 uint triangleFace(float facing) { return facing < 0.0 ? lightFlagNoFront : lightFlagNoBack; }
 
-LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
+//! Below this solid angle the spherical samplers lose precision, and near a hemisphere area sampling is as good; the bounds of PBRT-v4.
+static const float sphericalSampleMin = 3e-4;
+static const float sphericalSampleMax = 6.22;
+
+bool sphericalSampled(float solidAngle) { return solidAngle >= sphericalSampleMin && solidAngle <= sphericalSampleMax; }
+
+//! The angle between two unit vectors, exact also near 0 and pi.
+float unitAngle(float3 a, float3 b) {
+    return dot(a, b) < 0.0 ? pi - 2.0 * asin(min(length(a + b) * 0.5, 1.0)) : 2.0 * asin(min(length(b - a) * 0.5, 1.0));
+}
+
+//! A rectangle seen from a point, as Urena et al. 2013: the frame of the rectangle with z away from the point, and its solid angle.
+struct SphericalRect {
+    float3 x;
+    float3 y;
+    float3 z;
+    float4 bounds;
+    float z0;
+    float b0;
+    float b1;
+    float k;
+    float solidAngle;
+};
+
+SphericalRect sphericalRect(float3 origin, float3 corner, float3 ex, float3 ey) {
+    SphericalRect rect;
+    const float width = length(ex);
+    const float height = length(ey);
+    rect.x = ex / width;
+    rect.y = ey / height;
+    rect.z = cross(rect.x, rect.y);
+    rect.solidAngle = 0.0;
+    const float3 toCorner = corner - origin;
+    rect.z0 = dot(toCorner, rect.z);
+    if (rect.z0 > 0.0) {
+        rect.z = -rect.z;
+        rect.z0 = -rect.z0;
+    }
+    rect.bounds.xy = float2(dot(toCorner, rect.x), dot(toCorner, rect.y));
+    rect.bounds.zw = rect.bounds.xy + float2(width, height);
+    if (!(rect.z0 < 0.0) || abs(dot(rect.x, rect.y)) > 1e-3)
+        return rect;
+    const float3 v00 = float3(rect.bounds.x, rect.bounds.y, rect.z0);
+    const float3 v01 = float3(rect.bounds.x, rect.bounds.w, rect.z0);
+    const float3 v10 = float3(rect.bounds.z, rect.bounds.y, rect.z0);
+    const float3 v11 = float3(rect.bounds.z, rect.bounds.w, rect.z0);
+    const float3 n0 = normalize(cross(v00, v10));
+    const float3 n1 = normalize(cross(v10, v11));
+    const float3 n2 = normalize(cross(v11, v01));
+    const float3 n3 = normalize(cross(v01, v00));
+    const float g0 = acos(clamp(-dot(n0, n1), -1.0, 1.0));
+    const float g1 = acos(clamp(-dot(n1, n2), -1.0, 1.0));
+    const float g2 = acos(clamp(-dot(n2, n3), -1.0, 1.0));
+    const float g3 = acos(clamp(-dot(n3, n0), -1.0, 1.0));
+    rect.b0 = n0.z;
+    rect.b1 = n2.z;
+    rect.k = twoPi - g2 - g3;
+    rect.solidAngle = g0 + g1 - rect.k;
+    return rect;
+}
+
+//! The point of the rectangle in a uniformly sampled direction from origin.
+float3 sampleSphericalRect(SphericalRect rect, float3 origin, float2 u) {
+    const float au = u.x * rect.solidAngle + rect.k;
+    const float fu = (cos(au) * rect.b0 - rect.b1) / sin(au);
+    const float cu = clamp((fu > 0.0 ? 1.0 : -1.0) * rsqrt(fu * fu + rect.b0 * rect.b0), -1.0, 1.0);
+    const float xu = clamp(-(cu * rect.z0) / max(sqrt(1.0 - cu * cu), 1e-7), rect.bounds.x, rect.bounds.z);
+    const float d2 = xu * xu + rect.z0 * rect.z0;
+    const float h0 = rect.bounds.y * rsqrt(d2 + rect.bounds.y * rect.bounds.y);
+    const float h1 = rect.bounds.w * rsqrt(d2 + rect.bounds.w * rect.bounds.w);
+    const float hv = h0 + u.y * (h1 - h0);
+    const float yv = hv * hv < 1.0 - 1e-6 ? hv * sqrt(d2) * rsqrt(1.0 - hv * hv) : rect.bounds.w;
+    return origin + xu * rect.x + yv * rect.y + rect.z0 * rect.z;
+}
+
+//! The solid angle of the triangle of the unit directions a, b and c, as Van Oosterom and Strackee 1983.
+float sphericalTriangleArea(float3 a, float3 b, float3 c) { return 2.0 * atan2(abs(dot(a, cross(b, c))), 1.0 + dot(a, b) + dot(b, c) + dot(c, a)); }
+
+//! A uniform direction in the spherical triangle of the unit directions a, b and c, as Arvo 1995 in the form of PBRT-v4.
+float3 sampleSphericalTriangle(float3 a, float3 b, float3 c, float2 u) {
+    const float3 nab = normalize(cross(a, b));
+    const float3 nbc = normalize(cross(b, c));
+    const float3 nca = normalize(cross(c, a));
+    const float alpha = unitAngle(nab, -nca);
+    const float beta = unitAngle(nbc, -nab);
+    const float gamma = unitAngle(nca, -nbc);
+    const float areaPi = lerp(pi, alpha + beta + gamma, u.x);
+    const float cosAlpha = cos(alpha);
+    const float sinAlpha = sin(alpha);
+    const float sinPhi = sin(areaPi) * cosAlpha - cos(areaPi) * sinAlpha;
+    const float cosPhi = cos(areaPi) * cosAlpha + sin(areaPi) * sinAlpha;
+    const float k1 = cosPhi + cosAlpha;
+    const float k2 = sinPhi - sinAlpha * dot(a, b);
+    const float cosB = clamp((k2 + (k2 * cosPhi - k1 * sinPhi) * cosAlpha) / ((k2 * sinPhi + k1 * cosPhi) * sinAlpha), -1.0, 1.0);
+    const float3 cPrime = cosB * a + safeSqrt(1.0 - cosB * cosB) * normalize(c - dot(c, a) * a);
+    const float cosTheta = 1.0 - u.y * (1.0 - dot(cPrime, b));
+    return cosTheta * b + safeSqrt(1.0 - cosTheta * cosTheta) * normalize(cPrime - dot(cPrime, b) * b);
+}
+
+//! The solid angle of a rect or triangle light from origin when sampleLightShape samples it by solid angle, else 0.
+float sphericalSolidAngle(LightRecord light, float3 origin) {
+    if (light.meta.x == lightTypeRect) {
+        if (dot(light.direction.xyz, origin - light.position.xyz) <= 0.0 || light.direction.w > 0.0)
+            return 0.0;
+        const float solidAngle = sphericalRect(origin, light.position.xyz - light.tangent.xyz - light.bitangent.xyz, 2.0 * light.tangent.xyz,
+                                               2.0 * light.bitangent.xyz).solidAngle;
+        return sphericalSampled(solidAngle) ? solidAngle : 0.0;
+    }
+    if (light.meta.x != lightTypeTriangle)
+        return 0.0;
+    const float3 a = normalize(light.position.xyz - origin);
+    const float3 b = normalize(light.position.xyz + light.tangent.xyz - origin);
+    const float3 c = normalize(light.position.xyz + light.bitangent.xyz - origin);
+    const float solidAngle = sphericalTriangleArea(a, b, c);
+    return sphericalSampled(solidAngle) ? solidAngle : 0.0;
+}
+
+//! spherical samples rect and triangle lights by solid angle where sphericalSolidAngle allows it, else by area.
+LightSample sampleLightShape(LightRecord light, float3 origin, float2 u, bool spherical) {
     LightSample sample = emptyLightSample();
     const uint type = light.meta.x;
     switch (type) {
@@ -120,9 +281,19 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
         if (centerSquared <= 0.0)
             return sample;
         const float3 leaving = -toCenter * rsqrt(centerSquared);
-        //! A spot of radius r is a disk that faces the receiver, as Cycles' soft falloff spot, and BSDF rays hit it too, so glossy surfaces take it by MIS.
+        //! A light of radius r is a disk that faces the receiver, as Cycles' Soft Falloff, or a sphere, and BSDF rays hit it too.
         const float radius = light.position.w;
-        const bool area = type == lightTypeSpot && radius > 0.0;
+        const bool area = radius > 0.0;
+        if (area && isSphereShape(light)) {
+            if (centerSquared <= radius * radius)
+                return sample;
+            const float cosThetaMax = safeSqrt(1.0 - radius * radius / centerSquared);
+            sample.direction = makeFrame(-leaving).toWorld(sampleUniformCone(u, cosThetaMax));
+            sample.distance = max(sphereDistance(toCenter, radius, sample.direction), 0.0);
+            sample.radiance = shapeRadiance(light, -sample.direction);
+            sample.pdf = uniformConePdf(cosThetaMax);
+            return sample;
+        }
         const float2 disk = sampleConcentricDisk(u) * radius;
         const float3 toLight = toCenter + (area ? makeFrame(leaving).toWorld(float3(disk, 0.0)) : float3(0.0, 0.0, 0.0));
         const float distanceSquared = dot(toLight, toLight);
@@ -132,7 +303,7 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
         const float3 sampled = -sample.direction;
         if (area) {
             const float cosine = dot(leaving, sampled);
-            sample.radiance = spotDiskRadiance(light, sampled);
+            sample.radiance = shapeRadiance(light, sampled);
             sample.pdf = areaToSolidAngle(1.0 / (pi * radius * radius), distanceSquared, cosine);
             return sample;
         }
@@ -164,8 +335,23 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
     }
     case lightTypeRect:
     case lightTypeDisk: {
-        const float2 offset = type == lightTypeRect ? 2.0 * u - 1.0 : sampleConcentricDisk(u);
-        const float3 point = light.position.xyz + light.tangent.xyz * offset.x + light.bitangent.xyz * offset.y;
+        float2 low;
+        float2 high;
+        if (!spreadBounds(light, origin, low, high))
+            return emptyLightSample();
+        const bool clamped = isSpreadClamped(low, high);
+        const float solidAngle = spherical ? sphericalSolidAngle(light, origin) : 0.0;
+        float2 offset = clamped ? lerp(low, high, u) : type == lightTypeRect ? 2.0 * u - 1.0 : sampleConcentricDisk(u);
+        if (clamped && type == lightTypeDisk && dot(offset, offset) > 1.0)
+            return emptyLightSample();
+        float3 point = light.position.xyz + light.tangent.xyz * offset.x + light.bitangent.xyz * offset.y;
+        if (solidAngle > 0.0) {
+            point = sampleSphericalRect(sphericalRect(origin, light.position.xyz - light.tangent.xyz - light.bitangent.xyz, 2.0 * light.tangent.xyz,
+                                                      2.0 * light.bitangent.xyz), origin, u);
+            const float3 local = point - light.position.xyz;
+            offset = clamp(float2(dot(local, light.tangent.xyz) / dot(light.tangent.xyz, light.tangent.xyz),
+                                  dot(local, light.bitangent.xyz) / dot(light.bitangent.xyz, light.bitangent.xyz)), -1.0, 1.0);
+        }
         const float3 toLight = point - origin;
         const float distanceSquared = dot(toLight, toLight);
         sample.distance = sqrt(distanceSquared);
@@ -174,7 +360,7 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
         if (cosine <= 0.0 || light.radiance.w <= 0.0)
             return emptyLightSample();
         sample.radiance = light.radiance.xyz * surfaceTexture(light, areaUv(offset), -sample.direction) * spreadAttenuation(light, cosine);
-        sample.pdf = areaToSolidAngle(1.0 / light.radiance.w, distanceSquared, cosine);
+        sample.pdf = solidAngle > 0.0 ? 1.0 / solidAngle : areaToSolidAngle(1.0 / spreadArea(light, low, high), distanceSquared, cosine);
         return sample;
     }
     case lightTypeDirectional: {
@@ -193,26 +379,38 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u) {
         return sample;
     }
     default: {
+        const float3 normal = normalize(cross(light.tangent.xyz, light.bitangent.xyz));
+        const float side = dot(normal, light.position.xyz - origin);
+        if (light.radiance.w <= 0.0 || (light.linking.z & triangleFace(side)) != 0)
+            return emptyLightSample();
+        const float solidAngle = spherical ? sphericalSolidAngle(light, origin) : 0.0;
+        if (solidAngle > 0.0) {
+            sample.direction = sampleSphericalTriangle(normalize(light.position.xyz - origin), normalize(light.position.xyz + light.tangent.xyz - origin),
+                                                       normalize(light.position.xyz + light.bitangent.xyz - origin), u);
+            const float facing = dot(normal, sample.direction);
+            if (!(side / facing > 0.0))
+                return emptyLightSample();
+            sample.distance = side / facing;
+            sample.radiance = facing < 0.0 ? light.radiance.xyz : float3(light.position.w, light.tangent.w, light.bitangent.w);
+            sample.pdf = 1.0 / solidAngle;
+            return sample;
+        }
         const float3 b = sampleTriangleBarycentrics(u);
         const float3 point = light.position.xyz + light.tangent.xyz * b.y + light.bitangent.xyz * b.z;
         const float3 toLight = point - origin;
         const float distanceSquared = dot(toLight, toLight);
         sample.distance = sqrt(distanceSquared);
         sample.direction = toLight / sample.distance;
-        const float3 normal = normalize(cross(light.tangent.xyz, light.bitangent.xyz));
         const float facing = dot(normal, sample.direction);
-        const float cosine = abs(facing);
-        if (light.radiance.w <= 0.0 || (light.linking.z & triangleFace(facing)) != 0)
-            return emptyLightSample();
         sample.radiance = facing < 0.0 ? light.radiance.xyz : float3(light.position.w, light.tangent.w, light.bitangent.w);
-        sample.pdf = areaToSolidAngle(1.0 / light.radiance.w, distanceSquared, cosine);
+        sample.pdf = areaToSolidAngle(1.0 / light.radiance.w, distanceSquared, abs(facing));
         return sample;
     }
     }
 }
 
-LightSample sampleLightRecord(LightRecord light, float3 origin, float2 u) {
-    LightSample sample = sampleLightShape(light, origin, u);
+LightSample sampleLightRecord(LightRecord light, float3 origin, float2 u, bool spherical = false) {
+    LightSample sample = sampleLightShape(light, origin, u, spherical);
     if (light.meta.x != lightTypeDirectional && light.meta.x != lightTypeTriangle && ((light.linking.z & lightFalloffMask) != 0 || light.linking.w != 0u))
         sample.radiance *= lightFalloff(light, sample.distance);
     return sample;
@@ -286,22 +484,31 @@ float clusterImportance(SceneRecord scene, LightTreeNode node, float3 position, 
     return node.power.x * sgIntegral(node.axis.w) / (2.0 * radius * radius);
 }
 
-//! The least visibility factor of a first choice, so that a choice that the cache saw occluded keeps a defensive share.
-static const float visibilityFloor = 0.1;
-
-//! The share of the shadow rays of a first choice that arrived in the cell of the receiver, over visibilityFloor; one without a cell or for a new choice.
-float choiceVisibility(ReceiverLobes lobes, uint choice) {
-    if (isNull(lobes.visibility) || choice >= visibilityChoices)
-        return 1.0;
-    const float2 stats = unpackHalf2(lobes.visibility[choice]);
-    return lerp(visibilityFloor, 1.0, (stats.x + 1.0) / (stats.y + 1.0));
+//! The point of the segment of a segment receiver at position nearest to a point.
+float3 nearestSegmentPoint(float3 position, ReceiverLobes lobes, float3 target) {
+    return position + lobes.segmentDirection * clamp(dot(target - position, lobes.segmentDirection), lobes.segmentRange.x, lobes.segmentRange.y);
 }
+
+//! The importance of a cluster for the receiver at position. For a segment, as Cycles' light tree in a volume segment, it is the most that the point
+//! nearest the centre of the cluster or an end of the segment receives, so that a light which the ray passes near takes its share.
+float receivedImportance(SceneRecord scene, LightTreeNode node, float3 position, ReceiverLobes lobes) {
+    if (!lobes.segment)
+        return clusterImportance(scene, node, position, lobes);
+    const float3 start = position + lobes.segmentDirection * lobes.segmentRange.x;
+    const float3 end = position + lobes.segmentDirection * lobes.segmentRange.y;
+    const float ends = max(clusterImportance(scene, node, start, lobes), clusterImportance(scene, node, end, lobes));
+    return max(clusterImportance(scene, node, nearestSegmentPoint(position, lobes, node.mean.xyz), lobes), ends);
+}
+
+//! The first choices of a light set: the environment, then the nodes of the cut of its tree, then its distant lights.
+static const uint lightChoiceEnvironment = 0u;
+static const uint lightChoiceCut = 1u;
+static const uint lightChoiceDistant = lightChoiceCut + lightTreeCutSize;
 
 //! The importance of the distant light at index of a light set as a first choice.
 float distantChoice(SceneRecord scene, uint firstDistant, uint index, ReceiverLobes lobes) {
     const LightTreeNode node = scene.lightNodes[firstDistant + index];
-    const float importance = picksByPower(scene, lobes) ? node.power.x : distantImportance(node, lobes);
-    return importance * choiceVisibility(lobes, visibilityChoiceDistant + index);
+    return picksByPower(scene, lobes) ? node.power.x : distantImportance(node, lobes);
 }
 
 //! The first choice of a light set: the environment, its distant lights or a node of the cut; it keeps no array, because a GPU puts an indexed array in slow memory.
@@ -310,9 +517,8 @@ struct LightTreeTop {
     uint root;
     uint firstDistant;
     uint distantCount;
+    //! The cut of the tree at lightTreeCutDepth.
     uint treeCutCount;
-    //! The cut is the one that the cell of the receiver learned, else the cut of the tree at lightTreeCutDepth.
-    bool learned;
     float environment;
 };
 
@@ -324,22 +530,18 @@ LightTreeTop lightTreeTop(SceneRecord scene, uint set, ReceiverLobes lobes) {
     top.firstDistant = tree.firstDistant;
     top.distantCount = tree.distantCount;
     top.treeCutCount = tree.cutCount;
-    //! A cell that holds no cut, or the cut of another light set, has a first node outside the nodes of this set.
-    top.learned = !isNull(lobes.visibility) && lobes.visibility[visibilityCellCut] - top.root < tree.nodeCount;
     const float response = picksByPower(scene, lobes) ? 1.0 : uniformResponse(lobes);
-    top.environment = scene.environmentParams.y * response * choiceVisibility(lobes, visibilityChoiceEnvironment);
+    top.environment = scene.environmentParams.y * response;
     return top;
 }
 
 //! The number of cut slots that can hold a node.
-uint cutSlots(LightTreeTop top) { return top.learned ? visibilityCutSize : min(top.treeCutCount, visibilityCutSize); }
+uint cutSlots(LightTreeTop top) { return min(top.treeCutCount, lightTreeCutSize); }
 
 //! The cut of LightTreeSet starts after its first four words.
 static const uint lightTreeSetCutWord = 4u;
 
-uint cutNode(SceneRecord scene, LightTreeTop top, ReceiverLobes lobes, uint index) {
-    if (top.learned)
-        return lobes.visibility[visibilityCellCut + index];
+uint cutNode(SceneRecord scene, LightTreeTop top, uint index) {
     if (index >= top.treeCutCount)
         return invalidIndex;
     Ptr<uint> words;
@@ -348,17 +550,17 @@ uint cutNode(SceneRecord scene, LightTreeTop top, ReceiverLobes lobes, uint inde
     return words[top.set * (sizeof(LightTreeSet) / 4) + lightTreeSetCutWord + index];
 }
 
-float cutChoice(SceneRecord scene, uint node, uint index, float3 position, ReceiverLobes lobes) {
-    return clusterImportance(scene, scene.lightNodes[node], position, lobes) * choiceVisibility(lobes, visibilityChoiceCut + index);
+float cutChoice(SceneRecord scene, uint node, float3 position, ReceiverLobes lobes) {
+    return receivedImportance(scene, scene.lightNodes[node], position, lobes);
 }
 
 //! The sum of the importances of all first choices, in the order of the choices.
 float firstChoiceTotal(SceneRecord scene, LightTreeTop top, float3 position, ReceiverLobes lobes) {
     float total = top.environment;
     for (uint index = 0; index < cutSlots(top); ++index) {
-        const uint node = cutNode(scene, top, lobes, index);
+        const uint node = cutNode(scene, top, index);
         if (node != invalidIndex)
-            total += cutChoice(scene, node, index, position, lobes);
+            total += cutChoice(scene, node, position, lobes);
     }
     for (uint index = 0; index < top.distantCount; ++index)
         total += distantChoice(scene, top.firstDistant, index, lobes);
@@ -389,54 +591,35 @@ struct ChoiceStream {
     }
 };
 
-//! The bit of the trail of a light at a depth of its tree.
-uint trailBit(uint2 trail, uint depth) { return ((depth < 32u ? trail.x >> depth : trail.y >> (depth - 32u)) & 1u); }
+//! The share of the bounding sphere of a planar node in the view of the receiver under which its children differ no more than their powers do.
+static const float powerDescentSpread = 0.01;
 
-//! Picks a light for a receiver by the light tree of its set, with the probability in selection and the first choice in choice.
-uint selectLight(SceneRecord scene, uint set, float3 position, LightReceiver receiver, float u, out float selection, out uint choice) {
+//! True when the children of a node are below one plane and far for the lobes of the receiver, so that their power alone splits the node well.
+bool descendsByPower(SceneRecord scene, LightTreeNode node, float3 position, ReceiverLobes lobes) {
+    const float3 toLight = node.mean.xyz - (lobes.segment ? nearestSegmentPoint(position, lobes, node.mean.xyz) : position);
+    const float spread = node.power.y * node.power.y * max(1.0, lobes.glossy * length(lobes.reflection));
+    return spread < powerDescentSpread * dot(toLight, toLight);
+}
+
+//! The way down from a node of the cut to a leaf, with the uniform number v and the probability of the first choice; selection gets the probability of the leaf.
+uint descendLightTree(SceneRecord scene, uint index, float v, float probability, float3 position, ReceiverLobes lobes, out float selection) {
     selection = 0.0;
-    choice = invalidIndex;
-    const ReceiverLobes lobes = prepareReceiver(receiver);
-    const LightTreeTop top = lightTreeTop(scene, set, lobes);
-    ChoiceStream stream;
-    stream.total = 0.0;
-    stream.u = u;
-    stream.weight = 0.0;
-    stream.choice = invalidIndex;
-    stream.node = invalidIndex;
-    stream.add(top.environment, visibilityChoiceEnvironment, environmentLight);
-    for (uint index = 0; index < cutSlots(top); ++index) {
-        const uint node = cutNode(scene, top, lobes, index);
-        if (node != invalidIndex)
-            stream.add(cutChoice(scene, node, index, position, lobes), visibilityChoiceCut + index, node);
-    }
-    for (uint index = 0; index < top.distantCount; ++index)
-        stream.add(distantChoice(scene, top.firstDistant, index, lobes), visibilityChoiceDistant + index, top.firstDistant + index);
-    if (!(stream.total > 0.0) || stream.choice == invalidIndex)
-        return invalidIndex;
-    choice = stream.choice;
-    float probability = stream.weight / stream.total;
-    if (stream.choice == visibilityChoiceEnvironment) {
-        selection = probability;
-        return environmentLight;
-    }
-    if (stream.choice >= visibilityChoiceDistant) {
-        selection = probability;
-        return scene.lightNodes[stream.node].meta.x;
-    }
-    float v = stream.u;
-    uint index = stream.node;
+    bool byPower = picksByPower(scene, lobes);
     for (uint depth = 0; depth < lightTreeMaxDepth; ++depth) {
         const LightTreeNode node = scene.lightNodes[index];
         if ((node.meta.y & lightNodeLeaf) != 0) {
             selection = probability;
             return node.meta.x;
         }
-        const float first = clusterImportance(scene, scene.lightNodes[index + 1], position, lobes);
-        const float sum = first + clusterImportance(scene, scene.lightNodes[node.meta.x], position, lobes);
-        if (!(sum > 0.0))
-            return invalidIndex;
-        const float p = first / sum;
+        float p = asfloat(node.meta.w);
+        byPower = byPower || descendsByPower(scene, node, position, lobes);
+        if (!byPower) {
+            const float first = receivedImportance(scene, scene.lightNodes[index + 1], position, lobes);
+            const float sum = first + receivedImportance(scene, scene.lightNodes[node.meta.x], position, lobes);
+            if (!(sum > 0.0))
+                return invalidIndex;
+            p = first / sum;
+        }
         if (v < p) {
             v = min(v / p, oneMinusEpsilon);
             probability *= p;
@@ -450,59 +633,182 @@ uint selectLight(SceneRecord scene, uint set, float3 position, LightReceiver rec
     return invalidIndex;
 }
 
-//! The probability with which selectLight picks the light for the receiver: the trail leads to the node of the cut, then down to the leaf.
-float lightSelection(SceneRecord scene, uint set, uint light, float3 position, LightReceiver receiver) {
+//! The first choices of selectLight at one receiver: RIS NEE draws many lights there, and an array read costs less than the importance of each cut node again.
+struct LightCut {
+    ReceiverLobes lobes;
+    LightTreeTop top;
+    float weights[lightTreeCutSize];
+    uint nodes[lightTreeCutSize];
+    //! The environment and the cut, then the distant lights unless the caller samples them apart.
+    float cutTotal;
+    float total;
+};
+
+LightCut prepareLightCut(SceneRecord scene, uint set, float3 position, LightReceiver receiver, bool splitDistant = false) {
+    LightCut cut;
+    cut.lobes = prepareReceiver(receiver);
+    cut.top = lightTreeTop(scene, set, cut.lobes);
+    cut.cutTotal = cut.top.environment;
+    for (uint index = 0; index < lightTreeCutSize; ++index) {
+        const uint node = index < cutSlots(cut.top) ? cutNode(scene, cut.top, index) : invalidIndex;
+        cut.nodes[index] = node;
+        cut.weights[index] = node != invalidIndex ? cutChoice(scene, node, position, cut.lobes) : 0.0;
+        cut.cutTotal += cut.weights[index];
+    }
+    cut.total = cut.cutTotal;
+    for (uint index = 0; index < cut.top.distantCount && !splitDistant; ++index)
+        cut.total += distantChoice(scene, cut.top.firstDistant, index, cut.lobes);
+    return cut;
+}
+
+//! Picks a light as selectLight does, with the same probabilities, from the first choices of a prepared cut.
+uint selectCutLight(SceneRecord scene, LightCut cut, float3 position, float u, out float selection) {
+    selection = 0.0;
+    if (!(cut.total > 0.0))
+        return invalidIndex;
+    float rest = u * cut.total;
+    if (rest < cut.top.environment) {
+        selection = cut.top.environment / cut.total;
+        return environmentLight;
+    }
+    rest -= cut.top.environment;
+    if (rest < cut.cutTotal - cut.top.environment) {
+        for (uint index = 0; index < lightTreeCutSize; ++index) {
+            const float weight = cut.weights[index];
+            if (!(weight > 0.0))
+                continue;
+            if (rest < weight) {
+                return descendLightTree(scene, cut.nodes[index], min(rest / weight, oneMinusEpsilon), weight / cut.total, position, cut.lobes, selection);
+            }
+            rest -= weight;
+        }
+        return invalidIndex;
+    }
+    rest -= cut.cutTotal - cut.top.environment;
+    for (uint index = 0; index < cut.top.distantCount; ++index) {
+        const float weight = distantChoice(scene, cut.top.firstDistant, index, cut.lobes);
+        if (weight > 0.0 && rest < weight) {
+            selection = weight / cut.total;
+            return scene.lightNodes[cut.top.firstDistant + index].meta.x;
+        }
+        rest -= weight;
+    }
+    return invalidIndex;
+}
+
+//! Picks one of the distant lights of a set by its first choice weight, for a caller that samples them apart from the light tree.
+uint selectDistantLight(SceneRecord scene, uint set, LightReceiver receiver, float u, out float selection) {
+    selection = 0.0;
     const ReceiverLobes lobes = prepareReceiver(receiver);
     const LightTreeTop top = lightTreeTop(scene, set, lobes);
-    const float total = firstChoiceTotal(scene, top, position, lobes);
+    float total = 0.0;
+    for (uint index = 0; index < top.distantCount; ++index)
+        total += distantChoice(scene, top.firstDistant, index, lobes);
     if (!(total > 0.0))
-        return 0.0;
-    if (light == environmentLight)
-        return top.environment / total;
-    if (scene.lights[light].meta.x == lightTypeDirectional) {
-        for (uint index = 0; index < top.distantCount; ++index)
-            if (scene.lightNodes[top.firstDistant + index].meta.x == light)
-                return distantChoice(scene, top.firstDistant, index, lobes) / total;
-        return 0.0;
+        return invalidIndex;
+    float rest = u * total;
+    for (uint index = 0; index < top.distantCount; ++index) {
+        const float weight = distantChoice(scene, top.firstDistant, index, lobes);
+        if (weight > 0.0 && rest < weight) {
+            selection = weight / total;
+            return scene.lightNodes[top.firstDistant + index].meta.x;
+        }
+        rest -= weight;
     }
-    const uint slots = cutSlots(top);
-    const uint2 trail = scene.lightTrails[set * scene.counts.y + light];
-    uint index = top.root;
-    uint depth = 0;
-    uint slot = visibilityCutSize;
-    //! The cut covers each leaf once, so the trail meets exactly one of its nodes on the way down.
-    for (; depth < lightTreeMaxDepth; ++depth) {
-        for (uint candidate = 0; candidate < slots && slot == visibilityCutSize; ++candidate)
-            if (cutNode(scene, top, lobes, candidate) == index)
-                slot = candidate;
-        if (slot != visibilityCutSize)
-            break;
-        if ((scene.lightNodes[index].meta.y & lightNodeLeaf) != 0)
-            return 0.0;
-        index = trailBit(trail, depth) != 0 ? scene.lightNodes[index].meta.x : index + 1;
+    return invalidIndex;
+}
+
+//! Picks a light for a receiver by the light tree of its set, with the probability in selection.
+uint selectLight(SceneRecord scene, uint set, float3 position, LightReceiver receiver, float u, out float selection) {
+    selection = 0.0;
+    const ReceiverLobes lobes = prepareReceiver(receiver);
+    const LightTreeTop top = lightTreeTop(scene, set, lobes);
+    ChoiceStream stream;
+    stream.total = 0.0;
+    stream.u = u;
+    stream.weight = 0.0;
+    stream.choice = invalidIndex;
+    stream.node = invalidIndex;
+    stream.add(top.environment, lightChoiceEnvironment, environmentLight);
+    for (uint index = 0; index < cutSlots(top); ++index) {
+        const uint node = cutNode(scene, top, index);
+        if (node != invalidIndex)
+            stream.add(cutChoice(scene, node, position, lobes), lightChoiceCut + index, node);
     }
-    if (slot == visibilityCutSize)
+    for (uint index = 0; index < top.distantCount; ++index)
+        stream.add(distantChoice(scene, top.firstDistant, index, lobes), lightChoiceDistant + index, top.firstDistant + index);
+    if (!(stream.total > 0.0) || stream.choice == invalidIndex)
+        return invalidIndex;
+    float probability = stream.weight / stream.total;
+    if (stream.choice == lightChoiceEnvironment) {
+        selection = probability;
+        return environmentLight;
+    }
+    if (stream.choice >= lightChoiceDistant) {
+        selection = probability;
+        return scene.lightNodes[stream.node].meta.x;
+    }
+    return descendLightTree(scene, stream.node, stream.u, probability, position, lobes, selection);
+}
+
+//! The probability with which selectLight picks the light for the receiver: the cut node whose subtree holds the leaf of the light, then the way down.
+float lightSelection(SceneRecord scene, uint set, uint light, float3 position, LightReceiver receiver, bool splitDistant = false) {
+    const ReceiverLobes lobes = prepareReceiver(receiver);
+    const LightTreeTop top = lightTreeTop(scene, set, lobes);
+    const bool directional = light != environmentLight && scene.lights[light].meta.x == lightTypeDirectional;
+    const uint leaf = light == environmentLight || directional ? invalidIndex : scene.lightTrails[set * scene.counts.y + light].x;
+    float total = top.environment;
+    float chosen = light == environmentLight ? top.environment : 0.0;
+    uint cut = invalidIndex;
+    for (uint index = 0; index < cutSlots(top); ++index) {
+        const uint node = cutNode(scene, top, index);
+        if (node == invalidIndex)
+            continue;
+        const float weight = cutChoice(scene, node, position, lobes);
+        total += weight;
+        if (leaf != invalidIndex && node <= leaf && leaf < scene.lightNodes[node].meta.z) {
+            chosen = weight;
+            cut = node;
+        }
+    }
+    float distantTotal = 0.0;
+    for (uint index = 0; index < top.distantCount; ++index) {
+        const float weight = distantChoice(scene, top.firstDistant, index, lobes);
+        distantTotal += weight;
+        if (directional && scene.lightNodes[top.firstDistant + index].meta.x == light)
+            chosen = weight;
+    }
+    //! With splitDistant the distant lights form a choice of their own, as selectDistantLight picks them.
+    total = !splitDistant ? total + distantTotal : directional ? distantTotal : total;
+    if (!(total > 0.0) || !(chosen > 0.0))
         return 0.0;
-    float probability = cutChoice(scene, index, slot, position, lobes) / total;
-    for (; depth < lightTreeMaxDepth; ++depth) {
+    float probability = chosen / total;
+    if (light == environmentLight || directional)
+        return probability;
+    //! A light outside the tree, without power or light set, has no leaf, or a leaf of the set that holds another light.
+    if (cut == invalidIndex || scene.lightNodes[leaf].meta.x != light)
+        return 0.0;
+    uint index = cut;
+    for (uint depth = 0; depth < lightTreeMaxDepth && index != leaf; ++depth) {
         const LightTreeNode node = scene.lightNodes[index];
-        //! A light outside the tree, without power or light set, has an empty trail that ends at another leaf.
-        if ((node.meta.y & lightNodeLeaf) != 0)
-            return node.meta.x == light ? probability : 0.0;
-        const float first = clusterImportance(scene, scene.lightNodes[index + 1], position, lobes);
-        const float sum = first + clusterImportance(scene, scene.lightNodes[node.meta.x], position, lobes);
+        if (depth == 0 && picksByPower(scene, lobes) || descendsByPower(scene, node, position, lobes)) {
+            const float share = node.power.w;
+            return share > 0.0 ? probability * scene.lightNodes[leaf].power.w / share : 0.0;
+        }
+        const float first = receivedImportance(scene, scene.lightNodes[index + 1], position, lobes);
+        const float sum = first + receivedImportance(scene, scene.lightNodes[node.meta.x], position, lobes);
         if (!(sum > 0.0))
             return 0.0;
-        const bool second = trailBit(trail, depth) != 0;
+        const bool second = leaf >= node.meta.x;
         probability *= second ? 1.0 - first / sum : first / sum;
         index = second ? node.meta.x : index + 1;
     }
-    return 0.0;
+    return index == leaf ? probability : 0.0;
 }
 
 LightSample sampleLight(SceneRecord scene, uint light, float3 origin, float3 u) {
     if (light != environmentLight) {
-        LightSample sample = sampleLightRecord(scene.lights[light], origin, u.xy);
+        LightSample sample = sampleLightRecord(scene.lights[light], origin, u.xy, true);
         sample.light = light;
         return sample;
     }
@@ -517,19 +823,20 @@ LightSample sampleLight(SceneRecord scene, uint light, float3 origin, float3 u) 
 //! One light sample for a receiver at origin, by the light tree.
 LightSample sampleLights(SceneRecord scene, uint set, float3 origin, LightReceiver receiver, float4 u) {
     float selection;
-    uint choice;
-    const uint light = selectLight(scene, set, origin, receiver, u.w, selection, choice);
+    const uint light = selectLight(scene, set, origin, receiver, u.w, selection);
     if (light == invalidIndex)
         return emptyLightSample();
     LightSample sample = sampleLight(scene, light, origin, u.xyz);
     sample.pdf *= selection;
-    sample.choice = choice;
+    sample.selection = selection;
     return sample;
 }
 
-//! The pdf with which sampleLights from origin for the receiver picks a direction that reaches a point of a light at distance with the given emitter cosine.
-float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightReceiver receiver, float3 direction, float distance, float emitterCosine) {
-    const float selection = lightSelection(scene, set, index, origin, receiver);
+//! The pdf with which sampleLights from origin for the receiver picks a direction that reaches a point of a light at distance with the given emitter cosine;
+//! spherical false gives the pdf of the area sampling of sampleLightRecord.
+float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightReceiver receiver, float3 direction, float distance, float emitterCosine,
+               bool spherical = true, bool splitDistant = false) {
+    const float selection = lightSelection(scene, set, index, origin, receiver, splitDistant);
     if (index == environmentLight)
         return selection * environmentPdf(scene, direction);
     const LightRecord light = scene.lights[index];
@@ -545,15 +852,29 @@ float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightRece
     case lightTypeDirectional:
         return light.direction.w >= 1.0 - 1e-7 ? 0.0 : selection * uniformConePdf(light.direction.w);
     case lightTypePoint:
-        return 0.0;
-    case lightTypeSpot:
-        if (light.position.w <= 0.0)
+    case lightTypeSpot: {
+        const float radius = light.position.w;
+        if (radius <= 0.0)
             return 0.0;
-        return selection * areaToSolidAngle(1.0 / (pi * light.position.w * light.position.w), distance * distance, abs(emitterCosine));
+        if (isSphereShape(light)) {
+            const float3 toCenter = light.position.xyz - origin;
+            const float distanceSquared = dot(toCenter, toCenter);
+            return distanceSquared <= radius * radius ? 0.0 : selection * uniformConePdf(safeSqrt(1.0 - radius * radius / distanceSquared));
+        }
+        return selection * areaToSolidAngle(1.0 / (pi * radius * radius), distance * distance, abs(emitterCosine));
+    }
     default:
         if (light.radiance.w <= 0.0 || (light.linking.z & triangleFace(dot(cross(light.tangent.xyz, light.bitangent.xyz), direction))) != 0)
             return 0.0;
-        return selection * areaToSolidAngle(1.0 / light.radiance.w, distance * distance, abs(emitterCosine));
+        const float solidAngle = spherical ? sphericalSolidAngle(light, origin) : 0.0;
+        if (solidAngle > 0.0)
+            return selection / solidAngle;
+        float2 low;
+        float2 high;
+        if (light.meta.x != lightTypeTriangle && !spreadBounds(light, origin, low, high))
+            return 0.0;
+        const float area = light.meta.x == lightTypeTriangle ? light.radiance.w : spreadArea(light, low, high);
+        return selection * areaToSolidAngle(1.0 / area, distance * distance, abs(emitterCosine));
     }
 }
 
@@ -564,20 +885,42 @@ struct LightHit {
     float emitterCosine;
 };
 
-//! The nearest analytic area light (rect, disk, sphere, spot with a radius) along a ray before tMax. Point and triangle lights are not intersected here.
-LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 direction, float tMax) {
+//! The nearest analytic area light (rect, disk, sphere, point or spot with a radius) along a ray before tMax; triangle lights are not intersected here.
+//! Other rays than camera rays skip the lights without Multiple Importance.
+LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 direction, float tMax, bool camera = false) {
     LightHit hit;
     hit.distance = tMax;
     hit.light = invalidIndex;
     hit.radiance = float3(0.0, 0.0, 0.0);
     hit.emitterCosine = 0.0;
-    for (uint index = 0; index < scene.counts.y; ++index) {
+    uint next = 0;
+    for (uint node = 0; node < scene.lightSphereCount.x; node = next) {
+        //! A ray that misses the sphere of a node skips its subtree, so it loads the records of the few lights along it.
+        const LightSphereNode entry = scene.lightSpheres[node];
+        next = entry.skip;
+        const float3 toCentre = entry.sphere.xyz - origin;
+        const float along = dot(toCentre, direction);
+        const float padded = entry.sphere.w * 1.001 + 1e-4;
+        if (along + padded < 0.0 || along - padded > hit.distance || dot(toCentre, toCentre) - along * along > padded * padded + 1e-6 * dot(toCentre, toCentre))
+            continue;
+        next = node + 1;
+        const uint index = entry.light;
+        if (index == invalidIndex)
+            continue;
         const LightRecord light = scene.lights[index];
         const uint type = light.meta.x;
-        if (type == lightTypeTriangle)
-            break;
-        if (!reachesSet(scene, index, set))
+        if (!reachesSet(scene, index, set) || (!camera && (light.linking.z & lightFlagNoMis) != 0))
             continue;
+        if ((type == lightTypePoint || type == lightTypeSpot) && light.position.w > 0.0 && isSphereShape(light)) {
+            const float t = sphereDistance(light.position.xyz - origin, light.position.w, direction);
+            if (t > 0.0 && t < hit.distance) {
+                hit.distance = t;
+                hit.light = index;
+                hit.radiance = shapeRadiance(light, -direction);
+                hit.emitterCosine = 1.0;
+            }
+            continue;
+        }
         if (type == lightTypeSphere) {
             const float3 toOrigin = origin - light.position.xyz;
             const float b = dot(toOrigin, direction);
@@ -594,7 +937,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
             }
             continue;
         }
-        if (type == lightTypeSpot) {
+        if (type == lightTypeSpot || type == lightTypePoint) {
             const float3 toOrigin = origin - light.position.xyz;
             const float originDistance = length(toOrigin);
             if (light.position.w <= 0.0 || originDistance <= 0.0)
@@ -609,7 +952,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
                 continue;
             hit.distance = t;
             hit.light = index;
-            hit.radiance = spotDiskRadiance(light, -direction);
+            hit.radiance = shapeRadiance(light, -direction);
             hit.emitterCosine = -denominator;
             continue;
         }
@@ -638,7 +981,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
     return hit;
 }
 
-//! The u with which sampleLightRecord picks point of a rect, disk, sphere or spot light from origin; false for the other lights.
+//! The u with which sampleLightRecord picks point of a rect, disk, sphere, point or spot light from origin; false for the other lights.
 bool lightSampleUv(LightRecord light, float3 origin, float3 point, out float2 uv) {
     uv = float2(0.0, 0.0);
     const uint type = light.meta.x;
@@ -648,10 +991,14 @@ bool lightSampleUv(LightRecord light, float3 origin, float3 point, out float2 uv
         const float3 local = point - light.position.xyz;
         const float2 offset = float2(dot(local, light.tangent.xyz) / dot(light.tangent.xyz, light.tangent.xyz),
                                      dot(local, light.bitangent.xyz) / dot(light.bitangent.xyz, light.bitangent.xyz));
-        uv = type == lightTypeRect ? areaUv(offset) : inverseConcentricDisk(offset);
+        float2 low;
+        float2 high;
+        if (!spreadBounds(light, origin, low, high))
+            return false;
+        uv = isSpreadClamped(low, high) ? saturate((offset - low) / (high - low)) : type == lightTypeRect ? areaUv(offset) : inverseConcentricDisk(offset);
         return true;
     }
-    if (type == lightTypeSphere) {
+    if (type == lightTypeSphere || ((type == lightTypePoint || type == lightTypeSpot) && radius > 0.0 && isSphereShape(light))) {
         const float distanceSquared = dot(toCenter, toCenter);
         if (distanceSquared <= radius * radius)
             return false;
@@ -661,7 +1008,16 @@ bool lightSampleUv(LightRecord light, float3 origin, float3 point, out float2 uv
         uv = float2((1.0 - local.z) / (1.0 - cosThetaMax), (phi < 0.0 ? phi + twoPi : phi) / twoPi);
         return true;
     }
-    if (type != lightTypeSpot || radius <= 0.0 || dot(toCenter, toCenter) <= 0.0)
+    if (type == lightTypeDirectional) {
+        const float cosThetaMax = light.direction.w;
+        const float3 local = makeFrame(-light.direction.xyz).toLocal(normalize(point - origin));
+        if (cosThetaMax >= 1.0 - 1e-7 || local.z < cosThetaMax)
+            return false;
+        const float phi = atan2(local.y, local.x);
+        uv = float2(saturate((1.0 - local.z) / (1.0 - cosThetaMax)), (phi < 0.0 ? phi + twoPi : phi) / twoPi);
+        return true;
+    }
+    if ((type != lightTypeSpot && type != lightTypePoint) || radius <= 0.0 || dot(toCenter, toCenter) <= 0.0)
         return false;
     uv = inverseConcentricDisk(makeFrame(-normalize(toCenter)).toLocal(point - light.position.xyz).xy / radius);
     return true;

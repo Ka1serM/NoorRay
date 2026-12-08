@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "NoorRay.Python/Blender/Reader.h"
@@ -48,21 +49,28 @@ struct MeshLayout {
     std::vector<std::uint32_t> patches;
 };
 
+using GroupWeights = std::unordered_map<std::string, std::vector<float>>;
+
 //! Reads an evaluated Blender mesh like Cycles: Blender's vertices, its triangulation, corner UVs, and one subset per material slot.
 class MeshReader {
 public:
     explicit MeshReader(Reader& reader) : reader(reader) {}
 
-    //! A mesh without triangles has no indices. When layout matches the mesh, the result is empty and layout.reused is set.
-    Scene::Mesh read(const Object& mesh, const std::string& name, const MeshRequest& request, MeshLayout& layout);
+    //! A mesh without triangles has no indices; a matching layout gives an empty result and sets layout.reused; a missing attribute reads owner's vertex group.
+    Scene::Mesh read(const Object& mesh, const Object& owner, const std::string& name, const MeshRequest& request, MeshLayout& layout);
     //! Writes a reused layout into the mesh of its last full read; false when the mesh does not have its sizes.
     static bool fill(const MeshLayout& layout, Scene::Mesh& mesh);
+    //! True when fill would write only the values that the mesh already has.
+    static bool matches(const MeshLayout& layout, const Scene::Mesh& mesh);
 
 private:
     //! The values of a named attribute for a UV set, per corner; empty where the mesh does not have it.
     std::vector<float> derivedValues(const Object& mesh, const std::string& stream, std::span<const Core::float3> positions);
-    std::vector<Core::float2> cornerStream(const Object& attributes, const Materials::UvStream& stream, std::size_t faceCount,
-                                           std::span<const std::uint32_t> faceStarts, std::span<const std::int32_t> cornerVertices);
+    //! The weights of a vertex group of owner, one per vertex, read once into groups; empty when owner has no such group.
+    std::vector<float>& groupWeights(const Object& mesh, const Object& owner, const std::string& name, std::size_t vertexCount, GroupWeights& groups);
+    std::vector<Core::float2> cornerStream(const Object& mesh, const Object& owner, GroupWeights& groups, const Object& attributes,
+                                           const Materials::UvStream& stream, std::size_t faceCount, std::span<const std::uint32_t> faceStarts,
+                                           std::span<const std::int32_t> cornerVertices);
 
     Reader& reader;
 };

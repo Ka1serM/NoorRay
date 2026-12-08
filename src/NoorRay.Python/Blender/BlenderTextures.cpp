@@ -6,16 +6,13 @@
 
 #include "NoorRay.Python/Blender/SkyTexture.h"
 #include "NoorRay/Core/MappedFile.h"
+#include "NoorRay/Materials/Nodes/NodeImage.h"
 
 namespace NoorRay::Python {
 
 namespace {
 
 using Materials::NodeTextureUse;
-
-float srgbToLinear(const float value) {
-    return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
-}
 
 }
 
@@ -41,7 +38,7 @@ std::expected<Materials::NodeTexture, std::string> BlenderTextures::load(const M
         const ImageTexture image =
             textures.get(reader, diagnostics, scene, reader.find(source, "image"), reader.find(source, "image_user"),
                          graph || use == NodeTextureUse::Color || use == NodeTextureUse::Background, alpha, use == NodeTextureUse::Background);
-        result = {image.texture, image.columns, image.rows};
+        result = {image.texture, image.columns, image.rows, image.associated};
         break;
     }
     case NodeTextureUse::Ies: {
@@ -96,37 +93,19 @@ std::expected<Materials::NodeTexture, std::string> BlenderTextures::loadIes(cons
 }
 
 std::span<const Core::float4> BlenderTextures::samples(const Materials::NodeTree& tree, const std::uint32_t node) {
-    constexpr std::size_t side = Materials::foldSide;
-    const Object image = reader.find(trees.find(tree, node), "image");
+    const Object source = trees.find(tree, node);
+    const Object image = reader.find(source, "image");
     if (!image)
         return {};
     const std::uintptr_t pointer = reader.pointer(image);
     auto found = images.find(pointer);
     if (found == images.end()) {
-        const Values size = reader.values(image, "size");
-        const auto width = static_cast<std::size_t>(size.values[0]);
-        const auto height = static_cast<std::size_t>(size.values[1]);
-        const auto channels = static_cast<std::size_t>(reader.integer(image, "channels"));
-        if (width == 0 || height == 0 || channels == 0 || reader.failed())
+        //! The decoded texture of the node, not the pixels of Blender: those make Blender decode the image again on this thread.
+        const ImageTexture texture = textures.get(reader, diagnostics, scene, image, reader.find(source, "image_user"), true);
+        const Scene::Texture* texels = reader.failed() ? nullptr : textures.texels(reader, diagnostics, scene, texture.texture);
+        std::vector<Core::float4> values = texels ? Materials::sampleImage(*texels) : std::vector<Core::float4>();
+        if (values.size() != Materials::foldSide * Materials::foldSide)
             return {};
-        std::vector<float> pixels(width * height * channels);
-        reader.foreachGet(reader.get(image, "pixels"), nullptr, std::span(pixels));
-        const bool srgb = !reader.flag(image, "is_float") && reader.text(reader.get(image, "colorspace_settings"), "name") == "sRGB";
-        std::vector<Core::float4> values(side * side, {1.0f, 1.0f, 1.0f, 1.0f});
-        for (std::size_t row = 0; row < side; ++row) {
-            const std::size_t y = row * (height - 1) / (side - 1);
-            for (std::size_t column = 0; column < side; ++column) {
-                const std::size_t x = column * (width - 1) / (side - 1);
-                Core::float4& value = values[row * side + column];
-                const float* pixel = pixels.data() + (y * width + x) * channels;
-                for (std::size_t channel = 0; channel < std::min<std::size_t>(channels, 4); ++channel)
-                    (&value.x)[channel] = pixel[channel];
-                if (channels < 3)
-                    value.y = value.z = value.x;
-                if (srgb)
-                    value = {srgbToLinear(value.x), srgbToLinear(value.y), srgbToLinear(value.z), value.w};
-            }
-        }
         found = images.emplace(pointer, std::move(values)).first;
     }
     records.push_back({&tree, node, Materials::samplesRecord(found->second)});

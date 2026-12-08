@@ -5,7 +5,7 @@ import Common.Math;
 import Materials.Graph;
 #include "NoorRay/Shaders/Materials/DisplacementRecords.h"
 
-float2 loadPointUv(Ptr<uint> stream, uint element) { return isNull(stream) ? float2(0.0, 0.0) : unpackHalf2(stream[element]); }
+float2 loadPointUv(Ptr<float2> stream, uint element) { return isNull(stream) ? float2(0.0, 0.0) : stream[element]; }
 
 //! A rest vertex as Cycles shades it for its displacement: seen against its normal, with no footprint.
 ShadingContext displacementContext(DisplacementGraphRecord record, DisplacementRecord mesh, uint index) {
@@ -25,8 +25,10 @@ ShadingContext displacementContext(DisplacementGraphRecord record, DisplacementR
         context.tangent = float4(safeNormalize(transformVector(record.objectToWorld, tangent.xyz)), tangent.w);
     }
     context.incoming = float4(geometricNormal, 1.0);
-    context.uv01 = float4(loadPointUv(record.uv0, uvElement), loadPointUv(record.uv1, uvElement));
-    context.uv23 = float4(loadPointUv(record.uv2, uvElement), loadPointUv(record.uv3, uvElement));
+    context.uv01 = float4(loadPointUv(record.uvs[0], uvElement), loadPointUv(record.uvs[1], uvElement));
+    context.uv23 = float4(loadPointUv(record.uvs[2], uvElement), loadPointUv(record.uvs[3], uvElement));
+    context.uv45 = float4(loadPointUv(record.uvs[4], uvElement), loadPointUv(record.uvs[5], uvElement));
+    context.uv67 = float4(loadPointUv(record.uvs[6], uvElement), loadPointUv(record.uvs[7], uvElement));
     context.color = isNull(record.colors) ? float4(1.0, 1.0, 1.0, 1.0)
                                           : unpackUnorm4x8(record.colors[(record.cornerStreams & meshCornerColors) != 0 ? corner : vertex]);
     context.uvGradients = float4(0.0, 0.0, 0.0, 0.0);

@@ -39,7 +39,8 @@ PackedClosure packClosure(BsdfInputs inputs, float opacity) {
                          packHalf2(min(max(inputs.emission.xy, 0.0), 65504.0)), asuint(inputs.emission.w));
     packed.film = uint4(packHalf2(inputs.thinFilmDispersion.xy), packHalfPair(inputs.thinFilmDispersion.z, min(max(inputs.emission.z, 0.0), 65504.0)),
                         packRgb9e5(inputs.closure.xyz), packOctahedral(safeNormalize(inputs.smoothNormal.xyz)));
-    packed.subsurface = uint4(packRgb9e5(max(inputs.subsurface.xyz, 0.0)), packUnorm2x16(float2(inputs.subsurface.w, inputs.sheen.z)), 0u, 0u);
+    packed.subsurface = uint4(packRgb9e5(max(inputs.subsurface.xyz, 0.0)), packUnorm2x16(float2(inputs.subsurface.w, inputs.sheen.z)),
+                              packUnorm2x16(inputs.diffuseColor.xy), packUnorm2x16(float2(inputs.diffuseColor.z, 0.0)));
     return packed;
 }
 
@@ -66,6 +67,7 @@ BsdfInputs unpackClosure(PackedClosure packed) {
     inputs.closure = float4(unpackRgb9e5(packed.film.z), float(packed.frame.x >> closureModeShift));
     inputs.smoothNormal = float4(unpackOctahedral(packed.film.w), 0.0);
     inputs.subsurface = float4(unpackRgb9e5(packed.subsurface.x), unpackUnorm2x16(packed.subsurface.y).x);
+    inputs.diffuseColor = float4(unpackUnorm2x16(packed.subsurface.z), unpackUnorm2x16(packed.subsurface.w).x, 0.0);
     return inputs;
 }
 

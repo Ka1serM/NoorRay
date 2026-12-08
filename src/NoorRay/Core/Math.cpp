@@ -1,6 +1,129 @@
 #include "NoorRay/Core/Math.h"
 
+#include <array>
+
 namespace NoorRay::Core {
+
+namespace {
+
+using Matrix3 = std::array<std::array<float, 3>, 3>;
+
+struct MotionPart {
+    float3 translation;
+    Quaternion rotation;
+    Matrix3 scale{};
+};
+
+float determinant3(const Matrix3& m) {
+    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+           + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+}
+
+Quaternion toQuaternion(const Matrix3& m) {
+    Quaternion q;
+    const float trace = m[0][0] + m[1][1] + m[2][2];
+    if (trace > 0.0f) {
+        const float s = 0.5f / std::sqrt(trace + 1.0f);
+        q = {(m[2][1] - m[1][2]) * s, (m[0][2] - m[2][0]) * s, (m[1][0] - m[0][1]) * s, 0.25f / s};
+    } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+        const float s = 2.0f * std::sqrt(std::max(1.0f + m[0][0] - m[1][1] - m[2][2], 1e-12f));
+        q = {0.25f * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s};
+    } else if (m[1][1] > m[2][2]) {
+        const float s = 2.0f * std::sqrt(std::max(1.0f + m[1][1] - m[0][0] - m[2][2], 1e-12f));
+        q = {(m[0][1] + m[1][0]) / s, 0.25f * s, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s};
+    } else {
+        const float s = 2.0f * std::sqrt(std::max(1.0f + m[2][2] - m[0][0] - m[1][1], 1e-12f));
+        q = {(m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25f * s, (m[1][0] - m[0][1]) / s};
+    }
+    const float length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return {q.x / length, q.y / length, q.z / length, q.w / length};
+}
+
+//! The polar decomposition A = R S by the iteration R = (R + R^-T) / 2; R is a rotation, so a mirroring A has a scale with a negative determinant.
+MotionPart decompose(const Transform& transform) {
+    Matrix3 a{};
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 3; ++column)
+            a[row][column] = transform.rows[row][column];
+    const float sign = determinant3(a) < 0.0f ? -1.0f : 1.0f;
+    Matrix3 r = a;
+    for (auto& row : r)
+        for (float& value : row)
+            value *= sign;
+    for (int iteration = 0; iteration < 32; ++iteration) {
+        const float det = determinant3(r);
+        if (std::abs(det) < 1e-20f)
+            break;
+        Matrix3 inverseTranspose{};
+        for (int row = 0; row < 3; ++row)
+            for (int column = 0; column < 3; ++column) {
+                const int r1 = (row + 1) % 3, r2 = (row + 2) % 3, c1 = (column + 1) % 3, c2 = (column + 2) % 3;
+                inverseTranspose[row][column] = (r[r1][c1] * r[r2][c2] - r[r1][c2] * r[r2][c1]) / det;
+            }
+        float change = 0.0f;
+        for (int row = 0; row < 3; ++row)
+            for (int column = 0; column < 3; ++column) {
+                const float next = 0.5f * (r[row][column] + inverseTranspose[row][column]);
+                change = std::max(change, std::abs(next - r[row][column]));
+                r[row][column] = next;
+            }
+        if (change < 1e-7f)
+            break;
+    }
+    MotionPart part;
+    part.translation = transform.getTranslation();
+    part.rotation = toQuaternion(r);
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 3; ++column)
+            part.scale[row][column] = (r[0][row] * a[0][column] + r[1][row] * a[1][column] + r[2][row] * a[2][column]);
+    return part;
+}
+
+Quaternion slerp(Quaternion a, Quaternion b, const float t) {
+    float cosine = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (cosine < 0.0f) {
+        b = {-b.x, -b.y, -b.z, -b.w};
+        cosine = -cosine;
+    }
+    float wa = 1.0f - t, wb = t;
+    if (cosine < 0.9995f) {
+        const float angle = std::acos(cosine);
+        const float sine = std::sin(angle);
+        wa = std::sin((1.0f - t) * angle) / sine;
+        wb = std::sin(t * angle) / sine;
+    }
+    Quaternion q{wa * a.x + wb * b.x, wa * a.y + wb * b.y, wa * a.z + wb * b.z, wa * a.w + wb * b.w};
+    const float length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    return {q.x / length, q.y / length, q.z / length, q.w / length};
+}
+
+}
+
+Transform interpolateMotion(const std::span<const Transform> keys, const float time) {
+    if (keys.empty())
+        return {};
+    if (keys.size() == 1)
+        return keys.front();
+    const float position = std::clamp(time, 0.0f, 1.0f) * static_cast<float>(keys.size() - 1);
+    const std::size_t first = std::min(static_cast<std::size_t>(position), keys.size() - 2);
+    const float t = position - static_cast<float>(first);
+    if (keys[first] == keys[first + 1])
+        return keys[first];
+    const MotionPart a = decompose(keys[first]);
+    const MotionPart b = decompose(keys[first + 1]);
+    const Transform rotation = Transform::fromTrs({}, slerp(a.rotation, b.rotation, t), {1.0f, 1.0f, 1.0f});
+    Transform result;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            float value = 0.0f;
+            for (int k = 0; k < 3; ++k)
+                value += rotation.rows[row][k] * ((1.0f - t) * a.scale[k][column] + t * b.scale[k][column]);
+            result.rows[row][column] = value;
+        }
+        result.rows[row][3] = (1.0f - t) * (&a.translation.x)[row] + t * (&b.translation.x)[row];
+    }
+    return result;
+}
 
 Transform Transform::fromTrs(const float3 translation, const Quaternion q, const float3 scale) {
     const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;

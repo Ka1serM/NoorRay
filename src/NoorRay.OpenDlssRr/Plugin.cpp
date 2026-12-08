@@ -86,8 +86,7 @@ std::expected<bool, Core::Error> Backend::create(NoorRHI::CommandList&, const Dl
         return std::unexpected(openError(opened.error()));
     }
     //! The lifted kernels take seconds to compile, so the cache keeps them at once; Blender can exit without closing the device.
-    if (auto saved = Core::check(NoorRHI::Interop::savePipelineCache(device)); !saved)
-        std::fprintf(stderr, "NoorRay: OpenDLSS-RR cannot save the pipeline cache: %s\n", saved.error().message.c_str());
+    NoorRHI::Interop::savePipelineCacheInBackground(device);
     created = creation;
     library = found->filename().string();
     return true;

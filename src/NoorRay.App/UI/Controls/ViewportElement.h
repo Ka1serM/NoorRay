@@ -15,6 +15,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_video.h>
 
+#include "NoorRHI/Resources/Image.h"
 #include "NoorRay.App/Plugins/ViewportSource.h"
 #include "NoorRay.App/UI/Controls/OrbitCamera.h"
 #include "NoorRay.App/UI/Controls/ViewGizmo.h"
@@ -42,6 +43,8 @@ struct ViewportEvents {
     std::vector<std::function<bool()>> ticks;
     //! A scene file opened; the timeline takes the frame range of its animation.
     std::function<void()> opened;
+    //! A scene file with the render settings of the add-on opened; the render settings take them.
+    std::function<void(const Render::RenderOptions&)> optionsOpened;
 };
 
 class ViewportElementInstancer;
@@ -99,7 +102,7 @@ private:
 
     ViewportElementInstancer& instancer;
     Rml::CallbackTexture texture;
-    const void* shownDisplay = nullptr;
+    NoorRHI::Image shownDisplay;
     Rml::Geometry geometry;
     bool geometryDirty = true;
     std::uint64_t drawnGeneration = 0;

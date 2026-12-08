@@ -82,6 +82,8 @@ ShadingContext bakeContext(GraphBakeRecord record, float3 cell) {
     context.incoming = float4(directional ? normalize(leavingWorld) : worldNormal, 1.0);
     context.uv01 = float4(cell.xy, cell.xy);
     context.uv23 = float4(cell.xy, cell.xy);
+    context.uv45 = float4(cell.xy, cell.xy);
+    context.uv67 = float4(cell.xy, cell.xy);
     context.color = float4(1.0, 1.0, 1.0, 1.0);
     context.uvGradients = float4(1.0 / float(record.resolution.x), 0.0, 0.0, 1.0 / float(record.resolution.y));
     context.dPdx = float4(0.0, 0.0, 0.0, 0.0);

@@ -4,9 +4,9 @@ import Wavefront.Records;
 import Wavefront.PathState;
 import Wavefront.Queues;
 import Wavefront.Direct;
+import Wavefront.Media;
 import Wavefront.SurfaceShading;
 import Wavefront.Subsurface;
-import Wavefront.VisibilityCache;
 import Wavefront.RadianceCache;
 import Common.Math;
 import Common.LinkConstants;
@@ -20,48 +20,124 @@ import Materials.Closure;
 import Scene.Camera;
 import Scene.SceneSurface;
 import Spectral.Wavelengths;
+import Wavefront.PathEvents;
 
-//! Cycles' Filter Glossy: after scatters of small pdf, the glossy lobes take at least the alpha sqrt(1 - pdf * filter_glossy) / 2.
-BsdfInputs blurGlossy(WavefrontFrame frame, BsdfInputs inputs, float minRayPdf) {
-    const float blur = frame.filter.z * minRayPdf;
-    if (frame.filter.z <= 0.0 || blur >= 1.0)
-        return inputs;
-    const float roughness = sqrt(sqrt(1.0 - blur) * 0.5);
-    inputs.metallicRoughnessIorSpecular.y = max(inputs.metallicRoughnessIorSpecular.y, roughness);
-    inputs.coat.y = max(inputs.coat.y, roughness);
-    return inputs;
+//! The surface BSDF, or the Lambert lobe of a subsurface exit.
+struct VertexScatter : IScatterFunction {
+    SurfaceScatter surface;
+    LambertScatter lambert;
+    bool exit;
+    BsdfValue evaluateScatter(float3 wi, out float diffuseFraction) {
+        return exit ? lambert.evaluateScatter(wi, diffuseFraction) : surface.evaluateScatter(wi, diffuseFraction);
+    }
+    float lightShare(uint hidden, float3 wi, float diffuseFraction) {
+        return exit ? lambert.lightShare(hidden, wi, diffuseFraction) : surface.lightShare(hidden, wi, diffuseFraction);
+    }
+};
+
+//! Keeps the NEE of a vertex for DirectLight in the shadow fields of its slot, which DirectLight fills with the shadow ray: the light code then
+//! takes no registers of Shade. direction is the view, or the shading normal of a subsurface exit.
+void requestDirectLight(WavefrontFrame frame, uint slot, PathState lit, float3 origin, float3 direction, float3 normal, uint flags) {
+    frame.pool.shadowOrigin[slot] = float4(origin, frame.pool.minRayPdf[slot]);
+    frame.pool.shadowDirection[slot] = float4(direction, asfloat(packOctahedral(normal)));
+    frame.pool.shadowRadiance[slot] = lit.throughput;
+    frame.pool.directFlags[slot] = lit.flags;
+    frame.pool.pathBin[slot] = pathBinDirectRequest | flags;
 }
 
-//! The primary vertex of a pixel for ReSTIR DI, which lights it after the paths end; a zero throughput keeps the surface for the neighbors only.
-void writeDirectVertex(WavefrontFrame frame, PathState path, Surface surface, PackedClosure closure, uint instance, float4 throughput, uint flags) {
-    const DirectLightingRecord direct = frame.direct;
-    const uint index = direct.base + path.pixel;
-    const float3 position = surface.context.position.xyz;
-    RestirSurfaceRecord record;
-    record.position = position;
-    record.depth = length(position - cameraPosition(frame.camera[0]));
-    record.normal = packOctahedral(surface.context.geometricNormal.xyz);
-    record.view = packOctahedral(surface.context.incoming.xyz);
-    record.material = surface.material | (isBackfacing(surface.context) ? 0x80000000u : 0u);
-    record.instance = instance;
-    direct.surfaces[index] = record;
-    direct.closures[index] = closure;
-    DirectVertex vertex;
-    vertex.throughput = throughput;
-    vertex.receiver = path.receiver;
-    vertex.hero = path.hero;
-    vertex.flags = flags;
-    vertex.frame = direct.frame;
-    vertex.unused = 0;
-    direct.vertices[path.pixel] = vertex;
+//! The NEE that Shade asked for at the vertex of a slot: it builds the scatter function of the vertex again and queues its shadow ray.
+void directLightPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot) {
+    const uint request = frame.pool.pathBin[slot];
+    if ((request & (pathBinEmissionLight | pathBinDirectRequest)) != pathBinDirectRequest)
+        return;
+    frame.pool.pathBin[slot] = invalidIndex;
+    const SceneRecord scene = SceneRecord(frame.scene);
+    const float4 origin = frame.pool.shadowOrigin[slot];
+    const float4 surface = frame.pool.shadowDirection[slot];
+    const uint4 state = frame.pool.state[slot];
+    PathState lit = (PathState)0;
+    lit.throughput = frame.pool.shadowRadiance[slot];
+    lit.pixel = state.x;
+    lit.sampleIndex = state.y;
+    lit.flags = frame.pool.directFlags[slot];
+    lit.hero = state.w;
+    lit.receiver = frame.pool.receiver[slot];
+    const Wavelengths wavelengths = hasDispersion ? E.wavelengths(scene, lit) : rgbWavelengths();
+    const float3 normal = unpackOctahedral(asuint(surface.w));
+    VertexScatter lighting;
+    lighting.exit = hasSubsurface && (request & directRequestExit) != 0;
+    if (lighting.exit) {
+        lighting.lambert.normal = surface.xyz;
+        lighting.lambert.geometricNormal = normal;
+    } else {
+        const BsdfInputs inputs = blurGlossy(frame, unpackClosure(frame.pool.closures[slot]), origin.w);
+        lighting.surface.bsdf = makePrincipled(inputs, surface.xyz, normal, (request & directRequestBackfacing) != 0, wavelengths, sceneEnergyLut(scene),
+                                               E.film() && hasDispersion && !lit.hasFlag(pathFlagSecondaryTerminated));
+        if (hasSubsurface && (request & directRequestOwnReceiver) != 0) {
+            lit.setReceiver(depthReceiver(frame, lit, lighting.surface.bsdf.lightReceiver(surface.xyz)));
+        }
+    }
+    queueDirectLight<VertexScatter, E>(frame, parity, slot, scene, lit, wavelengths, lighting, origin.xyz, bouncePattern(frame, lit, 0));
 }
 
-//! resamplesDirect hands the light sample of the primary vertex of each pixel to ReSTIR DI.
-void shadeSurfacePath<let resamplesDirect : bool>(WavefrontFrame frame, uint parity, uint slot) {
-    const SceneRecord scene = frame.scene[0];
+//! The subsurface walk of a vertex that Shade sent on: it finds the exit, picks the vertex that DirectLight lights and scatters the path from the exit.
+void shadeSubsurfacePath(WavefrontFrame frame, uint parity, uint slot) {
+    const uint request = frame.pool.pathBin[slot];
+    const uint walk = pathBinDirectRequest | directRequestSubsurface;
+    if ((request & (pathBinEmissionLight | walk)) != walk)
+        return;
+    const SceneRecord scene = SceneRecord(frame.scene);
+    PathState path = loadPath(frame.pool, slot);
+    const float3 entryNormal = unpackOctahedral(asuint(frame.pool.shadowDirection[slot].w));
+    const float4 radius = asfloat(frame.pool.hit[slot]);
+    const uint instance = frame.pool.hitInstance[slot] & 0x3fffffffu;
+    const float4 diskU = subsurfacePattern(frame, path);
+    const float4 bsdfU = bouncePattern(frame, path, 1);
+    const SubsurfaceExit exit =
+        probeSubsurface(scene, instance, path.origin, entryNormal, (request & directRequestBackfacing) != 0, radius, diskU.xyz, raySeed(frame, path, 5));
+    path.throughput *= exit.weight;
+    LambertScatter lambert;
+    lambert.normal = exit.normal;
+    lambert.geometricNormal = exit.geometricNormal;
+    const BsdfSample exitSample = lambert.sampleScatter(bsdfU.xy);
+    const bool exits = exit.found && exitSample.pdf > 0.0;
+    const float3 exitOrigin = offsetRayOrigin(exit.position, exit.geometricNormal);
+    //! A slot has one shadow ray, so the path lights its entry or its exit by a coin flip; each light sample scales by the inverse of its chance.
+    uint lit = request & ~directRequestSubsurface;
+    if (diskU.w >= 0.5) {
+        lit = exits ? pathBinDirectRequest | directRequestExit : invalidIndex;
+        frame.pool.shadowOrigin[slot] = float4(exitOrigin, 0.0);
+        frame.pool.shadowDirection[slot] = float4(exit.normal, asfloat(packOctahedral(exit.geometricNormal)));
+        frame.pool.shadowRadiance[slot] = path.throughput * 2.0;
+    } else if (exits)
+        lit |= directRequestOwnReceiver;
+    frame.pool.pathBin[slot] = lit;
+    if (!exits) {
+        finishPath(frame.film, path);
+        storePath(frame.pool, slot, path);
+        pushFree(frame, slot);
+        return;
+    }
+    if (path.depth() == 0) {
+        path.diffuseFraction = 1.0;
+    }
+    path.setFlag(pathFlagDelta, false);
+    path.previousPdf = exitSample.pdf;
+    recordScatterPdf(frame.pool, slot, exitSample.pdf);
+    path.origin = exitOrigin;
+    path.setReceiver(depthReceiver(frame, path, diffuseReceiver(exit.geometricNormal, exit.geometricNormal)));
+    path.direction = exitSample.direction;
+    path.cone = widenRayCone(path.cone, 1.0);
+    recordLightPath(frame.pool, slot, lightPathDiffuse);
+    continueOrFinish(frame, parity, slot, path, bsdfU.w);
+}
+
+void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot) {
+    const SceneRecord scene = SceneRecord(frame.scene);
     PathState path = loadPath(frame.pool, slot);
     const PathHit hit = loadHit(frame.pool, slot);
-    Wavelengths wavelengths = pathWavelengths(scene, path);
+    //! A scene without dispersion traces RGB paths only, so its variant drops the spectral code.
+    Wavelengths wavelengths = hasDispersion ? E.wavelengths(scene, path) : rgbWavelengths();
     const RayCone cone = propagate(path.cone, hit.t);
     const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, cone);
     const ShadingContext context = surface.context;
@@ -79,53 +155,50 @@ void shadeSurfacePath<let resamplesDirect : bool>(WavefrontFrame frame, uint par
             pushActive(frame, parity, slot);
             return;
         }
+        if (E.film())
+            writeFogOpacity(frame, scene, path, slot, hit.t);
     }
 
     const bool updates = path.hasFlag(pathFlagCacheUpdate);
     if (updates)
         applyRadianceCachePending(frame.cache, slot);
-    if (isHoldout(closure, surface.instanceFlags)) {
-        if (path.depth() == 0 && !path.hasFlag(pathFlagFork))
-            countTransparentSample(frame.film, path.pixel);
-        writePrimaryAovs(frame.film, path, float3(0.0, 0.0, 0.0), view, cameraRayDistance(frame, path, slot, hit.t), hit.instance);
-        if (path.hasFlag(pathFlagCacheUpdate))
+    //! Events without a film hold out the camera hits only.
+    if (isHoldout(closure, surface.instanceFlags) && (E.film() || path.depth() == 0)) {
+        E.holdout(frame, slot, path, view, cameraRayDistance(frame, path, slot, hit.t), hit.instance);
+        if (updates)
             stopRadianceCacheUpdate(frame.cache, slot);
-        finishPath(frame.film, path);
         storePath(frame.pool, slot, path);
         pushFree(frame, slot);
         return;
     }
+    E.reach(frame, slot, path, surface, hit);
     const BsdfInputs inputs = blurGlossy(frame, unpackClosure(closure), frame.pool.minRayPdf[slot]);
-    const float4 emission = emittedRadiance(inputs, wavelengths);
-    float4 emitted = float4(0.0, 0.0, 0.0, 0.0);
+    float4 emission = emittedRadiance(inputs, wavelengths);
+    float emissionWeight = 1.0;
+    float emissionPdf = 0.0;
     //! Light linking: an emitter that does not reach the set of the previous vertex adds nothing there, but the camera sees it.
     if (any(emission > 0.0) && (path.depth() == 0 || reachesSet(scene, surface.light, path.lightSet()))) {
-        float weight = 1.0;
         if (!path.hasFlag(pathFlagDelta) && path.previousPdf > 0.0 && surface.light != invalidIndex) {
-            const float pdf = lightPdf(scene, path.lightSet(), surface.light, path.origin, path.lightReceiver(frame.visibility.cells), path.direction, hit.t,
-                                       dot(surface.worldNormal, path.direction));
-            weight = powerHeuristic(path.previousPdf, pdf);
+            emissionPdf = lightPdf(scene, path.lightSet(), surface.light, path.origin, path.lightReceiver(), path.direction, hit.t,
+                                   dot(surface.worldNormal, path.direction));
+            emissionWeight = powerHeuristic(path.previousPdf, emissionPdf);
         }
-        emitted = emission * weight;
-        addRadiance(frame, path, wavelengths, path.throughput * emitted);
-    }
-    flushPrimaryLight(frame.film, path);
-    if (path.hasFlag(pathFlagFinalRay) || reachedKindBounces(frame, loadLightPath(frame.pool, slot))) {
-        if (updates)
-            updateRadianceCacheEnd(frame.cache, wavelengths, slot, emitted);
-        finishPath(frame.film, path);
-        storePath(frame.pool, slot, path);
-        pushFree(frame, slot);
-        return;
-    }
+    } else
+        emission = float4(0.0, 0.0, 0.0, 0.0);
+    const float4 emitted = emission * emissionWeight;
+    bool ends = path.hasFlag(pathFlagFinalRay) || reachedKindBounces(frame, loadLightPath(frame.pool, slot));
     //! The cache holds the light that leaves the vertex without its emission, so the path ends there.
-    float4 cached;
-    if (mayEndInRadianceCache(frame.cache, path.depth() + 1, path.hasFlag(pathFlagDelta))
-        && queryRadianceCache(frame.cache, wavelengths, position, context.geometricNormal.xyz, cached)) {
-        addRadiance(frame, path, wavelengths, path.throughput * cached);
+    float4 cached = float4(0.0, 0.0, 0.0, 0.0);
+    float4 queried;
+    if (!ends && mayEndInRadianceCache(frame.cache, path.depth() + 1, path.hasFlag(pathFlagDelta), frame.pool.minRayPdf[slot])
+        && queryRadianceCache(frame.cache, wavelengths, position, context.geometricNormal.xyz, queried)) {
+        cached = queried;
+        ends = true;
+    }
+    if (!E.vertex(frame, slot, path, surface, hit, closure, wavelengths, emission, emissionWeight, emissionPdf, cached, ends)) {
         if (updates)
             updateRadianceCacheEnd(frame.cache, wavelengths, slot, emitted + cached);
-        finishPath(frame.film, path);
+        E.end(frame, path);
         storePath(frame.pool, slot, path);
         pushFree(frame, slot);
         return;
@@ -137,90 +210,62 @@ void shadeSurfacePath<let resamplesDirect : bool>(WavefrontFrame frame, uint par
     const bool backfacing = isBackfacing(context);
     SurfaceScatter scatter;
     scatter.bsdf = makePrincipled(inputs, view, context.geometricNormal.xyz, backfacing, wavelengths, sceneEnergyLut(scene),
-                                    hasDispersion && !path.hasFlag(pathFlagSecondaryTerminated));
-    const float3 albedo = saturate(wavelengths.toFilm(scatter.bsdf.albedo()));
-    writePrimaryAovs(frame.film, path, albedo, safeNormalize(inputs.normalRotation.xyz), cameraRayDistance(frame, path, slot, hit.t), hit.instance);
-    if (frame.film.splitsLighting != 0 && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample)) {
-        const DemodulationAlbedo demodulation = demodulationAlbedo(inputs, view, context.geometricNormal.xyz, backfacing, sceneEnergyLut(scene));
-        writeDemodulation(frame.film, path, demodulation.diffuse, demodulation.specularGuide(frame.film.approximatesSpecular != 0), scatter.bsdf.roughness());
+                                    E.film() && hasDispersion && !path.hasFlag(pathFlagSecondaryTerminated));
+    if (E.film()) {
+        const float3 albedo = saturate(wavelengths.toFilm(scatter.bsdf.albedo()));
+        writePrimaryAovs(frame.film, path, albedo, safeNormalize(inputs.normalRotation.xyz), cameraRayDistance(frame, path, slot, hit.t), hit.instance);
+        if (frame.film.splitsLighting != 0 && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample)) {
+            const DemodulationAlbedo demodulation = demodulationAlbedo(inputs, view, context.geometricNormal.xyz, backfacing, sceneEnergyLut(scene));
+            writeDemodulation(frame.film, path, demodulation.diffuse, demodulation.specularGuide(frame.film.approximatesSpecular != 0), scatter.bsdf.roughness());
+        }
     }
 
     path.setLightSet(surface.instanceFlags >> lightSetShift);
-    const float4 lightU = bouncePattern(frame, path, 0);
-    const float4 bsdfU = bouncePattern(frame, path, 1);
-    const float3 shadowOrigin = spawnOrigin(surface, view);
+    const float4 bsdfU = E.bsdfPattern(frame, path);
+    //! Events without a film sample the lights from the hit itself.
+    const float3 shadowOrigin = E.film() ? spawnOrigin(surface, view) : position;
     //! As Cycles' Christensen-Burley, subsurface scattering after a diffuse bounce stays diffuse.
     float subsurfaceProbability = 0.0;
     float4 subsurfaceWeights = float4(0.0, 0.0, 0.0, 0.0);
     float4 radius = float4(0.0, 0.0, 0.0, 0.0);
-    if (hasSubsurface && inputs.subsurface.w > 0.0 && lightPathCount(loadLightPath(frame.pool, slot), lightPathDiffuseShift) == 0) {
+    if (hasSubsurface && E.film() && inputs.subsurface.w > 0.0 && lightPathCount(loadLightPath(frame.pool, slot), lightPathDiffuseShift) == 0) {
         radius = subsurfaceRadius(inputs.subsurface.xyz, wavelengths);
         const float4 weights = select(radius > 0.0, float4(1.0, 1.0, 1.0, 1.0) * inputs.subsurface.w, float4(0.0, 0.0, 0.0, 0.0));
         subsurfaceWeights = scatter.bsdf.splitSubsurface(weights, subsurfaceProbability);
+        E.splitSubsurface(frame, path, subsurfaceProbability);
     }
     //! A slot has one shadow ray, so a subsurface path lights its entry or its exit by a coin flip; each light sample scales by the inverse of its chance.
-    LightReceiver receiver = depthReceiver(frame, path, scatter.bsdf.lightReceiver(view));
-    receiver.cell = visibilityCell(frame, position, receiver.normal, path.lightSet());
-    path.setReceiver(receiver);
+    path.setReceiver(E.receiver(frame, path, scatter.bsdf, surface));
     PathState lit = path;
     lit.throughput /= 1.0 - 0.5 * subsurfaceProbability;
-    //! A cache update pixel lights its primary vertex by NEE, so the cache learns that light too.
-    const bool direct = resamplesDirect && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample) && !updates;
-    const bool dispersive = hasDispersion && !path.hasFlag(pathFlagSecondaryTerminated);
-    const uint directFlags = (isLastVertex(frame, path) ? directVertexLast : 0u) | (path.hasFlag(pathFlagSecondaryTerminated) ? directVertexSecondaryTerminated : 0u)
-                             | (path.hasFlag(pathFlagRgb) ? directVertexRgb : 0u) | (dispersive ? directVertexDispersion : 0u);
-    if (bsdfU.z < subsurfaceProbability) {
-        if (updates) {
-            stopRadianceCacheUpdate(frame.cache, slot);
-            path.setFlag(pathFlagCacheUpdate, false);
-            lit.setFlag(pathFlagCacheUpdate, false);
-        }
-        if (direct)
-            writeDirectVertex(frame, path, surface, closure, hit.instance, float4(0.0, 0.0, 0.0, 0.0), directFlags);
-        const float4 diskU = subsurfacePattern(frame, path);
-        if (diskU.w < 0.5)
-            queueDirectLight(frame, parity, slot, scene, lit, wavelengths, scatter, shadowOrigin, lightU);
-        const SubsurfaceExit exit =
-            probeSubsurface(scene, hit.instance, position, context.geometricNormal.xyz, backfacing, radius, diskU.xyz, raySeed(frame, path, 5));
-        path.throughput *= subsurfaceWeights / subsurfaceProbability * exit.weight;
-        LambertScatter lambert;
-        lambert.normal = exit.normal;
-        lambert.geometricNormal = exit.geometricNormal;
-        const BsdfSample exitSample = lambert.sampleScatter(bsdfU.xy);
-        if (!exit.found || exitSample.pdf <= 0.0) {
-            finishPath(frame.film, path);
-            storePath(frame.pool, slot, path);
-            pushFree(frame, slot);
-            return;
-        }
-        const float3 exitOrigin = offsetRayOrigin(exit.position, exit.geometricNormal);
-        if (diskU.w >= 0.5) {
-            lit.throughput = path.throughput * 2.0;
-            lit.setReceiver(depthReceiver(frame, path, diffuseReceiver(exit.geometricNormal, exit.geometricNormal)));
-            queueDirectLight(frame, parity, slot, scene, lit, wavelengths, lambert, exitOrigin, lightU);
-        }
-        if (path.depth() == 0) {
-            path.diffuseFraction = 1.0;
-            path.primaryDirection = exitSample.direction;
-        }
-        path.setFlag(pathFlagDelta, false);
-        path.previousPdf = exitSample.pdf;
-        recordScatterPdf(frame.pool, slot, exitSample.pdf);
-        path.origin = exitOrigin;
-        path.setReceiver(depthReceiver(frame, path, diffuseReceiver(exit.geometricNormal, exit.geometricNormal)));
-        path.direction = exitSample.direction;
-        path.cone = widenRayCone(cone, 1.0);
-        recordLightPath(frame.pool, slot, lightPathDiffuse);
-        continueOrFinish(frame, parity, slot, path, bsdfU.w);
+    const bool subsurface = hasSubsurface && bsdfU.z < subsurfaceProbability;
+    if (subsurface && updates) {
+        stopRadianceCacheUpdate(frame.cache, slot);
+        path.setFlag(pathFlagCacheUpdate, false);
+        lit.setFlag(pathFlagCacheUpdate, false);
+    }
+    //! A subsurface vertex asks for the light of its entry, which ShadeSubsurface may move to the exit by a coin flip.
+    if (E.lights(frame, path))
+        requestDirectLight(frame, slot, lit, shadowOrigin, view, context.geometricNormal.xyz,
+                           (backfacing ? directRequestBackfacing : 0u) | (subsurface ? directRequestSubsurface : 0u));
+    //! ShadeSubsurface walks to the exit, so the ray queries of the walk take no registers of Shade; the hit field keeps the radius.
+    if (subsurface) {
+        path.throughput *= subsurfaceWeights / subsurfaceProbability;
+        path.origin = position;
+        path.cone = cone;
+        frame.pool.hit[slot] = asuint(radius);
+        storePath(frame.pool, slot, path);
         return;
     }
-    if (direct)
-        writeDirectVertex(frame, path, surface, closure, hit.instance, lit.throughput, directFlags);
-    else
-        queueDirectLight(frame, parity, slot, scene, lit, wavelengths, scatter, shadowOrigin, lightU);
 
     float diffuseFraction;
     const BsdfSample sample = scatter.bsdf.sample(float3(bsdfU.xy, bsdfU.z - subsurfaceProbability), diffuseFraction);
+    E.scatter(frame, parity, slot, path, surface, scatter.bsdf, wavelengths, sample, diffuseFraction, cone, bsdfU.w, updates);
+}
+
+//! The BSDF sample of a path tracer vertex: it ends the path or queues it for the next Extend after Russian roulette.
+void scatterFilmPath(WavefrontFrame frame, uint parity, uint slot, PathState path, Surface surface, PrincipledBsdf bsdf, Wavelengths wavelengths,
+                     BsdfSample sample, float diffuseFraction, RayCone cone, float roulette, bool updates) {
     if (sample.pdf <= 0.0 || all(sample.weight <= 0.0)) {
         finishPath(frame.film, path);
         storePath(frame.pool, slot, path);
@@ -232,7 +277,6 @@ void shadeSurfacePath<let resamplesDirect : bool>(WavefrontFrame frame, uint par
         deferRadianceCacheThroughput(frame.cache, wavelengths, slot, sample.weight);
     if (path.depth() == 0) {
         path.diffuseFraction = diffuseFraction;
-        path.primaryDirection = sample.direction;
     }
     if ((sample.flags & bsdfFlagDispersive) != 0)
         path.setFlag(pathFlagSecondaryTerminated, true);
@@ -243,27 +287,9 @@ void shadeSurfacePath<let resamplesDirect : bool>(WavefrontFrame frame, uint par
         recordScatterPdf(frame.pool, slot, sample.pdf);
     path.origin = spawnOrigin(surface, sample.direction);
     path.direction = sample.direction;
-    const float roughness = scatter.bsdf.roughness();
+    const float roughness = bsdf.roughness();
     path.cone = delta ? cone : widenRayCone(cone, roughness * roughness);
     recordLightPath(frame.pool, slot, bsdfLightPathEvent(sample.flags));
-    continueOrFinish(frame, parity, slot, path, bsdfU.w);
+    continueOrFinish(frame, parity, slot, path, roulette);
 }
 
-//! Resolves the alpha occluder that Shadow found: an opaque one drops the shadow ray, a clear one moves it past the hit for the next pass.
-void resolveShadowAlphaPath(WavefrontFrame frame, uint parity, uint slot) {
-    const SceneRecord scene = frame.scene[0];
-    PathState path = loadPath(frame.pool, slot);
-    uint4 state = frame.pool.state[slot];
-    state.z &= ~pathFlagShadowAlpha;
-    frame.pool.state[slot] = state;
-    const PathHit hit = loadHit(frame.pool, slot);
-    const float4 origin = frame.pool.shadowOrigin[slot];
-    const float3 direction = frame.pool.shadowDirection[slot].xyz;
-    if (passesOpacity(frame, path, closureOpacity(frame.pool.closures[slot]), 3 + hit.primitive))
-        return;
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, direction, hit.t, makeRayCone(0.0, 0.0));
-    const float3 moved = offsetAlong(surface.context.position.xyz, surface.worldNormal, direction);
-    const float remaining = origin.w >= floatMax ? floatMax : max(origin.w - length(moved - origin.xyz), 0.0);
-    frame.pool.shadowOrigin[slot] = float4(moved, remaining);
-    pushShadow(frame, parity, slot);
-}

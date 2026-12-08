@@ -31,6 +31,9 @@ struct MaterialInfo {
 
 Shaders::MaterialTextureRecord makeTextureRecord(const Scene::MaterialTexture& texture, const TextureTable& textures);
 
+//! True when a graph material shows only the front of its faces for these instance attributes: its transparency is 0 at the front and 1 at the back.
+bool showsFrontOnly(const Scene::Scene& scene, const TextureTable& textures, const Scene::Material& material, std::span<const Core::float4> attributes);
+
 //! The GPU records of the scene materials in dense order, then a default material for empty slots at getCount(), and the texture records of their set slots.
 class MaterialTable {
 public:

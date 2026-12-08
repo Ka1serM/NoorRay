@@ -139,15 +139,19 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
     const Source source{reader.pointer(depsgraph), static_cast<std::uint32_t>(reader.integer(reader.get(depsgraph, "scene"), "session_uid"))};
     if (textures.setLimit(textureLimit(reader, depsgraph)))
         pass.imagesChanged = true;
-    if (approximate != this->approximate || source != this->source)
+    const bool fresh = approximate != this->approximate || source != this->source;
+    if (fresh)
         reset(scene);
     this->approximate = approximate;
     this->source = source;
+    if (fresh || pass.imagesChanged)
+        startImages(pass, depsgraph);
     readEmitters(pass, depsgraph);
     reader.forEach(reader.get(depsgraph, "object_instances"), [&](const Object& instance) { syncInstance(pass, instance); });
     applyLightLinking(pass);
     syncCamera(pass);
     syncWorld(pass);
+    textures.finish(reader, pass.diagnostics, scene);
     warnings = pass.diagnostics.takeWarnings();
     if (std::expected<void, Core::Error> read = reader.takeError(); !read) {
         reset(scene);
@@ -156,6 +160,13 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
     removeUnseen(scene);
     removeUnusedTextures(scene);
     return {};
+}
+
+void SceneSync::startImages(Pass& pass, const Object& depsgraph) {
+    Reader& reader = pass.reader;
+    for (const Object& id : reader.items(reader.get(depsgraph, "ids")))
+        if (reader.text(id, "id_type") == "IMAGE")
+            textures.start(reader, pass.diagnostics, pass.scene, id);
 }
 
 void SceneSync::removeUnusedTextures(Scene::Scene& scene) {
@@ -314,6 +325,99 @@ void SceneSync::applyLightLinking(Pass& pass) {
     }
 }
 
+std::optional<SceneSync::InstanceKey> SceneSync::readKey(Reader& reader, const Object& instance, const bool instanced, const std::uintptr_t parent,
+                                                         const std::uintptr_t original) {
+    InstanceKey key{};
+    if (!instanced) {
+        key[0] = original;
+        return key;
+    }
+    key[0] = parent;
+    const Object persistent = reader.get(instance, "persistent_id");
+    const Object values(PySequence_Tuple(persistent.get()));
+    if (!values) {
+        PyErr_Clear();
+        reader.fail("Blender data: persistent_id is not a sequence");
+        return std::nullopt;
+    }
+    const Py_ssize_t count = std::min<Py_ssize_t>(PyTuple_Size(values.get()), 8);
+    for (Py_ssize_t index = 0; index < count; ++index)
+        key[1 + std::size_t(index)] = static_cast<std::uint32_t>(PyLong_AsLong(PyTuple_GetItem(values.get(), index)));
+    key[9] = 1;
+    return key;
+}
+
+std::expected<void, Core::Error> SceneSync::syncMotion(Scene::Scene& scene, const Object& depsgraph, const std::uint32_t key, const std::uint32_t keys) {
+    if (key >= keys)
+        return Core::fail(Core::ErrorCode::InvalidArgument, "the motion key is not below the number of keys");
+    if (key == 0) {
+        motionKeys.clear();
+        cameraKeys = {};
+    }
+    Reader reader;
+    const auto record = [&](std::pair<std::vector<Core::Transform>, std::uint32_t>& keyed, const Core::Transform& transform) {
+        keyed.first.resize(keys);
+        keyed.first[key] = transform;
+        //! An object that a key misses has no motion.
+        keyed.second = keyed.second == key ? key + 1 : 0;
+    };
+    reader.forEach(reader.get(depsgraph, "object_instances"), [&](const Object& instance) {
+        if (reader.failed() || (!reader.flag(instance, "show_self") && !reader.flag(instance, "show_particles")))
+            return;
+        const bool instanced = reader.flag(instance, "is_instance");
+        const Object object = reader.get(instance, "object");
+        const std::uintptr_t parent = instanced ? reader.pointer(reader.get(reader.get(instance, "parent"), "original")) : 0;
+        const std::optional<InstanceKey> id = readKey(reader, instance, instanced, parent, instanced ? 0 : reader.pointer(reader.get(object, "original")));
+        if (!id || reader.failed())
+            return;
+        record(motionKeys[*id], toYUp(reader.matrix(reader.get(instance, "matrix_world"))));
+    });
+    if (const Object camera = reader.find(reader.get(depsgraph, "scene_eval"), "camera"))
+        record(cameraKeys, toYUp(reader.matrix(reader.get(camera, "matrix_world"))));
+    if (std::expected<void, Core::Error> read = reader.takeError(); !read)
+        return read;
+    if (key + 1 == keys)
+        applyMotion(scene, keys);
+    return {};
+}
+
+void SceneSync::applyMotion(Scene::Scene& scene, const std::uint32_t keys) {
+    const auto keysOf = [&](const InstanceKey& id) {
+        //! The hair meshes of an object have its key with 2 (n + 1) added in the last place.
+        InstanceKey base = id;
+        base[9] %= 2;
+        const auto found = motionKeys.find(base);
+        return found != motionKeys.end() && found->second.second == keys ? found->second.first : std::vector<Core::Transform>{};
+    };
+    for (const auto& [id, instance] : instances)
+        if (const Scene::Instance* current = scene.find(instance.handle); current) {
+            std::vector<Core::Transform> motion = keysOf(id);
+            if (!motion.empty() || !current->motion.empty())
+                scene.setInstanceMotion(instance.handle, std::move(motion));
+        }
+    for (const auto& [id, light] : lights)
+        if (const Scene::Light* current = scene.find(light.handle); current) {
+            std::vector<Core::Transform> motion = keysOf(id);
+            if (!motion.empty() || !current->motion.empty())
+                scene.setLightMotion(light.handle, std::move(motion));
+        }
+    cameraMotion = cameraKeys.second == keys ? cameraKeys.first : std::vector<Core::Transform>{};
+    if (scene.find(camera))
+        scene.setCameraMotion(camera, cameraMotion);
+    motionKeys.clear();
+    cameraKeys = {};
+}
+
+void SceneSync::clearMotion(Scene::Scene& scene) {
+    for (const auto& [id, instance] : instances)
+        scene.setInstanceMotion(instance.handle, {});
+    for (const auto& [id, light] : lights)
+        scene.setLightMotion(light.handle, {});
+    cameraMotion.clear();
+    if (scene.find(camera))
+        scene.setCameraMotion(camera, {});
+}
+
 void SceneSync::syncInstance(Pass& pass, const Object& instance) {
     Reader& reader = pass.reader;
     const bool showSelf = reader.flag(instance, "show_self");
@@ -340,23 +444,10 @@ void SceneSync::syncInstance(Pass& pass, const Object& instance) {
     const ObjectState& state = found->second;
     if (state.kind == ObjectState::Kind::Skip || reader.failed())
         return;
-    InstanceKey key{};
-    if (instanced) {
-        key[0] = parent;
-        const Object persistent = reader.get(instance, "persistent_id");
-        const Object values(PySequence_Tuple(persistent.get()));
-        if (!values) {
-            PyErr_Clear();
-            reader.fail("Blender data: persistent_id is not a sequence");
-            return;
-        }
-        const Py_ssize_t count = std::min<Py_ssize_t>(PyTuple_Size(values.get()), 8);
-        for (Py_ssize_t index = 0; index < count; ++index)
-            key[1 + std::size_t(index)] = static_cast<std::uint32_t>(PyLong_AsLong(PyTuple_GetItem(values.get(), index)));
-        key[9] = 1;
-    } else {
-        key[0] = state.original;
-    }
+    const std::optional<InstanceKey> read = readKey(reader, instance, instanced, parent, state.original);
+    if (!read)
+        return;
+    const InstanceKey& key = *read;
     const Core::Transform transform = toYUp(reader.matrix(reader.get(instance, "matrix_world")));
     if (reader.failed())
         return;
@@ -424,6 +515,10 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
         return state;
     state.original = reader.pointer(reader.get(object, "original"));
     if (type == "LIGHT") {
+        //! A Cycles portal only guides the sampling of the world and emits nothing.
+        if (const Object cycles = reader.find(reader.get(object, "data"), "cycles");
+            cycles && reader.find(cycles, "is_portal") && reader.flag(cycles, "is_portal"))
+            return state;
         state.light = readLight(pass, object);
         state.kind = ObjectState::Kind::Light;
         return state;
@@ -569,7 +664,7 @@ const SceneSync::ObjectVolume* SceneSync::resolveVolume(Pass& pass, const Object
 
 void SceneSync::shapeVolume(Pass& pass, const Object& data, Scene::Volume& volume) {
     MeshLayout layout;
-    const Scene::Mesh mesh = pass.meshes.read(data, {}, {}, layout);
+    const Scene::Mesh mesh = pass.meshes.read(data, {}, {}, {}, layout);
     volume.bounds = {};
     for (const std::uint32_t index : mesh.indices)
         volume.bounds.grow(mesh.positions[index]);
@@ -665,24 +760,26 @@ Scene::MeshHandle SceneSync::resolveMesh(Pass& pass, const Object& object, const
     if (mesh.generation != generation && stale) {
         if (mesh.request != request)
             mesh.layout = {};
-        Scene::Mesh read = type == "MESH"     ? pass.meshes.read(data, reader.text(data, "name"), request, mesh.layout)
+        Scene::Mesh read = type == "MESH"     ? pass.meshes.read(data, object, reader.text(data, "name"), request, mesh.layout)
                            : type == "CURVES" ? pass.strands.readCurves(data, request.slotMaterials.front())
                                               : pass.strands.readPoints(data, request.slotMaterials.front());
         if (reader.failed())
             return {};
         if (mesh.layout.reused) {
             const auto fill = [&](Scene::Mesh& target) { return MeshReader::fill(mesh.layout, target); };
-            if (!scene.updateMesh(mesh.handle, !mesh.layout.patches.empty(), fill)) {
+            //! Blender evaluates the modifiers again on a move of the object, so a read often finds the mesh it has.
+            const Scene::Mesh* last = scene.find(mesh.handle);
+            if ((!last || !MeshReader::matches(mesh.layout, *last)) && !scene.updateMesh(mesh.handle, !mesh.layout.patches.empty(), fill)) {
                 reader.fail(std::format("mesh '{}' has the corners of its last read, but not its sizes", name));
                 return {};
             }
         } else if (read.indices.empty()) {
-            if (!insertedMesh)
-                scene.remove(mesh.handle);
-            meshes.erase(foundMesh);
-            return {};
+            //! A mesh without faces keeps its record with no handle, so that a later sync reads it only when it changes.
+            scene.remove(mesh.handle);
+            mesh.handle = {};
+            mesh.request = std::move(request);
         } else {
-            if (insertedMesh)
+            if (!mesh.handle)
                 mesh.handle = scene.addMesh(std::move(read));
             else
                 scene.setMesh(mesh.handle, std::move(read));
@@ -763,8 +860,11 @@ Scene::Light SceneSync::readLight(Pass& pass, const Object& object) {
     result.hidden = hiddenRays(reader, object, {"visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter"});
     result.visibleToCamera = reader.flag(object, "visible_camera");
     result.castsShadow = !reader.find(light, "use_shadow") || reader.flag(light, "use_shadow");
-    if (const Object cycles = reader.get(light, "cycles"); cycles && reader.find(cycles, "max_bounces"))
+    if (const Object cycles = reader.find(light, "cycles"); cycles && reader.find(cycles, "max_bounces"))
         result.maxBounces = static_cast<std::uint32_t>(std::max(reader.integer(cycles, "max_bounces"), 0));
+    if (const Object cycles = reader.find(light, "cycles"); cycles && reader.find(cycles, "use_multiple_importance_sampling"))
+        result.usesMis = reader.flag(cycles, "use_multiple_importance_sampling");
+    result.softFalloff = !reader.find(light, "use_soft_falloff") || reader.flag(light, "use_soft_falloff");
     const std::string type = reader.text(light, "type");
     if (type == "POINT" || type == "SPOT") {
         result.type = type == "POINT" ? Scene::LightType::Point : Scene::LightType::Spot;
@@ -861,22 +961,28 @@ void SceneSync::syncCamera(Pass& pass) {
             size = reader.number(camera, "sensor_height");
         const float width = fit == "HORIZONTAL" ? size : size * aspect;
         const float height = fit == "HORIZONTAL" ? size / aspect : size;
-        const float larger = std::max(width, height);
+        //! Blender measures the shift and the orthographic scale along the side that the sensor fits.
+        const float fitted = fit == "HORIZONTAL" ? width : height;
         const Core::Transform world = reader.matrix(reader.get(object, "matrix_world"));
         float focusDistance = reader.number(dof, "focus_distance");
         if (const Object focus = reader.find(dof, "focus_object")) {
-            const Core::float3 target = reader.matrix(reader.get(focus, "matrix_world")).getTranslation();
-            focusDistance = -world.inverse().transformPoint(target).z;
+            Core::Transform target = reader.matrix(reader.get(focus, "matrix_world"));
+            //! Like Cycles, a camera that focuses on a bone of an armature focuses on the head of its pose bone.
+            const std::string bone = reader.text(dof, "focus_subtarget");
+            if (const Object pose = reader.find(focus, "pose"); pose && !bone.empty())
+                if (const Object poseBone = reader.findItem(reader.get(pose, "bones"), bone))
+                    target = target * reader.matrix(reader.get(poseBone, "matrix"));
+            focusDistance = -world.inverse().transformPoint(target.getTranslation()).z;
         }
         result.transform = toYUp(world);
         result.previousTransform = result.transform;
         result.verticalFov = 2.0f * std::atan(0.5f * height / reader.number(camera, "lens"));
-        result.orthographicHeight = reader.number(camera, "ortho_scale") * height / larger;
+        result.orthographicHeight = reader.number(camera, "ortho_scale") * height / fitted;
         result.focusDistance = std::max(focusDistance, 1e-4f);
         result.fStop = reader.flag(dof, "use_dof") ? reader.number(dof, "aperture_fstop") : 0.0f;
         result.sensor.width = width / 1000.0f;
         result.sensor.height = height / 1000.0f;
-        result.sensor.offset = {reader.number(camera, "shift_x") * larger / 1000.0f, reader.number(camera, "shift_y") * larger / 1000.0f};
+        result.sensor.offset = {reader.number(camera, "shift_x") * fitted / 1000.0f, reader.number(camera, "shift_y") * fitted / 1000.0f};
         const int blades = reader.integer(dof, "aperture_blades");
         result.blades = blades >= 3 ? static_cast<std::uint32_t>(blades) : 0;
         result.apertureRotation = reader.number(dof, "aperture_rotation");
@@ -958,7 +1064,7 @@ void SceneSync::syncWorld(Pass& pass) {
         worldSky.reset();
     }
     const Scene::Environment& last = pass.scene.getEnvironment();
-    environment.nodeTree = last.nodeTree && Materials::isSameTree(*last.nodeTree, *tree) ? last.nodeTree : std::move(tree);
+    environment.nodeTree = last.nodeTree && Materials::isSameTree(*last.nodeTree, *tree) ? last.nodeTree : tree;
     pass.scene.setEnvironment(environment);
 }
 

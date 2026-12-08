@@ -1,4 +1,5 @@
 import math
+import threading
 import time
 
 import bpy
@@ -17,6 +18,10 @@ FINAL_UPDATE_INTERVAL = 1.0
 MAX_REPORTED_WARNINGS = 8
 #! The weight of the newest frame time in the viewport's frame rate.
 FRAME_RATE_SMOOTHING = 0.1
+#! The seconds that the view must keep one size before the film takes it; until then the view stretches the film of the old size.
+RESIZE_SETTLE = 0.25
+#! The samples of a material preview; the denoiser cleans the rest.
+PREVIEW_SAMPLES = 32
 #! Blender is Z-up and NoorRay is Y-up.
 Y_UP = np.array(((1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0), (0.0, -1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)))
 
@@ -61,6 +66,8 @@ def view_camera(region_data, scene, projection):
         #! An orthographic view clips from a negative near plane, but NoorRay starts its rays at the camera.
         camera_to_world = camera_to_world @ np.array(((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, -near), (0, 0, 0, 1)), dtype=np.float64)
         view["near"], view["far"] = 0.0, far - near
+    #! The aspect of the view, which the film does not have while it keeps its old size during a resize.
+    view["aspect"] = projection[1][1] / projection[0][0]
     camera = scene.camera
     if region_data.view_perspective == "CAMERA" and camera is not None and camera.type == "CAMERA":
         view["through_camera"] = True
@@ -94,21 +101,33 @@ def mist(scene, depth):
     return value * value if falloff == "QUADRATIC" else np.sqrt(value)
 
 
-def write_passes(scene, session, passes):
+def write_passes(scene, session, passes, view):
     shape = (session.height, session.width)
     for name in ("Normal", "Diffuse Color"):
-        if name in passes:
+        if (target := passes.find_by_name(name, view)) is not None:
             values = np.empty((*shape, 3), np.float32)
             session.read_pass(name, values)
-            show(passes[name], values)
-    if "Depth" not in passes and "Mist" not in passes:
+            show(target, values)
+    depth_pass, mist_pass = passes.find_by_name("Depth", view), passes.find_by_name("Mist", view)
+    if depth_pass is None and mist_pass is None:
         return
     depth = np.empty((*shape, 1), np.float32)
     session.read_pass("Depth", depth)
-    if "Depth" in passes:
-        show(passes["Depth"], depth)
-    if "Mist" in passes:
-        show(passes["Mist"], np.ascontiguousarray(mist(scene, depth)))
+    if depth_pass is not None:
+        show(depth_pass, depth)
+    if mist_pass is not None:
+        show(mist_pass, np.ascontiguousarray(mist(scene, depth)))
+
+
+#! The sensor side in millimetres that Blender measures the shift along; Auto fits the sensor width to the larger image side.
+def fitted_sensor(camera):
+    return camera.sensor_height if camera.sensor_fit == "VERTICAL" else camera.sensor_width
+
+
+#! The size of the final image in pixels.
+def scene_size(scene):
+    scale = scene.render.resolution_percentage / 100.0
+    return max(int(scene.render.resolution_x * scale), 1), max(int(scene.render.resolution_y * scale), 1)
 
 
 #! Blender binds the texture of a GPUTexture when it draws with it, and the session finds the OpenGL texture by that binding.
@@ -120,22 +139,84 @@ def bind_texture(texture):
     batch.draw(shader)
 
 
-#! The frame offsets that motion blur samples: equal shares of the area of the shutter curve.
-def shutter_times(scene):
+#! The CPU copy of a Blender that cannot share images: a storage buffer takes the film as half floats and a shader unpacks it into an RGBA16F texture.
+class FilmCopy:
+    def __init__(self, session, width, height):
+        session.open_copy()
+        self.size = width, height
+        self.words = gpu.types.Buffer("UINT", width * height * 2)
+        self.storage = gpu.types.GPUStorageBuf(self.words)
+        self.offscreen = gpu.types.GPUOffScreen(width, height, format="RGBA16F")
+        self.shader = film_copy_shader()
+        self.batch = batch_for_shader(self.shader, "TRIS", {"pos": ((-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0))})
+        self.shown = False
+
+    #! Takes the newest finished frame; the texture keeps the last frame until a new one is finished.
+    def update(self, session):
+        if not session.read_copy(self.words):
+            return
+        self.storage.update(self.words)
+        with self.offscreen.bind():
+            self.shader.bind()
+            self.shader.uniform_int("width", self.size[0])
+            self.shader.storage_block("packed", self.storage)
+            self.batch.draw(self.shader)
+        self.shown = True
+
+    @property
+    def texture(self):
+        return self.offscreen.texture_color if self.shown else None
+
+
+FILM_COPY_SHADER = None
+
+
+def film_copy_shader():
+    global FILM_COPY_SHADER
+    if FILM_COPY_SHADER is None:
+        info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant("INT", "width")
+        info.storage_buf(0, "uint", "packed[]", qualifiers={"READ"})
+        info.vertex_in(0, "VEC2", "pos")
+        info.fragment_out(0, "VEC4", "color")
+        info.vertex_source("void main() { gl_Position = vec4(pos, 0.0, 1.0); }")
+        info.fragment_source("void main() {\n"
+                             "  int index = (int(gl_FragCoord.y) * width + int(gl_FragCoord.x)) * 2;\n"
+                             "  color = vec4(unpackHalf2x16(packed[index]), unpackHalf2x16(packed[index + 1]));\n"
+                             "}")
+        FILM_COPY_SHADER = gpu.shader.create_from_info(info)
+    return FILM_COPY_SHADER
+
+
+#! The frame offsets of the motion keys, evenly over the shutter interval, and the times in [0, 1] of it at evenly spaced quantiles of the shutter curve.
+def shutter(scene):
     render = scene.render
-    if not render.use_motion_blur:
-        return [0.0]
+    if not render.use_motion_blur or render.motion_blur_shutter <= 0.0:
+        return [], []
     mapping = render.motion_blur_shutter_curve
     mapping.initialize()
     positions = (np.arange(SHUTTER_CURVE_SAMPLES) + 0.5) / SHUTTER_CURVE_SAMPLES
     weights = np.array([max(mapping.evaluate(mapping.curves[0], position), 0.0) for position in positions])
     if weights.sum() <= 0.0:
-        return [0.0]
-    steps = min(scene.noorray.motion_steps, scene.noorray.samples)
+        return [], []
     area = np.concatenate(((0.0,), np.cumsum(weights) / weights.sum()))
-    opened = np.interp((np.arange(steps) + 0.5) / steps, area, np.linspace(0.0, 1.0, SHUTTER_CURVE_SAMPLES + 1))
+    quantiles = np.interp(np.linspace(0.0, 1.0, SHUTTER_CURVE_SAMPLES + 1), area, np.linspace(0.0, 1.0, SHUTTER_CURVE_SAMPLES + 1))
     start = {"START": 0.0, "CENTER": -0.5, "END": -1.0}[render.motion_blur_position]
-    return list((opened + start) * render.motion_blur_shutter)
+    keys = (np.linspace(0.0, 1.0, scene.noorray.motion_steps) + start) * render.motion_blur_shutter
+    return list(keys), list(quantiles)
+
+
+#! Blender renders the previews on a job thread, one after another or at the same time; one session renders them in turn, so they share one device.
+class Previews:
+    lock = threading.Lock()
+    session = None
+
+    #! A new engine of the viewport or a final render takes the device of the previews, when no preview renders.
+    @classmethod
+    def release(cls):
+        if cls.lock.acquire(blocking=False):
+            cls.session = None
+            cls.lock.release()
 
 
 def report_warnings(engine, session):
@@ -149,7 +230,7 @@ def report_warnings(engine, session):
 class NoorRayRenderEngine(bpy.types.RenderEngine):
     bl_idname = "NOORRAY"
     bl_label = "NoorRay"
-    bl_use_preview = False
+    bl_use_preview = True
     bl_use_shading_nodes_custom = False
     bl_use_eevee_viewport = True
 
@@ -160,8 +241,17 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         self.view = None
         self.pixels = None
         self.texture = None
+        #! The last shared texture that holds a frame, drawn while a new texture of another size has none.
+        self.shown = None
+        #! The size of the film, and the new size of the view with the time it first had it while it is changing.
+        self.film = None
+        self.resizing = None
         #! Only a drawing OpenGL Blender shares the film on the GPU; after a failure the film goes through the CPU until the region size changes.
         self.shares = not bpy.app.background and gpu.platform.backend_type_get() == "OPENGL"
+        #! Blender's Vulkan backend cannot share images with another Vulkan device, so the viewport says that its copy goes through the CPU.
+        self.backend_warning = None if bpy.app.background or self.shares else "Slow CPU copy: GPU Backend Vulkan, use OpenGL"
+        self.film_copy = None
+        self.fast_copy = True
         self.unshared = None
         self.reported = set()
         self.error = None
@@ -170,6 +260,9 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         #! The smoothed seconds per viewport frame, and the time of the last rendered frame; None until two frames follow each other.
         self.frame_time = None
         self.rendered = None
+        #! Whether the viewport was paused at the last update, and the last drawn texture with its place, which a paused viewport keeps showing.
+        self.paused = False
+        self.drawn = None
 
     def update_render_passes(self, scene, render_layer):
         self.register_pass(scene, render_layer, "Combined", 4, "RGBA", "COLOR")
@@ -187,9 +280,13 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         if scene.camera is None:
             self.report({"ERROR"}, "NoorRay: the scene has no active camera")
             return
-        scale = scene.render.resolution_percentage / 100.0
-        width = max(int(scene.render.resolution_x * scale), 1)
-        height = max(int(scene.render.resolution_y * scale), 1)
+        width, height = scene_size(scene)
+        if self.is_preview:
+            try:
+                self.render_preview(depsgraph, width, height)
+            except RuntimeError as error:
+                print(f"NoorRay: the preview failed: {error}")
+            return
         border = None
         if scene.render.use_border:
             border = border_pixels((scene.render.border_min_x, scene.render.border_max_x, scene.render.border_min_y, scene.render.border_max_y), width, height)
@@ -205,56 +302,100 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         #! With Persistent Data Blender keeps this engine for the next frame, whose sync reads only what changed.
         session = self.session
         if session is None:
+            Previews.release()
             session = noorray.Engine(right - left, top - bottom)
         elif border is None:
             border = (0, 0, width, height)
         session.resize(right - left, top - bottom)
         self.session = session if scene.render.use_persistent_data else None
         session.configure(**settings)
-        times = shutter_times(scene)
+        times = shutter(scene)
         frame = scene.frame_current_final
-        if len(times) > 1:
-            self.set_time(frame + times[0])
-        session.sync(depsgraph, approximate=True)
-        if border is not None:
-            session.crop(left / width, 1.0 - top / height, right / width, 1.0 - bottom / height)
-        report_warnings(self, session)
         pixels = np.empty((top - bottom, right - left, 4), np.float32)
         result = self.begin_result(0, 0, right - left, top - bottom, layer=depsgraph.view_layer.name)
         finished = False
         #! Blender crashes on a result left open.
         try:
             passes = result.layers[0].passes
-            limit = cycles_settings(scene).time_limit
-            started = time.monotonic()
-            #! With motion blur each time of the shutter interval gets an equal share of the samples and of the time.
-            for step, offset in enumerate(times, 1):
-                if step > 1:
-                    if self.test_break():
-                        break
-                    self.set_time(frame + offset)
-                    session.sync(depsgraph, approximate=True, accumulates=True)
-                deadline = started + limit * step / len(times) if limit > 0.0 else math.inf
-                self.accumulate(session, settings["samples"], -(-settings["samples"] * step // len(times)), deadline, result, pixels)
-            #! Like Cycles, a final render denoises once at the end, also when the time limit stopped it.
-            if not self.test_break():
-                session.denoise()
-            session.read(pixels)
-            show(passes["Combined"], pixels)
-            write_passes(scene, session, passes)
-            finished = True
+            #! A stereo render renders each view with the camera of its eye; the others have one view, whose passes have no view name.
+            views = [view.name for view in result.views] if scene.render.use_multiview else [""]
+            for view in views:
+                if self.test_break():
+                    break
+                self.render_view(depsgraph, session, settings, times, frame, border, view, result, pixels)
+                write_passes(scene, session, passes, view)
+            finished = not self.test_break() or len(views) == 1
         finally:
             self.end_result(result, cancel=not finished)
-            if len(times) > 1:
-                self.set_time(frame)
+
+    def render_view(self, depsgraph, session, settings, times, frame, border, view, result, pixels):
+        scene = depsgraph.scene
+        width, height = scene_size(scene)
+        if view:
+            self.active_view_set(view)
+        session.sync(depsgraph, approximate=True)
+        #! Motion blur reads the transforms at each key once; each sample then moves the objects on the device to its own time in the shutter.
+        keys, quantiles = times
+        if keys:
+            for key, offset in enumerate(keys):
+                self.set_time(frame + offset)
+                session.sync_motion(depsgraph, key, len(keys))
+            self.set_time(frame)
+        session.set_shutter(quantiles)
+        self.set_eye(session, scene, view)
+        if border is not None:
+            left, bottom, right, top = border
+            session.crop(left / width, 1.0 - top / height, right / width, 1.0 - bottom / height)
+        report_warnings(self, session)
+        limit = cycles_settings(scene).time_limit
+        started = time.monotonic()
+        deadline = started + limit if limit > 0.0 else math.inf
+        self.accumulate(session, settings["samples"], settings["samples"], deadline, result, pixels, view)
+        #! Like Cycles, a final render denoises once at the end, also when the time limit stopped it.
+        if not self.test_break():
+            session.denoise()
+        session.read(pixels)
+        show(result.layers[0].passes.find_by_name("Combined", view), pixels)
+
+    #! Blender gives the camera of each eye of a stereo view, with the shift that converges it.
+    def set_eye(self, session, scene, view):
+        if not view or scene.camera is None:
+            return
+        camera = scene.camera
+        spherical = self.use_spherical_stereo(camera)
+        matrix = np.array(self.camera_model_matrix(camera, use_spherical_stereo=spherical), dtype=np.float64)
+        session.set_eye(rows(Y_UP @ matrix), self.camera_shift_x(camera, use_spherical_stereo=spherical) * fitted_sensor(camera.data) / 1000.0)
+
+    def render_preview(self, depsgraph, width, height):
+        settings = dict(depsgraph.scene.noorray.engine_settings(final=True), samples=PREVIEW_SAMPLES)
+        with Previews.lock:
+            if Previews.session is None:
+                Previews.session = noorray.Engine(width, height)
+            session = Previews.session
+            session.resize(width, height)
+            session.configure(**settings)
+            session.sync(depsgraph, approximate=True)
+            pixels = np.empty((height, width, 4), np.float32)
+            result = self.begin_result(0, 0, width, height)
+            finished = False
+            try:
+                self.accumulate(session, PREVIEW_SAMPLES, PREVIEW_SAMPLES, math.inf, result, pixels)
+                if self.test_break():
+                    return
+                session.denoise()
+                session.read(pixels)
+                show(result.layers[0].passes["Combined"], pixels)
+                finished = True
+            finally:
+                self.end_result(result, cancel=not finished)
 
     def set_time(self, moment):
         frame = math.floor(moment)
         self.frame_set(frame, moment - frame)
 
     #! Cycles' Time Limit is in seconds, and 0 has none.
-    def accumulate(self, session, samples, target, deadline, result, pixels):
-        combined = result.layers[0].passes["Combined"]
+    def accumulate(self, session, samples, target, deadline, result, pixels, view=""):
+        combined = result.layers[0].passes.find_by_name("Combined", view)
         shown = time.monotonic()
         first = True
         while not self.test_break() and (first or (session.samples < target and not session.complete and time.monotonic() < deadline)):
@@ -271,13 +412,21 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
 
     def view_update(self, context, depsgraph):
         try:
-            settings = depsgraph.scene.noorray.engine_settings(final=False)
+            paused = depsgraph.scene.noorray.preview_pause
+            #! The pause button tags the scene, which must not restart the film; a paused viewport keeps its changes for later.
+            toggled, self.paused = paused != self.paused, paused
+            changed = any(changes_scene(update) for update in depsgraph.updates if not (toggled and isinstance(update.id, bpy.types.Scene)))
             if self.session is None:
+                Previews.release()
                 self.session = noorray.Engine(context.region.width, context.region.height)
+            if paused:
+                self.synced = self.synced and not changed
+                return
+            settings = depsgraph.scene.noorray.engine_settings(final=False)
             if settings != self.settings:
                 self.session.configure(**settings)
                 self.settings = settings
-            if self.synced and not any(changes_scene(update) for update in depsgraph.updates):
+            if self.synced and not changed:
                 return
             self.synced = False
             self.session.sync(depsgraph, approximate=True)
@@ -291,6 +440,11 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         if self.error is not None or self.session is None:
             self.update_stats("", self.error or "")
             return
+        if depsgraph.scene.noorray.preview_pause:
+            if self.drawn is not None:
+                self.draw_film(depsgraph.scene, *self.drawn)
+            self.update_stats("", f"Sample {self.session.samples}\nPaused")
+            return
         region = context.region
         projection = np.array(context.region_data.window_matrix, dtype=np.float64)
         left, bottom, right, top = self.view_border(context, depsgraph.scene, projection)
@@ -301,13 +455,15 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         crop = np.diag((scale[0], scale[1], 1.0, 1.0))
         crop[:2, 3] = -centre * scale
         projection = crop @ projection
+        film_width, film_height = self.film_size((width, height))
         try:
-            self.session.resize(width, height)
+            self.session.resize(film_width, film_height)
             camera = view_camera(context.region_data, depsgraph.scene, projection)
-            if (camera, width, height) != self.view:
+            if (camera, film_width, film_height) != self.view:
                 self.session.set_camera(**camera)
-                self.view = (camera, width, height)
-            texture = self.share(width, height) if self.shares else None
+                self.view = (camera, film_width, film_height)
+            texture = self.share(film_width, film_height) if self.shares else None
+            copies = texture is None and self.open_film_copy(film_width, film_height)
             if not self.session.complete:
                 self.session.render()
                 self.count_frame()
@@ -316,24 +472,36 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
                 self.frame_time = self.rendered = None
             if texture is not None:
                 texture = self.present(texture)
-            if texture is None:
-                texture = self.copy(width, height)
+            if copies:
+                self.film_copy.update(self.session)
+                texture = self.film_copy.texture
+                if self.session.copy_pending:
+                    self.tag_redraw()
+            elif texture is None:
+                texture = self.copy(film_width, film_height)
         except RuntimeError as error:
             self.error = f"NoorRay: {error}"
             self.update_stats("", self.error)
             return
-        gpu.state.blend_set("ALPHA_PREMULT")
-        self.bind_display_space_shader(depsgraph.scene)
-        draw_texture_2d(texture, (left, top), width, -height)
-        self.unbind_display_space_shader()
-        gpu.state.blend_set("NONE")
+        if texture is not None:
+            self.drawn = (texture, left, top, width, height)
+            self.draw_film(depsgraph.scene, *self.drawn)
         #! The viewport draws each line of the stats text under the last.
         stats = f"Sample {self.session.samples}"
         if self.frame_time is not None:
             stats += f"\n{1.0 / self.frame_time:.0f} fps"
+        if self.backend_warning is not None:
+            stats += f"\n{self.backend_warning}"
         if self.session.compiling:
             stats += f"\n{self.session.compiling}"
         self.update_stats("", stats)
+
+    def draw_film(self, scene, texture, left, top, width, height):
+        gpu.state.blend_set("ALPHA_PREMULT")
+        self.bind_display_space_shader(scene)
+        draw_texture_2d(texture, (left, top), width, -height)
+        self.unbind_display_space_shader()
+        gpu.state.blend_set("NONE")
 
     #! The pixels of the region that the film covers: a render border in a camera view or a render region in the others.
     def view_border(self, context, scene, projection):
@@ -350,6 +518,20 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         left, top, right, bottom = camera_window(projection, scene)
         return border_pixels(((scene.render.border_min_x - left) / (right - left), (scene.render.border_max_x - left) / (right - left),
                               (scene.render.border_min_y - 1.0 + bottom) / (bottom - top), (scene.render.border_max_y - 1.0 + bottom) / (bottom - top)), *size)
+
+    #! While the view keeps changing size, the film keeps its size, so a drag does not close and open the film at each step.
+    def film_size(self, size):
+        if self.film is None or size == self.film:
+            self.film, self.resizing = size, None
+            return size
+        now = time.monotonic()
+        if self.resizing is None or self.resizing[0] != size:
+            self.resizing = (size, now)
+        if now - self.resizing[1] < RESIZE_SETTLE:
+            self.tag_redraw()
+            return self.film
+        self.film, self.resizing = size, None
+        return size
 
     def count_frame(self):
         now = time.monotonic()
@@ -372,10 +554,12 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             self.stop_sharing(error, width, height)
             return None
 
+    #! A new texture holds no frame until the first copy, so the view draws the last texture that holds one, or nothing.
     def present(self, texture):
         try:
-            self.session.present_gl()
-            return texture
+            if self.session.present_gl():
+                self.shown = texture
+            return self.shown
         except RuntimeError as error:
             self.stop_sharing(error, texture.width, texture.height)
             return None
@@ -389,6 +573,23 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         self.reported.add(message)
         print(message)
         self.report({"WARNING"}, message)
+
+    #! A new size opens new images; a failure of the half-float copy leaves the float copy of read.
+    def open_film_copy(self, width, height):
+        if not self.fast_copy:
+            return False
+        if self.film_copy is not None and self.film_copy.size == (width, height):
+            return True
+        self.film_copy = None
+        try:
+            self.film_copy = FilmCopy(self.session, width, height)
+            return True
+        except (RuntimeError, ValueError, TypeError) as error:
+            self.fast_copy = False
+            message = f"NoorRay: the viewport copies the film as floats: {error}"
+            print(message)
+            self.report({"WARNING"}, message)
+            return False
 
     def copy(self, width, height):
         if self.pixels is None or len(self.pixels) != width * height * 4:

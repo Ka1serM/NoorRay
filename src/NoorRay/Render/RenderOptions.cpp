@@ -7,29 +7,21 @@ RendererSettings RenderOptions::toRendererSettings() const {
     renderer.maxSamples = samples;
     renderer.denoiser = denoiser;
     renderer.temporal = temporal;
-    //! The viewport renders each frame on its own, as in a game; a final render accumulates up to samples.
+    //! The viewport averages its realtime images once the view stays still; a final render accumulates up to samples and denoises the film once at the end.
     renderer.accumulate = finalRender;
-    renderer.upscaler = temporal && upscale ? Upscaler::Fsr : Upscaler::Off;
+    renderer.convergesWhenStill = !finalRender;
     renderer.renderScale = renderScale;
-    renderer.sharpness = sharpness;
     renderer.reuse = reuse;
     renderer.radianceCache = radianceCache;
     renderer.wavefront.lightTree = lightTree;
-    renderer.wavefront.visibilityCache = visibilityCache;
     renderer.wavefront.gaussianShading = gaussianShading;
     renderer.wavefront.seed = seed;
     renderer.wavefront.compilesInBackground = !finalRender;
-    if (denoiser == Denoiser::OpenDlssRr) {
-        //! DLSS-RR needs temporal frames (RendererSettings::validated); it replaces RELAX and FSR.
+    //! DLSS-RR needs temporal frames (RendererSettings::validated).
+    if (denoiser == Denoiser::OpenDlssRr)
         renderer.temporal = true;
-        renderer.upscaler = Upscaler::Off;
-    }
-    //! DLSS-RR does not accumulate, so RELAX denoises a final render.
-    if (finalRender && renderer.denoiser == Denoiser::OpenDlssRr)
-        renderer.denoiser = Denoiser::Nrd;
     renderer.wavefront.maxDepth = maxBounces + 1;
     renderer.wavefront.maxVolumeBounces = volumeBounces;
-    renderer.wavefront.maxTransparentBounces = transparentBounces;
     renderer.wavefront.maxDiffuseBounces = diffuseBounces;
     renderer.wavefront.maxGlossyBounces = glossyBounces;
     renderer.wavefront.maxTransmissionBounces = transmissionBounces;
@@ -38,6 +30,9 @@ RendererSettings RenderOptions::toRendererSettings() const {
     renderer.wavefront.directClamp = clampDirect;
     renderer.wavefront.indirectClamp = clampIndirect;
     renderer.wavefront.filterWidth = filterWidth;
+    renderer.wavefront.adaptiveThreshold = finalRender ? adaptiveThreshold : 0.0f;
+    renderer.wavefront.adaptiveMinSamples = adaptiveMinSamples;
+    renderer.wavefront.adaptiveMaxSamples = samples;
     return renderer;
 }
 

@@ -22,6 +22,7 @@ struct MaterialGraphOutput {
     float4 thinFilmDispersion;
     float4 closure;
     float4 subsurface;
+    float4 diffuseColor;
     float transparency;
 };
 
@@ -288,6 +289,7 @@ float perlin4(float4 p) {
 }
 
 //! Blender's signed Perlin noise in the first dimensions components of p.
+[noinline]
 float signedNoise(float4 p, uint dimensions) {
     float value;
     switch (dimensions) {
@@ -314,6 +316,7 @@ static const uint noiseRidgedMultifractal = 3;
 static const uint noiseHeteroTerrain = 4;
 
 //! Blender's fractal noise types. settings is detail, roughness, lacunarity, normalize; shape is type, offset, gain.
+[noinline]
 float fractalNoise(float4 p, uint dimensions, float4 settings, float3 shape) {
     const float detail = clamp(settings.x, 0.0, 15.0);
     const float roughness = max(settings.y, 0.0);
@@ -1097,6 +1100,7 @@ MaterialGraphOutput neutralGraphOutput(ShadingContext context) {
     output.thinFilmDispersion = float4(0.0, 1.33, 0.0, 0.0);
     output.closure = float4(1.0, 1.0, 1.0, 0.0);
     output.subsurface = float4(0.0, 0.0, 0.0, 0.0);
+    output.diffuseColor = float4(0.8, 0.8, 0.8, 0.0);
     output.transparency = 0.0;
     return output;
 }
@@ -1105,7 +1109,7 @@ MaterialGraphOutput neutralGraphOutput(ShadingContext context) {
 struct MaterialGraphCall {
     ShadingContext context;
     uint4 material;
-    Ptr<SceneRecord> scene;
+    Ptr<SceneData> scene;
     uint instance;
     uint primitive;
     uint seed;
@@ -1130,6 +1134,6 @@ MaterialGraphOutput evaluateMaterialGraph(ShadingContext context, uint4 material
     output.coatTint = float4(graphBlackbody(p.x) + graphWavelength(p.y), graphFresnel(p.z, p.xyz, p.xyz, p.w));
     output.sheen = float4(graphLayerWeight(p.x, p.xyz, p.xyz, p.w), graphAo(p.xyz, p.xyz, p), graphRadialTilingSegment(p.xyz, p.w));
     output.sheenTint = float4(graphBevel(p.xyz, p.xyz, p.xyz, p) + graphRaycast(p.xyz, p.xyz, p) + graphRaycastNormal(p.xyz, p.xyz, p),
-                              graphGabor(p.xyz, p, p.xyz, p.w).x + graphRadialTiling(p.xyz, p).x + graphBoxWeights(p.xyz, p.w).x + graphInstanceAttribute(p.x).x + graphParametric(p.xyz).x + graphWireframe(p.xyz, p.w));
+                              graphGabor(p.xyz, p, p.xyz, p.w).x + graphRadialTiling(p.xyz, p).x + graphBoxWeights(p.xyz, p.w).x + graphInstanceAttribute(p.x).x + graphParametric(p.xyz).x + graphWireframe(p.xyz, p.w) + graphMeshUv(p.x, p.xyz).x);
     return output;
 }

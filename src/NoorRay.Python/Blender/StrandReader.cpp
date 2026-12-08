@@ -59,7 +59,7 @@ Scene::Mesh makeTubes(const Strands& strands, std::string name, const Scene::Mat
                 const Core::float3 normal = side * std::cos(angle) + up * std::sin(angle);
                 mesh.positions.push_back(position + normal * strands.radii[first + point]);
                 mesh.normals.push_back(Core::packOctahedral(normal));
-                mesh.uvs[0].push_back(Core::packHalf2(uv.x, uv.y));
+                mesh.uvs[0].push_back(uv);
             }
         }
         for (std::size_t point = 0; point + 1 < count; ++point)

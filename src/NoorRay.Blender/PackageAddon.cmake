@@ -1,5 +1,5 @@
-#! Packs the Blender extension zip of the addon sources and one stripped module per platform of the manifest; Blender validates it when installed here.
-foreach(variable SOURCES MODULES STAGE OUTPUT STRIP)
+#! Packs the Blender extension zip of the addon sources and one module per platform of the manifest; Blender validates it when installed here.
+foreach(variable SOURCES MODULES STAGE OUTPUT)
     if(NOT DEFINED ${variable})
         message(FATAL_ERROR "PackageAddon.cmake needs -D${variable}=...")
     endif()
@@ -38,10 +38,20 @@ foreach(module IN LISTS MODULES)
     else()
         message(FATAL_ERROR "${module} is neither noorray.abi3.so nor noorray.pyd")
     endif()
-    execute_process(COMMAND "${STRIP}" --strip-all -o "${package}/${name}" "${module}" COMMAND_ERROR_IS_FATAL ANY)
+    if(STRIP)
+        execute_process(COMMAND "${STRIP}" --strip-all -o "${package}/${name}" "${module}" COMMAND_ERROR_IS_FATAL ANY)
+    else()
+        file(COPY_FILE "${module}" "${package}/${name}")
+    endif()
 endforeach()
 if(NOT found_linux OR NOT found_windows)
     message(FATAL_ERROR "The zip needs noorray.abi3.so (linux-x64) and noorray.pyd (windows-x64); it has ${MODULES}")
+endif()
+
+if(VERSION)
+    file(READ "${package}/blender_manifest.toml" manifest)
+    string(REGEX REPLACE "\nversion = \"[^\"]*\"" "\nversion = \"${VERSION}\"" manifest "${manifest}")
+    file(WRITE "${package}/blender_manifest.toml" "${manifest}")
 endif()
 
 #! Blender wants the manifest at the root of the zip.

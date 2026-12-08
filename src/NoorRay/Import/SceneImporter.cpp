@@ -44,7 +44,8 @@ bool SceneImporter::isSupported(const std::filesystem::path& path) {
            || EnvironmentImporter::isSupported(path);
 }
 
-std::expected<Format::Animation, Core::Error> SceneImporter::import(const std::filesystem::path& path, Scene::Scene& scene) {
+std::expected<Format::Animation, Core::Error> SceneImporter::import(const std::filesystem::path& path, Scene::Scene& scene,
+                                                                    std::optional<Render::RenderOptions>* options) {
     if (!std::filesystem::exists(path))
         return Core::fail(Core::ErrorCode::Io, std::format("the file '{}' does not exist", path.string()));
     const std::string extension = getExtension(path);
@@ -52,7 +53,7 @@ std::expected<Format::Animation, Core::Error> SceneImporter::import(const std::f
         Format::SceneFile file;
         if (std::expected<void, Core::Error> opened = file.open(path); !opened)
             return std::unexpected(std::move(opened.error()));
-        return file.load(scene);
+        return file.load(scene, options);
     }
     std::expected<void, Core::Error> imported = importStill(path, extension, scene);
     if (!imported)

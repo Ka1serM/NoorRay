@@ -57,7 +57,7 @@ float2 projectAxis(CameraRecord camera, float3 local, float3 axis) {
 
 //! Projects one Gaussian to its screen ellipse, cut at alpha 1/255, and appends it to the visible list when the ellipse meets the image.
 void projectSplat(SplatArguments arguments, uint index) {
-    const SceneRecord scene = arguments.scene[0];
+    const SceneRecord scene = SceneRecord(arguments.scene);
     const CameraRecord camera = arguments.camera[0];
     const GaussianCloudRecord cloud = scene.gaussianClouds[findCloud(scene, arguments.cloudCount, index)];
     const uint local = index - cloud.firstInstance;

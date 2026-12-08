@@ -21,7 +21,7 @@ struct MeshGpu {
     NoorRHI::Buffer<std::uint32_t> indices;
     NoorRHI::Buffer<std::uint32_t> normals;
     NoorRHI::Buffer<std::uint32_t> tangents;
-    std::array<NoorRHI::Buffer<std::uint32_t>, Scene::maxUvSets> uvs;
+    std::array<NoorRHI::Buffer<Core::float2>, Scene::maxUvSets> uvs;
     NoorRHI::Buffer<std::uint32_t> colors;
     NoorRHI::Buffer<std::uint32_t> triangleMaterials;
     NoorRHI::AccelerationStructure blas;
@@ -29,6 +29,8 @@ struct MeshGpu {
     NoorRHI::Ptr<float> restNormals;
     bool blasStale = true;
     bool blasRefit = false;
+    //! A mesh whose positions changed after its build refits from then on; the others take the BLAS that traces fastest.
+    bool deforms = false;
     bool opaque = true;
 };
 
@@ -56,6 +58,8 @@ private:
     std::unordered_map<std::uint64_t, std::unique_ptr<MeshGpu>> meshes;
     std::vector<MeshGpu*> dense;
     NoorRHI::Buffer<Shaders::MeshRecord> records;
+    //! meshMoreUvSets streams for each mesh that has a UV set after the shaded ones.
+    NoorRHI::Buffer<NoorRHI::Ptr<Core::float2>> moreUvs;
     std::size_t byteSize = 0;
 };
 

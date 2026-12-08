@@ -48,7 +48,7 @@ struct Camera {
     float near = 0.01f;
     float far = 10000.0f;
     Lens lens;
-    //! Equirectangular: the longitude and latitude ranges. Fisheyes: the field of view, lens, sensor width and height, then k0 to k3 of the polynomial, whose k4 takes the place of the lens. Central cylindrical: the longitude and height ranges, then the radius.
+    //! Equirectangular: longitude, latitude ranges. Fisheye: fov, lens, sensor size, k0 to k3 (k4 is the lens). Cylinder: longitude, height ranges, radius.
     std::array<float, 8> panorama{};
     float pixelAspect = 1.0f;
     //! The part of the image that the film covers: left, top, right and bottom from 0 to 1.
@@ -56,9 +56,17 @@ struct Camera {
 
     bool isPanoramic() const { return type >= CameraType::Equirectangular; }
     bool isRasterizable() const { return type == CameraType::Perspective || type == CameraType::Orthographic; }
-    bool hasDepthOfField() const { return type == CameraType::Realistic || (fStop > 0.0f && type != CameraType::Orthographic); }
+    bool hasDepthOfField() const { return type == CameraType::Realistic || fStop > 0.0f; }
     float getFocalLength() const { return 0.5f * sensor.height / std::tan(0.5f * verticalFov); }
-    float getApertureRadius() const { return fStop > 0.0f ? 0.5f * getFocalLength() / fStop : 0.0f; }
+    //! Cycles gives an orthographic camera an aperture of 1 / (2 f-stop) metres.
+    float getApertureRadius() const {
+        if (fStop <= 0.0f)
+            return 0.0f;
+        return type == CameraType::Orthographic ? 0.5f / fStop : 0.5f * getFocalLength() / fStop;
+    }
+    //! The transforms at evenly spaced times over the shutter for motion blur, or none.
+    std::vector<Core::Transform> motion;
+
     bool operator==(const Camera&) const = default;
 };
 

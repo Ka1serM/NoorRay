@@ -9,6 +9,10 @@ float2 selectUv(ShadingContext context, uint uvSet) {
     case 1: return context.uv01.zw;
     case 2: return context.uv23.xy;
     case 3: return context.uv23.zw;
+    case 4: return context.uv45.xy;
+    case 5: return context.uv45.zw;
+    case 6: return context.uv67.xy;
+    case 7: return context.uv67.zw;
     default: return context.uv01.xy;
     }
 }
@@ -29,8 +33,12 @@ float4 sampleTexture(MaterialTextureRecord record, ShadingContext context) {
     texture.value = record.texture;
     SamplerHandle sampler;
     sampler.value = record.sampler;
-    return texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
-                              transformUvDirection(record, context.uvGradients.zw));
+    const float4 texel = texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
+                                           transformUvDirection(record, context.uvGradients.zw));
+    //! Colours scaled by alpha filter without the colours of clear texels, and the division gives the straight colour, as in Cycles.
+    if ((record.channel & textureChannelAssociated) != 0 && texel.w > 0.0)
+        return float4(texel.xyz / texel.w, texel.w);
+    return texel;
 }
 
 static const uint materialTextureSlots = 11;
@@ -93,6 +101,7 @@ BsdfInputs graphInputs(MaterialGraphOutput output, ShadingContext context) {
     inputs.closure = output.closure;
     inputs.smoothNormal = float4(context.normal.xyz, 0.0);
     inputs.subsurface = output.subsurface;
+    inputs.diffuseColor = output.diffuseColor;
     return inputs;
 }
 
@@ -127,6 +136,7 @@ BsdfInputs fixedMaterial(MaterialRecord material, ShadingContext context) {
     inputs.closure = float4(1.0, 1.0, 1.0, 0.0);
     inputs.smoothNormal = float4(context.normal.xyz, 0.0);
     inputs.subsurface = float4(0.0, 0.0, 0.0, 0.0);
+    inputs.diffuseColor = float4(baseColor, 0.0);
     return inputs;
 }
 
@@ -135,7 +145,7 @@ float fixedOpacity(MaterialRecord material, ShadingContext context) {
     float alpha = material.baseColorAlpha.w;
     if (hasSlot(material, textureSlotAlpha)) {
         const MaterialTextureRecord record = slotTexture(material, textureSlotAlpha);
-        alpha *= sampleTexture(record, context)[record.channel];
+        alpha *= sampleTexture(record, context)[record.channel & 3u];
     }
     if ((material.flags & materialFlagVertexColor) != 0)
         alpha *= context.color.w;

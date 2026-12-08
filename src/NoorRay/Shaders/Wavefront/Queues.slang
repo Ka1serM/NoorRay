@@ -8,7 +8,9 @@ uint activeCount(WavefrontFrame frame) { return atomicLoad(frame.queues.counters
 uint shadowCount(WavefrontFrame frame) { return atomicLoad(frame.queues.counters + counterShadow); }
 uint regenerateCount(WavefrontFrame frame) { return frame.options.w != 0 ? atomicLoad(frame.queues.counters + counterFree) : 0u; }
 uint binSourceCount(WavefrontFrame frame, uint source) {
-    return atomicLoad(frame.queues.counters + ((source & advanceSourceShadow) != 0 ? counterNextShadow : counterActive));
+    if ((source & advanceSourceEmission) != 0)
+        return shadowCount(frame);
+    return activeCount(frame);
 }
 uint binnedCount(WavefrontFrame frame, uint bin) { return atomicLoad(frame.queues.binCounts + bin); }
 
@@ -16,6 +18,8 @@ uint binnedCount(WavefrontFrame frame, uint bin) { return atomicLoad(frame.queue
 uint surfaceStart(WavefrontFrame frame) { return atomicLoad(frame.queues.binCursors + fixedMaterialBin) - binnedCount(frame, fixedMaterialBin); }
 uint surfaceCount(WavefrontFrame frame) { return atomicLoad(frame.queues.binCursors + (frame.queues.binCount - 1)) - surfaceStart(frame); }
 uint surfaceSlot(WavefrontFrame frame, uint start, uint index) { return frame.queues.shade[start + index]; }
+
+bool isSurfaceBin(QueueRecord queues, uint bin) { return bin >= fixedMaterialBin && bin < queues.binCount; }
 
 //! The bin of a surface hit: the bin of the material program of its triangle.
 uint surfaceBin(SceneRecord scene, uint instance, uint primitive) {
@@ -51,7 +55,19 @@ void swapActiveQueue(WavefrontFrame frame) {
     atomicStore(counters + counterActive, active);
     atomicStore(counters + counterNextActive, 0u);
     atomicStore(counters + counterFree, 0u);
+    atomicStore(counters + counterOrder, 0u);
     writeGridDispatch(queues, gridActive, active);
+}
+
+//! Shade queues the paths in the order of their material bins; Extend traces them in slot order, where neighbouring threads share BVH nodes.
+void markActive(WavefrontFrame frame, uint parity, uint index) { frame.queues.activeFlags[activeQueue(frame.queues, parity)[index]] = 1u; }
+
+void orderActive(WavefrontFrame frame, uint parity, uint slot) {
+    const QueueRecord queues = frame.queues;
+    if (queues.activeFlags[slot] == 0u)
+        return;
+    queues.activeFlags[slot] = 0u;
+    activeQueue(queues, parity)[appendIndex(queues.counters + counterOrder)] = slot;
 }
 
 //! One thread: the bookkeeping between two wavefront stages, see advance*.
@@ -88,8 +104,6 @@ void advanceQueues(WavefrontFrame frame, uint parity, uint phaseAndSource) {
         writeGridDispatch(queues, gridMedium, atomicLoad(queues.binCounts + mediumBin));
         writeGridDispatch(queues, gridBinned, offset);
         writeGridDispatch(queues, gridBinSource, binSourceCount(frame, phaseAndSource));
-        if ((phaseAndSource & advanceSourceShadow) != 0)
-            atomicStore(counters + counterShadow, 0u);
         break;
     }
     case advanceShadow:
@@ -110,22 +124,21 @@ void advanceQueues(WavefrontFrame frame, uint parity, uint phaseAndSource) {
 //! Copies each binned path into the range of its bin, so that one shade kernel reads one contiguous range.
 void sortIntoBin(WavefrontFrame frame, uint parity, uint source, uint index) {
     const QueueRecord queues = frame.queues;
-    const bool shadow = (source & advanceSourceShadow) != 0;
-    const uint slot = shadow ? shadowQueue(queues, parity ^ 1)[index] : activeQueue(queues, parity)[index];
+    const uint slot = (source & advanceSourceEmission) != 0 ? shadowQueue(queues, parity)[index] : activeQueue(queues, parity)[index];
     const uint bin = frame.pool.pathBin[slot];
     if (bin >= queues.binCount)
         return;
-    const uint position = atomicAdd(queues.binCursors + bin, 1u);
+    const uint position = appendKeyed(queues.binCursors, bin);
     queues.shade[position] = slot;
 }
 
 void pushBin(WavefrontFrame frame, uint slot, uint bin) {
     frame.pool.pathBin[slot] = bin;
     if (bin < frame.queues.binCount)
-        atomicAdd(frame.queues.binCounts + bin, 1u);
+        appendKeyed(frame.queues.binCounts, bin);
 }
 
 void pushFree(WavefrontFrame frame, uint slot) {
-    const uint index = atomicAdd(frame.queues.counters + counterFree, 1u);
+    const uint index = appendIndex(frame.queues.counters + counterFree);
     frame.queues.free[index] = slot;
 }

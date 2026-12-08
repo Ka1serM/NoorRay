@@ -29,7 +29,7 @@ float3 panoramaDirection(CameraRecord camera, float2 film) {
             return float3(0.0, 0.0, 0.0);
         const float3 normal = float3(xz.x, -sqrt(max(1.0 - dot(xz, xz), 0.0)), xz.y);
         const float3 reflected = 2.0 * -normal.y * normal - float3(0.0, -1.0, 0.0);
-        return float3(reflected.y, -reflected.x, reflected.z);
+        return float3(-reflected.y, -reflected.x, reflected.z);
     }
     if (type == cameraTypeEquiangularCubemapFace)
         return normalize(float3(1.0, tan((1.0 - uv.x) * 0.5 * pi - 0.25 * pi), tan(uv.y * 0.5 * pi - 0.25 * pi)));
@@ -54,6 +54,53 @@ float3 panoramaDirection(CameraRecord camera, float2 film) {
         return float3(0.0, 0.0, 0.0);
     const float2 direction = radius > 0.0 ? point / radius : float2(1.0, 0.0);
     return float3(cos(theta), -direction.x * sin(theta), direction.y * sin(theta));
+}
+
+//! The film position of a direction in Cycles' panorama space, the inverse of panoramaDirection; false where the panorama has no such direction.
+bool panoramaFilm(CameraRecord camera, float3 d, out float2 film) {
+    const float4 p = camera.panorama[0];
+    const uint type = camera.meta.x;
+    float2 uv = float2(0.0, 0.0);
+    film = float2(0.0, 0.0);
+    if (type == cameraTypeEquirectangular) {
+        uv = float2((atan2(d.y, d.x) + p.x) / (p.x - p.y), (acos(clamp(d.z, -1.0, 1.0)) + p.z - 0.5 * pi) / (p.z - p.w));
+    } else if (type == cameraTypeMirrorBall) {
+        const float3 reflected = float3(-d.y, -d.x, d.z);
+        const float3 normal = reflected - float3(0.0, 1.0, 0.0);
+        if (!(dot(normal, normal) > 1e-12))
+            return false;
+        uv = normalize(normal).xz * 0.5 + 0.5;
+    } else if (type == cameraTypeEquiangularCubemapFace) {
+        if (!(d.x > 1e-6))
+            return false;
+        uv = float2(1.0 - (atan(d.y / d.x) + 0.25 * pi) / (0.5 * pi), (atan(d.z / d.x) + 0.25 * pi) / (0.5 * pi));
+    } else if (type == cameraTypeCentralCylindrical) {
+        const float across = length(d.xy);
+        if (!(across > 1e-9))
+            return false;
+        uv = float2((-atan2(d.y, d.x) - p.x) / (p.y - p.x), (d.z / across * camera.panorama[1].x - p.z) / (p.w - p.z));
+    } else {
+        const float theta = acos(clamp(d.x, -1.0, 1.0));
+        const float sinTheta = length(d.yz);
+        const float2 direction = sinTheta > 1e-9 ? float2(-d.y, d.z) / sinTheta : float2(1.0, 0.0);
+        float radius = theta / (0.5 * p.x);
+        if (type == cameraTypeFisheyeEquisolid)
+            radius = 2.0 * p.y * sin(0.5 * theta);
+        else if (type == cameraTypeFisheyePolynomial) {
+            //! Newton steps on theta = -(k0 + k1 r + k2 r^2 + k3 r^3 + k4 r^4) from its linear root.
+            const float4 k = camera.panorama[1];
+            radius = abs(k.y) > 1e-12 ? (-theta - k.x) / k.y : 0.0;
+            for (uint step = 0; step < 8; ++step) {
+                const float value = -(k.x + radius * (k.y + radius * (k.z + radius * (k.w + radius * p.y)))) - theta;
+                const float slope = -(k.y + radius * (2.0 * k.z + radius * (3.0 * k.w + radius * 4.0 * p.y)));
+                radius -= abs(slope) > 1e-12 ? value / slope : 0.0;
+            }
+        }
+        const float2 point = direction * radius;
+        uv = type == cameraTypeFisheyeEquidistant ? point * 0.5 + 0.5 : point / p.zw + 0.5;
+    }
+    film = float2((uv.x - camera.window.z) / camera.window.x, (1.0 - uv.y - camera.window.w) / camera.window.y);
+    return all(isfinite(film));
 }
 
 //! film is the image position in [0, 1]^2, y down; lensSample is the aperture point; lambda, the hero wavelength, is for a realistic lens only.
@@ -106,14 +153,16 @@ CameraRay generateCameraRay(CameraRecord camera, float2 film, float2 lensSample,
     }
 
     const float apertureRadius = camera.aperture.x;
-    if (apertureRadius > 0.0 && type != cameraTypeOrthographic && type != cameraTypeRealistic) {
+    if (apertureRadius > 0.0 && type != cameraTypeRealistic) {
         const uint blades = uint(camera.aperture.y);
         const float2 disk = blades >= 3 ? samplePolygon(lensSample, blades, camera.aperture.z) : sampleConcentricDisk(lensSample);
         const float2 lens = disk * float2(camera.aperture.w, 1.0) * apertureRadius;
         const float focus = camera.projection.z;
         const bool panoramic = type >= cameraTypeEquirectangular;
-        const float3 focusPoint = ray.direction * (panoramic ? focus : focus / max(-ray.direction.z, 1e-6));
-        ray.origin = float3(lens, 0.0);
+        //! An orthographic ray keeps its place on the film and moves across the aperture from there.
+        const float3 base = ray.origin;
+        const float3 focusPoint = base + ray.direction * (panoramic ? focus : focus / max(-ray.direction.z, 1e-6));
+        ray.origin = base + float3(lens, 0.0);
         if (panoramic) {
             const float3 right = normalize(abs(ray.direction.y) < 0.99 ? cross(ray.direction, float3(0.0, 1.0, 0.0)) : float3(1.0, 0.0, 0.0));
             ray.origin = right * lens.x + cross(right, ray.direction) * lens.y;
@@ -145,15 +194,18 @@ float cameraFarDistance(CameraRecord camera, float3 origin, float3 direction) {
 
 float3 cameraPosition(CameraRecord camera) { return float3(camera.cameraToWorld[0].w, camera.cameraToWorld[1].w, camera.cameraToWorld[2].w); }
 
-//! The film position (y down) of a world point for reprojection, false behind the camera: pinhole for every type but orthographic.
+//! The film position (y down) of a world point for reprojection, false behind a camera that is not a panorama.
 bool projectToFilm(CameraRecord camera, float4 worldToCamera[3], float3 world, out float2 film) {
     const float3 local = transformPoint(worldToCamera, world);
     film = float2(0.0, 0.0);
     float2 sensor;
     if (camera.meta.x == cameraTypeOrthographic)
         sensor = local.xy * (camera.sensor.y / camera.projection.y);
-    else {
-        if (local.z >= -1e-6 || camera.meta.x >= cameraTypeEquirectangular)
+    else if (camera.meta.x >= cameraTypeEquirectangular) {
+        const float3 direction = normalize(local);
+        return dot(local, local) > 1e-18 && panoramaFilm(camera, float3(-direction.z, -direction.x, direction.y), film);
+    } else {
+        if (local.z >= -1e-6)
             return false;
         if (camera.meta.x == cameraTypeFisheye) {
             const float3 direction = normalize(local);

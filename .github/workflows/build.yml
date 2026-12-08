@@ -18,10 +18,11 @@ env:
   # Clang's precompiled headers need these.
   CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
   SITE_DIR: site
+  ADDON_URL: https://noorray.marcelk.dev/blender/index.json
 
 jobs:
-  # The image of the builds, tagged with the hash of its Dockerfile. It is built only when no image of
-  # that hash exists.
+  # The images of the builds and of the portable Linux Python module, tagged with the hash of their Dockerfile. An
+  # image is built only when no image of that hash exists.
   image:
     runs-on: ubuntu-24.04
     permissions:
@@ -29,11 +30,14 @@ jobs:
       packages: write
     outputs:
       name: ${{ steps.name.outputs.name }}
+      portable: ${{ steps.name.outputs.portable }}
     steps:
       - uses: actions/checkout@v5
 
       - id: name
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/build:${{ hashFiles('.github/docker/build.Dockerfile') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/build:${{ hashFiles('.github/docker/build.Dockerfile') }}" >> "$GITHUB_OUTPUT"
+          echo "portable=ghcr.io/${GITHUB_REPOSITORY,,}/portable-linux:${{ hashFiles('tools/portable_linux.Containerfile') }}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
         with:
@@ -41,13 +45,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Build the image
+      - name: Build the images
         env:
           IMAGE: ${{ steps.name.outputs.name }}
+          PORTABLE: ${{ steps.name.outputs.portable }}
         run: |
-          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then exit 0; fi
-          docker build -t "$IMAGE" -f .github/docker/build.Dockerfile .github/docker
-          docker push "$IMAGE"
+          build() {
+            if docker manifest inspect "$1" > /dev/null 2>&1; then return; fi
+            docker build -t "$1" -f "$2" "$(dirname "$2")"
+            docker push "$1"
+          }
+          build "$IMAGE" .github/docker/build.Dockerfile
+          build "$PORTABLE" tools/portable_linux.Containerfile
 
   # Every platform builds with Clang in the image. The Windows executables are cross-compiled with llvm-mingw.
   build:
@@ -110,10 +119,11 @@ jobs:
           key: ${{ matrix.platform }}
           max-size: ${{ env.CCACHE_MAX_SIZE }}
 
-      # The release ships NoorRay and noorray only, and the Ubuntu 22.04 image has Python 3.10, older than the 3.11 that NoorRay.Python needs.
+      # The Ubuntu 22.04 image has Python 3.10, older than the 3.11 that NoorRay.Python needs, so only the Windows build
+      # makes the module, from the headers of the official Python package. The blender-addon job builds the Linux one.
       - name: Build
         run: |
-          cmake --preset "$PRESET" -DNOORRAY_BUILD_PYTHON=OFF
+          cmake --preset "$PRESET" -DNOORRAY_BUILD_PYTHON=${{ matrix.platform == 'windows' && 'ON' || 'OFF' }}
           cmake --build --preset "$PRESET"
 
       # serve_web.py gives the headers that the web build needs to run locally.
@@ -133,6 +143,18 @@ jobs:
           name: ${{ matrix.platform }}
           path: dist
 
+      - name: Strip the Blender module
+        if: matrix.platform == 'windows'
+        run: |
+          mkdir module
+          llvm-strip --strip-all -o module/noorray.pyd "build-$PRESET/src/NoorRay.Python/noorray.pyd"
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.platform == 'windows'
+        with:
+          name: blender-module-windows
+          path: module
+
       # nginx serves the brotli copies from br/ and the gzip copies next to the files.
       - name: Compress the site
         if: matrix.platform == 'web'
@@ -146,7 +168,8 @@ jobs:
             brotli -q 11 -o "$SITE_DIR/br/$file" "$SITE_DIR/$file"
           done
 
-      # The key of the VPS is restricted to rrsync in ~/srv/web/apps/noorray, which munges symlinks.
+      # The key of the VPS is restricted to rrsync in ~/srv/web/apps/noorray, which munges symlinks. The blender-addon job
+      # owns blender/, which the exclude keeps from the delete.
       - name: Deploy
         if: matrix.platform == 'web' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rmlkit-web')
         shell: bash
@@ -158,6 +181,79 @@ jobs:
           install -m 600 /dev/null "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
-          rsync -rt --delete-delay --delay-updates --chmod=D755,F644 \
+          rsync -rt --delete-delay --delay-updates --chmod=D755,F644 --exclude=/blender/ \
             -e "ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes" \
             "$SITE_DIR/" "$DEPLOY_TARGET:"
+
+  # The Blender extension carries the Windows module of the build job and a Linux module built against glibc 2.28, the
+  # oldest glibc that Blender supports. It is published as a Blender extension repository at noorray.marcelk.dev/blender.
+  # Blender updates an extension only to a higher version, so the patch number is the number of the run.
+  blender-addon:
+    needs: [image, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Name the submodule commits
+        id: submodules
+        run: echo "hash=$(git ls-tree -r HEAD | grep '^160000' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v5
+        with:
+          path: .git/modules
+          key: submodules-${{ runner.os }}-${{ steps.submodules.outputs.hash }}
+          restore-keys: submodules-${{ runner.os }}-
+
+      - name: Check out the submodules
+        run: |
+          git config --global url.https://github.com/.insteadOf https://chromium.googlesource.com/external/github.com/
+          git submodule update --init --recursive --depth 1 --jobs 8
+
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.357.0
+          cache: true
+
+      # The script runs the build in the portable image with podman, which the runner has.
+      - name: Build the Linux module
+        env:
+          NOORRAY_PORTABLE_IMAGE: ${{ needs.image.outputs.portable }}
+        run: |
+          echo "${{ github.token }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          tools/build_portable_linux.sh
+          mkdir modules
+          strip --strip-all -o modules/noorray.abi3.so build-linux-portable-release/src/NoorRay.Python/noorray.abi3.so
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: blender-module-windows
+          path: modules
+
+      - name: Pack the extension
+        run: |
+          addon=src/NoorRay.Blender/noorray_blender
+          release=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"$/\1/p' "$addon/blender_manifest.toml")
+          version="$release.${{ github.run_number }}"
+          sources=$(ls "$addon"/*.py "$addon"/*.toml | paste -sd ';')
+          cmake "-DSOURCES=$sources" "-DMODULES=modules/noorray.abi3.so;modules/noorray.pyd" "-DSTAGE=$RUNNER_TEMP/stage" \
+            "-DOUTPUT=noorray_blender-$version.zip" "-DVERSION=$version" -P src/NoorRay.Blender/PackageAddon.cmake
+          python3 tools/blender_repository.py repository "$ADDON_URL" "noorray_blender-$version.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: blender-addon
+          path: repository
+
+      - name: Deploy
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rmlkit-web'
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+        run: |
+          install -m 600 /dev/null "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          rsync -rt --delete-delay --delay-updates --chmod=D755,F644 \
+            -e "ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes" \
+            repository/ "$DEPLOY_TARGET:blender/"

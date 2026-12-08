@@ -1,10 +1,13 @@
 #include "NoorRay/Render/PipelineCache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <string_view>
+#include <thread>
 #include <utility>
 
+#include "NoorRHI/Device/Interop.h"
 #include "NoorRay/Core/Hash.h"
 #include "NoorRay/Core/Log.h"
 #include "NoorRay/Materials/Graph.h"
@@ -30,13 +33,21 @@ std::expected<Materials::GraphCode, Core::Error> writeEmptyGraphCode() {
     return Materials::writeGraphCode(graph);
 }
 
-void markReady(bool& ready, const std::chrono::steady_clock::time_point start, const std::string_view what) {
+//! The compile time after which the pipeline cache goes to its file, so that a session that ends without closing the device keeps its kernels.
+constexpr std::chrono::milliseconds saveAfter{500};
+
+}
+
+void PipelineCache::markReady(NoorRHI::Device& device, bool& ready, const std::chrono::steady_clock::time_point start, const std::string_view what) {
     if (std::exchange(ready, true))
         return;
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    Core::Log::info("compiled {} in {} ms", what, elapsed.count());
-}
-
+    Core::Log::info("compiled {}, ready {} ms after the request", what, elapsed.count());
+    unsaved += elapsed;
+    if (unsaved < saveAfter)
+        return;
+    unsaved = {};
+    NoorRHI::Interop::savePipelineCacheInBackground(device);
 }
 
 std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& device, const std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
@@ -45,6 +56,8 @@ std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& d
         return {};
     graphCodes.assign(codes.begin(), codes.end());
     alphaGraphCodes.assign(alphaCodes.begin(), alphaCodes.end());
+    if (auto spliced = spliceMaterials(graphCodes); !spliced)
+        return spliced;
     GraphSet set{Core::hashSeed, {}, Core::hashSeed};
     for (const std::shared_ptr<const Materials::GraphCode>& code : graphCodes) {
         set.key = Core::combineHash(set.key, code->key);
@@ -156,6 +169,7 @@ std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openGraphs(No
         entry->shader = base;
     }
     std::vector<const NoorRHI::Shader*> donors;
+    donors.reserve(alphaGraphCodes.size());
     for (const std::shared_ptr<const Materials::GraphCode>& code : alphaGraphCodes)
         donors.push_back(&alphaDonors.at(code->key)->shader);
     //! The volume graph goes in first: the link copies a graph function of each alpha graph, which the splice would take for the volume graph.
@@ -196,15 +210,47 @@ std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openCompute(N
     return entry.get();
 }
 
+std::expected<void, Core::Error> PipelineCache::spliceMaterials(const std::span<const std::shared_ptr<const Materials::GraphCode>> codes) {
+    std::vector<std::pair<const Materials::GraphCode*, Material*>> pending;
+    for (const std::shared_ptr<const Materials::GraphCode>& code : codes) {
+        std::unique_ptr<Material>& entry = materials[code->key];
+        if (entry)
+            continue;
+        entry = std::make_unique<Material>();
+        entry->start = std::chrono::steady_clock::now();
+        pending.emplace_back(code.get(), entry.get());
+    }
+    std::vector<std::expected<void, Core::Error>> results(pending.size());
+    std::atomic<std::size_t> next = 0;
+    {
+        std::vector<std::jthread> workers(std::min<std::size_t>(std::max(std::thread::hardware_concurrency(), 1u), pending.size()));
+        for (std::jthread& worker : workers)
+            worker = std::jthread([&] {
+                for (std::size_t index = next++; index < pending.size(); index = next++) {
+                    results[index] = Materials::spliceGraphShader(*Shaders::evaluateMaterials[0], *pending[index].first, pending[index].second->code,
+                                                                  pending[index].second->shader);
+                }
+            });
+    }
+    for (std::size_t index = 0; index < pending.size(); ++index)
+        if (!results[index]) {
+            materials.erase(pending[index].first->key);
+            return results[index];
+        }
+    return {};
+}
+
 std::expected<PipelineCache::Material*, Core::Error> PipelineCache::openMaterial(NoorRHI::Device& device, const Materials::GraphCode& code) {
     std::unique_ptr<Material>& entry = materials[code.key];
-    if (entry)
+    if (entry && entry->submitted)
         return entry.get();
-    entry = std::make_unique<Material>();
-    entry->start = std::chrono::steady_clock::now();
-    if (auto spliced = Materials::spliceGraphShader(*Shaders::evaluateMaterials[0], code, entry->code, entry->shader); !spliced) {
-        materials.erase(code.key);
-        return std::unexpected(std::move(spliced.error()));
+    if (!entry) {
+        entry = std::make_unique<Material>();
+        entry->start = std::chrono::steady_clock::now();
+        if (auto spliced = Materials::spliceGraphShader(*Shaders::evaluateMaterials[0], code, entry->code, entry->shader); !spliced) {
+            materials.erase(code.key);
+            return std::unexpected(std::move(spliced.error()));
+        }
     }
     Core::Log::info("compiling the material kernel of the graph {:016x} in the background", code.key);
     if (auto opened = entry->pipeline.openAsync(device, entry->shader); !opened) {
@@ -212,6 +258,7 @@ std::expected<PipelineCache::Material*, Core::Error> PipelineCache::openMaterial
         Core::Log::error("compiling the material kernel of the graph {:016x} failed: {}", code.key, opened.error().message);
         return Core::fail(std::move(opened.error()));
     }
+    entry->submitted = true;
     return entry.get();
 }
 
@@ -228,7 +275,7 @@ std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::getMa
         Core::Log::error("compiling the material kernel of the graph {:016x} failed: {}", code.key, waited.error().message);
         return Core::fail(std::move(waited.error()));
     }
-    markReady((*entry)->ready, (*entry)->start, std::format("the material kernel of the graph {:016x}", code.key));
+    markReady(device, (*entry)->ready, (*entry)->start, std::format("the material kernel of the graph {:016x}", code.key));
     return &(*entry)->pipeline;
 }
 
@@ -240,7 +287,7 @@ std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::get(N
         Core::Log::error("compiling {} failed: {}", shader.entryPoint, waited.error().message);
         return Core::fail(std::move(waited.error()));
     }
-    markReady((*entry)->ready, (*entry)->start, shader.entryPoint);
+    markReady(device, (*entry)->ready, (*entry)->start, shader.entryPoint);
     return &(*entry)->pipeline;
 }
 

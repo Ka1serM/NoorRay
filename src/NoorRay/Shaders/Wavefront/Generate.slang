@@ -21,46 +21,68 @@ float tileDither(uint2 pixel) {
     return (float(bits) + 0.5) / 256.0;
 }
 
-float blackmanHarrisIntegral(float t) {
-    return 0.35875 * t + (-0.48829 * sin(twoPi * t) + 0.07064 * sin(2.0 * twoPi * t) - 0.01168 / 3.0 * sin(3.0 * twoPi * t)) / twoPi;
+//! A pixel takes samples until it has the most, and from the fewest on while the error of a pixel in its 3x3 block is above the threshold, as Cycles.
+bool takesAdaptiveSamples(WavefrontFrame frame, uint pixel, float taken) {
+    const AdaptiveRecord adaptive = frame.adaptive;
+    if (taken >= float(adaptive.maxSamples))
+        return false;
+    if (taken < float(adaptive.minSamples))
+        return true;
+    const FilmRecord film = frame.film;
+    const int2 centre = int2(pixelCoordinate(film, pixel));
+    const int2 last = int2(film.width, film.height) - 1;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const int2 neighbour = clamp(centre + int2(x, y), int2(0, 0), last);
+            if (asfloat(film.pixels[neighbour.y * film.width + neighbour.x].x) >= adaptive.threshold)
+                return true;
+        }
+    return false;
 }
 
-//! Inverts the integral by Newton steps kept inside the bracket, which bisect where the window is flat.
-float sampleBlackmanHarris(float u) {
-    const float target = u * 0.35875;
-    float low = 0.0;
-    float high = 1.0;
-    float t = u;
-    for (uint i = 0; i < 8; ++i) {
-        const float error = blackmanHarrisIntegral(t) - target;
-        if (error > 0.0)
-            high = t;
-        else
-            low = t;
-        const float next = t - error / max(blackmanHarris(t), 1e-6);
-        t = next > low && next < high ? next : 0.5 * (low + high);
-    }
-    return t;
+//! The extra samples of a pixel that the last frame did not see; with them the denoiser, which has no history there, starts from less noise.
+static const uint disocclusionSamples = 3u;
+
+//! Whether the point of a pixel at its last depth falls outside the film of the last camera, as at the borders that a moving view uncovers.
+bool isUncovered(WavefrontFrame frame, CameraRecord before, uint pixel) {
+    const FilmRecord film = frame.film;
+    const CameraRecord camera = frame.camera[0];
+    const float depth = film.normalDepth[pixel].w;
+    const CameraRay ray = generateCameraRay(camera, (float2(pixelCoordinate(film, pixel)) + 0.5) / float2(film.width, film.height), float2(0.5, 0.5), 550.0);
+    const float3 world = ray.origin + ray.direction * (depth > 0.0 ? depth : 1e5);
+    float2 last;
+    if (!projectToFilm(before, before.worldToCamera, world, last))
+        return true;
+    return any(last < 0.0) || any(last >= 1.0);
 }
 
-//! Cycles' pixel filter by importance sampling each axis, so every camera sample has weight one and the mean of the samples is the filtered pixel.
-float2 samplePixelFilter(float2 u, float width) {
-    if (width <= 0.0)
-        return u;
-    return 0.5 + (float2(sampleBlackmanHarris(u.x), sampleBlackmanHarris(u.y)) - 0.5) * width;
-}
-
-//! Per pixel: spreads the path budget evenly, turns its share into whole samples with a carried credit, and appends them to the sample list.
+//! Per pixel: spreads the path budget over the pixels that take samples, turns its share into whole samples with a carried credit, and lists them.
 void buildSampleList(WavefrontFrame frame, uint pixel) {
     const FilmRecord film = frame.film;
     if (pixel >= film.width * film.height)
         return;
     uint4 state = film.pixels[pixel];
-    const float rate = frame.limits.y / float(film.width * film.height);
+    float rate = frame.limits.y / float(film.width * film.height);
+    uint most = 16u;
+    const AdaptiveRecord adaptive = frame.adaptive;
+    if (adaptive.threshold > 0.0) {
+        if (film.accumulate != 0) {
+            const float taken = film.accumulated[pixel].w;
+            if (!takesAdaptiveSamples(frame, pixel, taken))
+                return;
+            rate = frame.limits.y / float(max(atomicLoad(adaptive.lastActive), 1u));
+            most = min(most, uint(float(adaptive.maxSamples) - taken));
+        }
+        atomicAdd(adaptive.active, 1u);
+    }
     float credit = state.z == 0 && asfloat(state.y) == 0.0 ? tileDither(pixelCoordinate(film, pixel)) : asfloat(state.y);
     credit += rate;
-    const uint count = min(uint(floor(credit)), 16u);
+    uint count = min(uint(floor(credit)), most);
     credit -= float(count);
+    const uint extraLimit = frame.lighting.y;
+    if (count != 0 && extraLimit != 0 && film.accumulate == 0 && isUncovered(frame, frame.previousCamera[0], pixel))
+        if (atomicAdd(frame.queues.counters + counterExtra, disocclusionSamples) + disocclusionSamples <= extraLimit)
+            count += disocclusionSamples;
     state.y = asuint(min(credit, 1.0));
     if (count != 0) {
         const uint first = atomicAdd(frame.queues.counters + counterSamples, count);
@@ -75,7 +97,7 @@ void buildSampleList(WavefrontFrame frame, uint pixel) {
 //! Starts a camera path in a pool slot. Returns false when the camera produced no ray; the sample then counts as black.
 bool spawnPath(WavefrontFrame frame, CameraRecord camera, uint slot, uint2 entry) {
     const FilmRecord film = frame.film;
-    const SceneRecord scene = frame.scene[0];
+    const SceneRecord scene = SceneRecord(frame.scene);
     PathState path;
     path.pixel = entry.x & 0x7fffffffu;
     path.sampleIndex = entry.y;
@@ -85,7 +107,6 @@ bool spawnPath(WavefrontFrame frame, CameraRecord camera, uint slot, uint2 entry
                  (frame.raster.rgb != 0 ? pathFlagRgb : 0u);
     path.radiance = float3(0.0, 0.0, 0.0);
     path.diffuseFraction = 1.0;
-    path.primaryDirection = float3(0.0, 0.0, 0.0);
     path.setReceiver(mediumReceiver());
     SobolSampler cameraSampler = pathSampler(frame, path, patternCamera);
     const float4 u = cameraSampler.next4();
@@ -94,7 +115,7 @@ bool spawnPath(WavefrontFrame frame, CameraRecord camera, uint slot, uint2 entry
     path.hero = packHero(hero);
     const Wavelengths wavelengths = pathWavelengths(scene, path);
     const uint2 coordinate = pixelCoordinate(film, path.pixel);
-    const float2 jitter = rasterized ? frame.raster.jitter : (frame.limits.z >= 0.0 ? frame.limits.zw : samplePixelFilter(u.xy, frame.filter.x));
+    const float2 jitter = cameraFilmOffset(frame, path, u.xy);
     const float2 filmPosition = (float2(coordinate) + jitter) / float2(film.width, film.height);
     const CameraRay ray = generateCameraRay(camera, filmPosition, u.zw, wavelengths.lambda.x);
     path.origin = ray.origin;
@@ -105,14 +126,12 @@ bool spawnPath(WavefrontFrame frame, CameraRecord camera, uint slot, uint2 entry
     if (ray.dispersive)
         path.setFlag(pathFlagSecondaryTerminated, true);
     if (!ray.valid || ray.weight <= 0.0) {
-        if (frame.options.y == 0)
-            finishPath(film, path);
+        finishPath(film, path);
         path.flags |= pathDepthMask;
         storePath(frame.pool, slot, path);
         return false;
     }
-    //! ReSTIR PT updates the cache in its own path kernels.
-    if (primarySample && frame.options.y == 0 && isRadianceCacheUpdatePixel(frame.cache, coordinate, frame.cache.frameIndex)) {
+    if (primarySample && isRadianceCacheUpdatePixel(frame.cache, coordinate, frame.cache.frameIndex)) {
         path.setFlag(pathFlagCacheUpdate, true);
         beginRadianceCacheUpdate(frame.cache, slot);
     }

@@ -13,26 +13,18 @@ float sgMulSign(float x, float y) {
     return asfloat((asuint(y) & 0x80000000u) ^ asuint(x));
 }
 
-//! exp(x) - 1 without cancellation, as Higham's Section 1.14.1.
+//! exp(x) - 1 with a Taylor series near zero; the importance needs no more than a few digits, so one exp does.
 float sgExpm1(float x) {
-    const float u = exp(x);
-    if (u == 1.0)
-        return x;
-    const float y = u - 1.0;
-    if (abs(x) < 1.0)
-        return y * x / log(u);
-    return y;
+    if (abs(x) < 1e-2)
+        return x * (1.0 + x * (0.5 + x * (1.0 / 6.0)));
+    return exp(x) - 1.0;
 }
 
-//! (exp(x) - 1) / x without cancellation.
+//! (exp(x) - 1) / x with a Taylor series near zero.
 float sgExpm1OverX(float x) {
-    const float u = exp(x);
-    if (u == 1.0)
-        return 1.0;
-    const float y = u - 1.0;
-    if (abs(x) < 1.0)
-        return y / log(u);
-    return y / x;
+    if (abs(x) < 1e-2)
+        return 1.0 + x * (0.5 + x * (1.0 / 6.0));
+    return (exp(x) - 1.0) / x;
 }
 
 //! A polynomial erf with a smaller error than Abramowitz and Stegun 7.1.26.
@@ -88,24 +80,21 @@ float vmfHemisphericalIntegral(float cosine, float sharpness) {
     return lerp(e, 1.0, sgNormalizedHemisphericalIntegral(cosine, sharpness)) / (e + 1.0);
 }
 
-//! Supplement Listing 5: the integral of an SG about the normal times the clamped cosine, over 2 pi.
-float upperSgClampedCosineIntegralOverTwoPi(float s) {
-    if (s <= 0.5)
-        return (((((((-1.0 / 362880.0) * s + 1.0 / 40320.0) * s - 1.0 / 5040.0) * s + 1.0 / 720.0) * s - 1.0 / 120.0) * s + 1.0 / 24.0) * s - 1.0 / 6.0) * s
-               + 0.5;
-    return (1.0 - sgExpm1OverX(-s)) / s;
-}
-
-//! Supplement Listing 6: the same for an SG about the negated normal.
-float lowerSgClampedCosineIntegralOverTwoPi(float s) {
+//! Supplement Listings 5 and 6: the integrals of an SG about the normal and about the negated normal times the clamped cosine, over 2 pi, as (upper, lower).
+float2 sgClampedCosineIntegralsOverTwoPi(float s) {
     const float e = exp(-s);
     if (s <= 0.5)
-        return e
-               * (((((((((1.0 / 403200.0) * s - 1.0 / 45360.0) * s + 1.0 / 5760.0) * s - 1.0 / 840.0) * s + 1.0 / 144.0) * s - 1.0 / 30.0) * s + 1.0 / 8.0) * s
-                   - 1.0 / 3.0)
-                      * s
-                  + 0.5);
-    return e * (sgExpm1OverX(-s) - e) / s;
+        return float2((((((((-1.0 / 362880.0) * s + 1.0 / 40320.0) * s - 1.0 / 5040.0) * s + 1.0 / 720.0) * s - 1.0 / 120.0) * s + 1.0 / 24.0) * s - 1.0 / 6.0) * s
+                          + 0.5,
+                      e
+                          * (((((((((1.0 / 403200.0) * s - 1.0 / 45360.0) * s + 1.0 / 5760.0) * s - 1.0 / 840.0) * s + 1.0 / 144.0) * s - 1.0 / 30.0) * s
+                                 + 1.0 / 8.0)
+                                    * s
+                                - 1.0 / 3.0)
+                                   * s
+                               + 0.5));
+    const float m = (1.0 - e) / s;
+    return float2((1.0 - m) / s, e * (m - e) / s);
 }
 
 //! Supplement Listing 7: the product integral of an SG and the clamped cosine over pi, which is never zero (Eq. 7 of the paper).
@@ -117,7 +106,8 @@ float sgClampedCosineProductIntegralOverPi(float cosine, float sharpness) {
     const float lerpFactor =
         saturate(max(0.5 * (cosine * sgErfc(-tz) + sgErfc(t)) - 0.5 * 0.5641895835477563 * exp(-tz * tz) * sgExpm1(t * t * (cosine * cosine - 1.0)) / t,
                      0.5 * sgFloatEpsilon));
-    return 2.0 * lerp(lowerSgClampedCosineIntegralOverTwoPi(sharpness), upperSgClampedCosineIntegralOverTwoPi(sharpness), lerpFactor);
+    const float2 integrals = sgClampedCosineIntegralsOverTwoPi(sharpness);
+    return 2.0 * lerp(integrals.y, integrals.x, lerpFactor);
 }
 
 //! The receiver for which the light tree picks lights: a surface with a diffuse and an isotropic GGX lobe, or a point in a medium.
@@ -130,17 +120,17 @@ struct LightReceiver {
     float glossy;
     //! The diffuse share also takes light from behind the surface.
     bool transmits;
-    //! The visibility cache cell plus one, or zero for none; visibility points to the words of the cell: the learned stats and the cut of the light tree.
-    uint cell;
-    Ptr<uint> visibility;
     //! Picks the lights by their power alone, without the SG lighting of the tree nodes, as the deep vertices of a path do.
     bool byPower;
+    //! A medium receiver of a whole ray segment, as Cycles' light tree in a volume segment: the points from position + segmentDirection * the range x
+    //! to y; an empty range is a point.
+    float3 segmentDirection = float3(0.0, 0.0, 0.0);
+    float2 segmentRange = float2(0.0, 0.0);
 };
 
 static const uint lightReceiverMedium = 1u;
 static const uint lightReceiverTransmits = 2u;
 static const uint lightReceiverByPower = 4u;
-static const uint lightReceiverCellShift = 3u;
 
 LightReceiver mediumReceiver() {
     LightReceiver receiver;
@@ -149,9 +139,17 @@ LightReceiver mediumReceiver() {
     receiver.alpha = 1.0;
     receiver.glossy = 0.0;
     receiver.transmits = false;
-    receiver.cell = 0;
-    receiver.visibility = Ptr<uint>(0);
     receiver.byPower = false;
+    receiver.segmentDirection = float3(0.0, 0.0, 0.0);
+    receiver.segmentRange = float2(0.0, 0.0);
+    return receiver;
+}
+
+//! The medium receiver of the segment from a point at the range x to y along the unit direction; the point is the position that the light tree gets.
+LightReceiver segmentReceiver(float3 direction, float2 range) {
+    LightReceiver receiver = mediumReceiver();
+    receiver.segmentDirection = direction;
+    receiver.segmentRange = range;
     return receiver;
 }
 
@@ -162,8 +160,6 @@ LightReceiver diffuseReceiver(float3 normal, float3 view) {
     receiver.alpha = 1.0;
     receiver.glossy = 0.0;
     receiver.transmits = false;
-    receiver.cell = 0;
-    receiver.visibility = Ptr<uint>(0);
     receiver.byPower = false;
     return receiver;
 }
@@ -171,17 +167,23 @@ LightReceiver diffuseReceiver(float3 normal, float3 view) {
 //! NEE and MIS must see the same receiver, so the path keeps it packed and both unpack the same bits.
 uint4 packReceiver(LightReceiver receiver) {
     const uint byPower = receiver.byPower ? lightReceiverByPower : 0u;
-    if (all(receiver.normal == 0.0))
-        return uint4(0u, 0u, 0u, lightReceiverMedium | byPower);
+    if (all(receiver.normal == 0.0)) {
+        if (!(receiver.segmentRange.y > receiver.segmentRange.x))
+            return uint4(0u, 0u, 0u, lightReceiverMedium | byPower);
+        return uint4(packOctahedral(receiver.segmentDirection), asuint(receiver.segmentRange.x), asuint(receiver.segmentRange.y), lightReceiverMedium | byPower);
+    }
     return uint4(packOctahedral(receiver.normal), packOctahedral(receiver.view), f32tof16(receiver.alpha) | f32tof16(saturate(receiver.glossy)) << 16,
-                 (receiver.transmits ? lightReceiverTransmits : 0u) | byPower | receiver.cell << lightReceiverCellShift);
+                 (receiver.transmits ? lightReceiverTransmits : 0u) | byPower);
 }
 
-//! visibility is the cells of the visibility cache, which a packed cell indexes.
-LightReceiver unpackReceiver(uint4 packed, Ptr<uint> visibility) {
+LightReceiver unpackReceiver(uint4 packed) {
     if ((packed.w & lightReceiverMedium) != 0) {
         LightReceiver medium = mediumReceiver();
         medium.byPower = (packed.w & lightReceiverByPower) != 0;
+        if (packed.y != 0u || packed.z != 0u) {
+            medium.segmentDirection = unpackOctahedral(packed.x);
+            medium.segmentRange = float2(asfloat(packed.y), asfloat(packed.z));
+        }
         return medium;
     }
     LightReceiver receiver;
@@ -190,8 +192,6 @@ LightReceiver unpackReceiver(uint4 packed, Ptr<uint> visibility) {
     receiver.alpha = f16tof32(packed.z & 0xffffu);
     receiver.glossy = f16tof32(packed.z >> 16);
     receiver.transmits = (packed.w & lightReceiverTransmits) != 0;
-    receiver.cell = packed.w >> lightReceiverCellShift;
-    receiver.visibility = receiver.cell == 0 ? Ptr<uint>(0) : visibility + (receiver.cell - 1) * visibilityCellWords;
     receiver.byPower = (packed.w & lightReceiverByPower) != 0;
     return receiver;
 }
@@ -211,16 +211,20 @@ struct ReceiverLobes {
     float detJJ4;
     //! The dominant reflection direction times the conservative sharpness of the reflection lobe, for the filtered visibility.
     float3 reflection;
-    //! The words of the visibility cache cell of the receiver, or null.
-    Ptr<uint> visibility;
     bool byPower;
+    //! The segment of a medium receiver, with segment false for a point.
+    bool segment;
+    float3 segmentDirection;
+    float2 segmentRange;
 };
 
 ReceiverLobes prepareReceiver(LightReceiver receiver) {
     ReceiverLobes lobes;
     lobes.medium = all(receiver.normal == 0.0);
+    lobes.segment = lobes.medium && receiver.segmentRange.y > receiver.segmentRange.x;
+    lobes.segmentDirection = receiver.segmentDirection;
+    lobes.segmentRange = receiver.segmentRange;
     lobes.transmits = receiver.transmits;
-    lobes.visibility = receiver.visibility;
     lobes.byPower = receiver.byPower;
     lobes.normal = receiver.normal;
     lobes.frame = makeFrame(lobes.medium ? float3(0.0, 0.0, 1.0) : receiver.normal);

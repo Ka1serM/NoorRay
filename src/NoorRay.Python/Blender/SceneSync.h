@@ -25,11 +25,17 @@ namespace NoorRay::Python {
 class SceneSync {
 public:
     [[nodiscard]] std::expected<void, Core::Error> sync(Scene::Scene& scene, const Object& depsgraph, bool approximate);
+    //! Reads the transforms of the objects and the camera at the time of the depsgraph as motion key key of keys; the last key gives the scene the keys.
+    [[nodiscard]] std::expected<void, Core::Error> syncMotion(Scene::Scene& scene, const Object& depsgraph, std::uint32_t key, std::uint32_t keys);
+    //! Removes the motion keys of every object and the camera.
+    void clearMotion(Scene::Scene& scene);
     std::vector<std::string> takeWarnings() { return std::move(warnings); }
     //! The viewport sets the camera itself, so later syncs keep it and do not restart the accumulation twice.
     void keepCamera() { keepsCamera = true; }
     //! The camera of the Blender scene, also while the viewport keeps its own.
     const Scene::Camera& getCamera() const { return blenderCamera; }
+    //! The motion keys of the Blender camera from the last syncMotion, or none.
+    const std::vector<Core::Transform>& getCameraMotion() const { return cameraMotion; }
 
 private:
     //! The object, or for an instance the instancer, the persistent id within it and a one.
@@ -126,6 +132,8 @@ private:
     using Source = std::pair<std::uintptr_t, std::uint32_t>;
 
     void readUpdates(Pass& pass, const Object& depsgraph);
+    //! Starts the decodes of the file images of the depsgraph together, so that a material that needs the texels of one waits only for that one.
+    void startImages(Pass& pass, const Object& depsgraph);
     void removeUnusedTextures(Scene::Scene& scene);
     void readEmitters(Pass& pass, const Object& depsgraph);
     //! The light set of a receiver: one set per distinct group of linked emitters that reach it; set 0 holds the receivers outside every collection.
@@ -133,6 +141,9 @@ private:
     std::uint64_t lightMask(const Pass& pass, std::uintptr_t original) const;
     void applyLightLinking(Pass& pass);
     void syncInstance(Pass& pass, const Object& instance);
+    //! The key of an object instance; parent is the original of the instancer, or 0 with the original of the object.
+    static std::optional<InstanceKey> readKey(Reader& reader, const Object& instance, bool instanced, std::uintptr_t parent, std::uintptr_t original);
+    void applyMotion(Scene::Scene& scene, std::uint32_t keys);
     ObjectState resolveObject(Pass& pass, const Object& object, std::uintptr_t parent);
     const MaterialRecord* material(Pass& pass, const Object& material);
     //! The mesh of the surfaces, curves or points of the object, or none.
@@ -180,6 +191,10 @@ private:
     Materials::AttributeTables attributeTables;
     Scene::CameraHandle camera;
     Scene::Camera blenderCamera;
+    //! The motion keys read so far, with the number of keys each has.
+    std::map<InstanceKey, std::pair<std::vector<Core::Transform>, std::uint32_t>> motionKeys;
+    std::pair<std::vector<Core::Transform>, std::uint32_t> cameraKeys;
+    std::vector<Core::Transform> cameraMotion;
     bool keepsCamera = false;
     TextureTable textures;
     std::optional<std::pair<SkySettings, Scene::TextureHandle>> worldSky;

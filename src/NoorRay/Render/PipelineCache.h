@@ -7,6 +7,7 @@
 #include <expected>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -32,6 +33,10 @@ public:
     [[nodiscard]] std::expected<bool, Core::Error> isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader);
 
 private:
+    void markReady(NoorRHI::Device& device, bool& ready, std::chrono::steady_clock::time_point start, std::string_view what);
+
+    //! The compile time of the kernels that the pipeline cache file does not have yet.
+    std::chrono::milliseconds unsaved{0};
     //! A kernel; a kernel that runs graphs has the code of the volume graph of volumeKey and of the alpha graphs of alphaKey, else zero.
     struct Compute {
         NoorRHI::ComputePipeline pipeline;
@@ -61,6 +66,7 @@ private:
         std::array<std::vector<std::byte>, 4> code;
         NoorRHI::Shader shader;
         std::chrono::steady_clock::time_point start;
+        bool submitted = false;
         bool ready = false;
     };
 
@@ -75,6 +81,8 @@ private:
     [[nodiscard]] std::expected<GraphCalls, Core::Error> getGraphCalls(const NoorRHI::Shader& shader);
     [[nodiscard]] std::expected<Compute*, Core::Error> openGraphs(NoorRHI::Device& device, const NoorRHI::Shader& shader, GraphCalls calls, bool async);
     [[nodiscard]] std::expected<void, Core::Error> openAlphaDonors();
+    //! Splices the material kernels of the new graphs on all cores: each splice parses the whole kernel.
+    [[nodiscard]] std::expected<void, Core::Error> spliceMaterials(std::span<const std::shared_ptr<const Materials::GraphCode>> codes);
     [[nodiscard]] std::expected<Material*, Core::Error> openMaterial(NoorRHI::Device& device, const Materials::GraphCode& code);
     void dropUnusedSets();
 

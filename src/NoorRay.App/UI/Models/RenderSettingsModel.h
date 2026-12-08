@@ -14,13 +14,12 @@ struct RenderSettingsModel {
     //! While the camera moves the viewport renders at 1/motionDivisor of its resolution; 1 is off.
     int motionDivisor = 2;
 
-    //! off, nrd or openDlssRr, as the denoiser of the add-on; a build without OpenDLSS-RR starts with nrd.
+    //! off or openDlssRr, as the denoiser of the add-on; a build without OpenDLSS-RR starts with off.
     Rml::String denoiser = "openDlssRr";
     //! False in a build without the OpenDLSS-RR plugin, such as the web build, which then hides DLSS-RR.
     bool openDlssRrBuilt = false;
     int maxFrames = 256;
     bool lightTree = true;
-    bool visibilityCache = true;
     //! off, emissive or scattering; hidden in a build without Gaussian ray tracing.
     Rml::String gaussianShading = "emissive";
     bool gaussianTracingBuilt = false;
@@ -28,12 +27,10 @@ struct RenderSettingsModel {
 
     bool temporal = true;
     //! off, di (ReSTIR DI) or pt (ReSTIR PT).
-    Rml::String reuse = "off";
+    Rml::String reuse = "pt";
     bool radianceCache = true;
-    bool upscale = true;
     //! native, quality, balanced, performance or ultraPerformance.
     Rml::String upscaleQuality = "quality";
-    NumberField sharpness = 0.2f;
 
     int maxBounces = 12;
     int diffuseBounces = 4;

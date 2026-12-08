@@ -4,11 +4,12 @@
 #include <format>
 #include <initializer_list>
 #include <map>
-#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 #include <spirv/unified1/GLSL.std.450.h>
+#define SPV_ENABLE_UTILITY_CODE
 #include <spirv/unified1/spirv.hpp11>
 
 #include "NoorRHI/Shaders/SpirvModule.h"
@@ -469,14 +470,81 @@ std::expected<bool, Core::Error> hasGraphFunction(const std::span<const std::byt
     return module.hasFunction(name);
 }
 
+namespace {
+
+//! Removes the functions no entry point reaches, with the names and decorations of their ids, as the base keeps every graph helper; debug modules stay.
+void removeUnreachableFunctions(Words& words) {
+    struct Function {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        std::vector<std::uint32_t> callees;
+    };
+    std::map<std::uint32_t, Function> functions;
+    std::vector<std::uint32_t> roots;
+    std::uint32_t current = 0;
+    for (std::size_t at = 5; at < words.size(); at += words[at] >> 16) {
+        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
+        if (op == spv::Op::OpEntryPoint)
+            roots.push_back(words[at + 2]);
+        else if (op == spv::Op::OpExtInst && current == 0)
+            return;
+        else if (op == spv::Op::OpFunction) {
+            current = words[at + 2];
+            functions[current].begin = at;
+        } else if (op == spv::Op::OpFunctionEnd) {
+            functions[current].end = at + 1;
+            current = 0;
+        } else if (op == spv::Op::OpFunctionCall)
+            functions[current].callees.push_back(words[at + 3]);
+    }
+    std::unordered_set<std::uint32_t> reached(roots.begin(), roots.end());
+    while (!roots.empty()) {
+        const std::uint32_t function = roots.back();
+        roots.pop_back();
+        if (const auto found = functions.find(function); found != functions.end())
+            for (const std::uint32_t callee : found->second.callees)
+                if (reached.insert(callee).second)
+                    roots.push_back(callee);
+    }
+    std::unordered_set<std::uint32_t> removed;
+    for (const auto& [id, function] : functions) {
+        if (reached.contains(id))
+            continue;
+        for (std::size_t at = function.begin; at < function.end; at += words[at] >> 16) {
+            bool hasResult = false;
+            bool hasType = false;
+            spv::HasResultAndType(static_cast<spv::Op>(words[at] & 0xffffu), &hasResult, &hasType);
+            if (hasResult)
+                removed.insert(words[at + (hasType ? 2 : 1)]);
+        }
+    }
+    if (removed.empty())
+        return;
+    Words kept(words.begin(), words.begin() + 5);
+    kept.reserve(words.size());
+    for (std::size_t at = 5; at < words.size();) {
+        const std::size_t count = words[at] >> 16;
+        const auto op = static_cast<spv::Op>(words[at] & 0xffffu);
+        if (op == spv::Op::OpFunction && removed.contains(words[at + 2])) {
+            at = functions[words[at + 2]].end;
+            continue;
+        }
+        const bool names = op == spv::Op::OpName || op == spv::Op::OpDecorate || op == spv::Op::OpDecorateId || op == spv::Op::OpDecorateString;
+        if (!(names && removed.contains(words[at + 1])))
+            kept.insert(kept.end(), words.begin() + static_cast<std::ptrdiff_t>(at), words.begin() + static_cast<std::ptrdiff_t>(at + count));
+        at += count;
+    }
+    words = std::move(kept);
+}
+
+}
+
 std::expected<std::vector<std::byte>, Core::Error> spliceGraphCode(const std::span<const std::byte> code, const std::span<const std::byte> graphCode,
                                                                    const std::string_view name) {
-    NoorRHI::SpirvModule module;
-    if (auto read = Core::check(module.read(toWords(code))); !read)
-        return std::unexpected(std::move(read.error()));
-    if (auto replaced = Core::check(module.replaceFunction(name, toWords(graphCode))); !replaced)
-        return std::unexpected(std::move(replaced.error()));
-    std::vector<std::uint32_t> written = module.write();
+    std::expected<std::vector<std::uint32_t>, Core::Error> spliced = Core::check(NoorRHI::SpirvModule::spliceFunction(toWords(code), name, toWords(graphCode)));
+    if (!spliced)
+        return std::unexpected(std::move(spliced.error()));
+    std::vector<std::uint32_t>& written = *spliced;
     //! The base keeps graph functions apart for the splice; after it the driver may inline them, as NVIDIA faults on some calls to the large noises.
     for (std::size_t at = 5; at < written.size(); at += written[at] >> 16) {
         if (written[at] >> 16 == 0)
@@ -484,6 +552,7 @@ std::expected<std::vector<std::byte>, Core::Error> spliceGraphCode(const std::sp
         if ((written[at] & 0xffffu) == static_cast<std::uint32_t>(spv::Op::OpFunction))
             written[at + 3] &= ~static_cast<std::uint32_t>(spv::FunctionControlMask::DontInline);
     }
+    removeUnreachableFunctions(written);
     std::vector<std::byte> bytes(written.size() * sizeof(std::uint32_t));
     std::memcpy(bytes.data(), written.data(), bytes.size());
     return bytes;
@@ -504,21 +573,13 @@ std::expected<std::vector<std::byte>, Core::Error> linkAlphaGraphCode(const std:
     if (auto written = Core::check(module.writeSwitch(alphaGraphSwitchName, callees)); !written)
         return std::unexpected(std::move(written.error()));
     Words words = module.write();
-    //! The switch and the alpha graphs stay calls: inlined at each visibility test of the kernel, they take the driver minutes to compile.
-    std::set<std::uint32_t> calls;
+    //! The switch and alpha graphs are inlined: NVIDIA takes minutes on calls in kernels as large as ReSTIR's, which test alpha after traversal.
     for (std::size_t at = 5; at < words.size(); at += words[at] >> 16) {
         if (words[at] >> 16 == 0)
             return Core::fail(Core::ErrorCode::InvalidState, "the linked shader has an instruction of no words");
-        if ((words[at] & 0xffffu) != static_cast<std::uint32_t>(spv::Op::OpName))
-            continue;
-        const std::string_view name(reinterpret_cast<const char*>(words.data() + at + 2));
-        if (name.starts_with(alphaGraphSwitchName) || name.starts_with("alphaGraph"))
-            calls.insert(words[at + 1]);
+        if ((words[at] & 0xffffu) == static_cast<std::uint32_t>(spv::Op::OpFunction))
+            words[at + 3] &= ~static_cast<std::uint32_t>(spv::FunctionControlMask::DontInline);
     }
-    for (std::size_t at = 5; at < words.size(); at += words[at] >> 16)
-        if ((words[at] & 0xffffu) == static_cast<std::uint32_t>(spv::Op::OpFunction) && calls.contains(words[at + 2]))
-            words[at + 3] = (words[at + 3] & ~static_cast<std::uint32_t>(spv::FunctionControlMask::Inline))
-                            | static_cast<std::uint32_t>(spv::FunctionControlMask::DontInline);
     std::vector<std::byte> bytes(words.size() * sizeof(std::uint32_t));
     std::memcpy(bytes.data(), words.data(), bytes.size());
     return bytes;

@@ -1,30 +1,32 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "NoorRHI/Commands/CommandList.h"
 #include "NoorRHI/Resources/Buffer.h"
+#include "NoorRHI/Resources/Readback.h"
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Gpu/GpuScene.h"
 #include "NoorRay/Render/GpuProfiler.h"
 #include "NoorRay/Render/PipelineCache.h"
 #include "NoorRay/Render/RadianceCache.h"
-#include "NoorRay/Render/Restir/RestirDirectLighting.h"
-#include "NoorRay/Render/Restir/RestirPathTracer.h"
 #include "NoorRay/Render/Targets.h"
 #include "NoorRay/Render/VariantKey.h"
 #include "NoorRay/Render/Wavefront/PathPool.h"
 #include "NoorRay/Render/Wavefront/Queues.h"
 #include "NoorRay/Shaders/Common/CameraRecords.h"
+#include "NoorRay/Shaders/Restir/RestirRecords.h"
 
 namespace NoorRay::Render {
 
-//! Off leaves the Gaussians out of the traced rays, so the scene keeps ReSTIR and builds no Gaussian TLAS; the raster splats still draw them.
+//! Off leaves the Gaussians out of the traced rays, so the scene builds no Gaussian TLAS; the raster splats still draw them.
 enum class GaussianShading : std::uint32_t { Off, Emissive, Scattering };
-//! The reuse of the frames before: ReSTIR DI resamples the direct light of the primary vertices of the wavefront paths, ReSTIR PT whole paths.
+//! The reuse of the frames before: Pt renders the paths as the initial candidates of Reservoir Splatting; Di renders without reuse.
 enum class Reuse : std::uint8_t { Off, Di, Pt };
 
 struct WavefrontSettings {
@@ -50,16 +52,20 @@ struct WavefrontSettings {
     bool lightTree = true;
     //! The vertices below this depth pick their lights by the light tree, the deeper ones by power alone, which costs much less; all by default.
     std::uint32_t lightTreeDepth = ~0u;
-    //! Learns the visibility of the first light choices per cell of a hash grid (Wavefront/VisibilityCache.slang).
-    bool visibilityCache = true;
     //! Cycles' Seed: another seed gives other random numbers in every frame.
     std::uint32_t seed = 0;
     bool accumulate = true;
     Reuse reuse = Reuse::Off;
-    //! ReSTIR resamples the reservoirs of the previous frame too.
+    //! Reuse resamples the reservoirs of the previous frame too.
     bool reusesHistory = true;
+    //! Reuse resamples a neighbor pixel in each frame, as the spatial pass of Reservoir Splatting.
+    bool reusesNeighbors = true;
+    //! ReSTIR PT resamples the reservoir of the pixel from the frame before while the accumulation goes on.
+    bool reusesSamples = true;
+    //! The gather radius of the spatial pass in pixels.
+    float reuseRadius = 30.0f;
     bool radianceCache = false;
-    //! The wavefront path tracer renders while the ReSTIR kernels compile; false waits for them instead.
+    //! The wavefront path tracer renders while the reuse kernels compile; false waits for them instead.
     bool compilesInBackground = true;
     bool rasterShading = false;
     //! The raster splat pass draws the Gaussians, so raster shading leaves them out of its rays.
@@ -69,24 +75,28 @@ struct WavefrontSettings {
     //! The specular demodulation albedo is the EnvBRDFApprox2 guide of DLSS-RR.
     bool approximatesSpecular = false;
     GaussianShading gaussianShading = GaussianShading::Emissive;
-    std::uint32_t alphaShadowLayers = 4;
-    //! Cycles' Transparent max bounces: the alpha-tested surfaces that a path may pass, each of which costs a wavefront iteration.
-    std::uint32_t maxTransparentBounces = 8;
-    //! About 256 bytes per slot; 2M slots hold one path per pixel of 1080p; 0 takes the capacity that suits the memory of the device.
+    //! About 310 bytes per slot; 0 takes a slot per path of the budget where the memory of the device has room, and at least the pool that suits it.
     std::uint32_t poolCapacity = 0;
     //! Workgroups of the fixed grid that every wavefront stage dispatches, enough to fill the GPU; capped by the pool.
     std::uint32_t gridGroups = 2048;
+    //! Cycles' Noise Threshold of an accumulation; 0 gives every pixel the most samples.
+    float adaptiveThreshold = 0.0f;
+    //! The samples of a pixel before it may stop, and the most it takes.
+    std::uint32_t adaptiveMinSamples = 0;
+    std::uint32_t adaptiveMaxSamples = 0;
     bool tracesGaussians() const { return gaussianShading != GaussianShading::Off && !splatsGaussians; }
     bool operator==(const WavefrontSettings&) const = default;
 };
 
 //! Passes around the film resolve: before sees the sums of this frame, after sees the accumulated mean in the film output.
 struct FilmHooks {
-    using Pass = std::function<std::expected<void, Core::Error>(NoorRHI::CommandList&, NoorRHI::Ptr<Shaders::WavefrontFrame>)>;
+    using Pass = std::function<std::expected<void, Core::Error>(NoorRHI::CommandList&, NoorRHI::Ptr<Shaders::WavefrontFrameData>)>;
     Pass before;
     Pass after;
     //! The sub-pixel position in [0, 1) of every primary ray of the frame; negative is a random position per sample.
     NoorRHI::float2 jitter{-1.0f, -1.0f};
+    //! The camera of the last realtime frame; the pixels outside its film take extra samples. Null turns that off.
+    NoorRHI::Ptr<Shaders::CameraRecord> previousCamera;
 };
 
 //! Spectral wavefront path tracing with inline ray queries. One record call traces one frame of the path budget into the film; every count stays on the GPU.
@@ -95,7 +105,13 @@ public:
     //! The pipelines may be shared with other path tracers on the device, so each kernel compiles once. The film opens at the first resize.
     [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<PipelineCache> pipelines);
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
-    void restartAccumulation() { accumulatedFrames = 0; }
+    //! A change of the camera or the lighting also drops the ReSTIR history: the temporal pass reuses the reservoir of the same pixel without reprojection.
+    void restartAccumulation() {
+        accumulatedFrames = 0;
+        restir.nextFrame = 0;
+    }
+    //! True once a frame of this accumulation found every pixel below the noise threshold; it is known some frames later.
+    bool isConverged() const { return converged; }
     //! Times every kernel into the profiler; null stops the timing.
     void setProfiler(GpuProfiler* timing) { profiler = timing; }
 
@@ -112,13 +128,12 @@ public:
         targets = {};
         pool = {};
         queues = {};
-        restir = {};
-        directLighting = {};
         capacity = {};
+        restir = {};
         accumulatedFrames = 0;
     }
     //! The record of the last traced frame, which the film passes after it read.
-    NoorRHI::Ptr<Shaders::WavefrontFrame> getFrame() const { return frameBuffer.getPtr(); }
+    NoorRHI::Ptr<Shaders::WavefrontFrameData> getFrame() const { return frameBuffer.getPtr(); }
     //! The reuse whose kernels still compile in the background; until they are ready the frames render without reuse.
     Reuse getCompilingReuse() const { return compilingReuse; }
 
@@ -130,47 +145,84 @@ private:
         bool operator==(const Capacity&) const = default;
     };
 
-    std::uint32_t getPoolCapacity(const WavefrontSettings& settings) const;
+    std::uint32_t getPoolCapacity(const WavefrontSettings& settings, std::uint32_t budget) const;
     [[nodiscard]] std::expected<void, Core::Error> reserve(const Capacity& needed);
-    //! The reuse of this frame: the wanted one once its kernels are compiled, and none for raster shading or a scene with traced Gaussians.
-    [[nodiscard]] std::expected<Reuse, Core::Error> selectReuse(const Gpu::GpuScene& scene, const WavefrontSettings& settings);
-    //! directs hands the direct light of the primary vertices to ReSTIR DI.
     [[nodiscard]] std::expected<void, Core::Error> recordWavefront(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const WavefrontSettings& settings,
-                                                                   const Shaders::RasterRecord& raster, const FilmHooks& hooks, bool directs);
+                                                                   const Shaders::RasterRecord& raster, const FilmHooks& hooks);
+    //! Starts the kernels of a wavefront frame in the background beside the material kernels, so the first frame waits for the slowest, not their sum.
+    void prefetchKernels(const VariantKey& key, const KernelVariants& shade);
     //! Opens the SHaRC cache for this frame; an empty record when it is off.
     [[nodiscard]] std::expected<Shaders::RadianceCacheRecord, Core::Error> beginRadianceCache(const Gpu::GpuScene& scene, const WavefrontSettings& settings);
     [[nodiscard]] std::expected<void, Core::Error> bakeEmitters(NoorRHI::CommandList& list, const Gpu::GpuScene& scene);
-    [[nodiscard]] std::expected<void, Core::Error> recordRestir(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const WavefrontSettings& settings,
-                                                                const FilmHooks& hooks);
     [[nodiscard]] std::expected<void, Core::Error> resolveFilm(NoorRHI::CommandList& list, const VariantKey& key, std::uint32_t gridThreads,
                                                                const FilmHooks& hooks);
-    //! With restirs the budget is one camera path per pixel, whose ReSTIR shading writes the film.
-    Shaders::WavefrontFrame makeFrame(const Gpu::GpuScene& scene, const WavefrontSettings& settings, const Shaders::RasterRecord& raster, bool regenerates,
-                                      std::uint32_t gridThreads, NoorRHI::float2 jitter, bool restirs) const;
+    Shaders::WavefrontFrameData makeFrame(const Gpu::GpuScene& scene, const WavefrontSettings& settings, const Shaders::RasterRecord& raster, bool regenerates,
+                                          std::uint32_t gridThreads, const FilmHooks& hooks, std::uint32_t extraSamples) const;
+    //! Opens the buffers of adaptive sampling and clears the count of active pixels of this frame.
+    [[nodiscard]] std::expected<void, Core::Error> beginAdaptive(NoorRHI::CommandList& list, const WavefrontSettings& settings);
+    //! Copies the count of active pixels of this frame, so that a later frame knows when none took samples.
+    [[nodiscard]] std::expected<void, Core::Error> endAdaptive(NoorRHI::CommandList& list);
+    void collectAdaptive();
+    //! Opens the per pixel buffers of ReSTIR PT and fills its record of the frame.
+    [[nodiscard]] std::expected<Shaders::RestirRecord, Core::Error> beginRestir(const WavefrontSettings& settings);
+
+    //! The per pixel buffers of Reservoir Splatting.
+    struct RestirBuffers {
+        NoorRHI::Buffer<NoorRHI::float4> candidates;
+        NoorRHI::Buffer<NoorRHI::float4> totals;
+        NoorRHI::Buffer<Shaders::RestirReconnection> paths;
+        NoorRHI::Buffer<NoorRHI::float4> early;
+        NoorRHI::Buffer<Shaders::RestirReconnection> chosen;
+        NoorRHI::Buffer<Shaders::RestirPendingLight> pending;
+        NoorRHI::Buffer<NoorRHI::float4> reservoirs;
+        NoorRHI::Buffer<NoorRHI::float4> reservoirPixels;
+        NoorRHI::Buffer<NoorRHI::float4> shifts;
+        NoorRHI::Buffer<Shaders::RestirReconnection> shifted;
+        NoorRHI::Buffer<NoorRHI::float4> spatialReservoirs;
+        NoorRHI::Buffer<NoorRHI::float4> spatialPixels;
+        NoorRHI::Buffer<Shaders::RestirReconnection> spatialPaths;
+        NoorRHI::Buffer<NoorRHI::float4> primaries;
+        NoorRHI::Buffer<Shaders::PackedClosure> primaryClosures;
+        NoorRHI::Buffer<std::uint32_t> partners;
+        std::uint32_t pixels = 0;
+        //! The frame index after the last frame that kept its reservoirs, which the temporal pass of the next frame reuses.
+        std::uint32_t nextFrame = 0;
+    };
+
+    struct ActiveReadback {
+        NoorRHI::Readback<NoorRHI::Atomic<std::uint32_t>> readback;
+        std::uint32_t accumulation = 0;
+        bool pending = false;
+    };
 
     NoorRHI::Device* device = nullptr;
     std::shared_ptr<PipelineCache> pipelines;
+    std::uint32_t prefetchedMask = ~0u;
+    const KernelVariants* prefetchedShade = nullptr;
     PathPool pool;
     Queues queues;
     Targets targets;
-    RestirPathTracer restir;
-    RestirDirectLighting directLighting;
     RadianceCache radianceCache;
     NoorRHI::Buffer<Shaders::CameraRecord> cameraBuffer;
-    NoorRHI::Buffer<Shaders::WavefrontFrame> frameBuffer;
-    //! The visibility cache of the light tree learns across frames; its decay follows changes to the scene, and a new light tree empties it.
-    NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>> visibilityKeys;
-    NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>> visibilityCounts;
-    NoorRHI::Buffer<std::uint32_t> visibilityData;
-    std::uint64_t visibilityTrees = 0;
-    bool visibilityCleared = false;
+    NoorRHI::Buffer<Shaders::WavefrontFrameData> frameBuffer;
+    //! The spatiotemporal blue-noise mask of the path sampler, uploaded with the first frame.
+    NoorRHI::Buffer<std::uint32_t> blueNoise;
+    bool blueNoiseUploaded = false;
     Capacity capacity;
     std::uint32_t frameIndex = 0;
     std::uint32_t accumulatedFrames = 0;
     NoorRHI::float3 cameraPosition;
     GpuProfiler* profiler = nullptr;
-    Reuse activeReuse = Reuse::Off;
     Reuse compilingReuse = Reuse::Off;
+    //! The pixels that took samples in this frame and in the frame before, by the parity of the frame index.
+    std::array<NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>>, 2> activePixels;
+    NoorRHI::Buffer<NoorRHI::float4> halfFilm;
+    RestirBuffers restir;
+    std::array<ActiveReadback, 4> activeReadbacks;
+    //! Counts the accumulations, so that a readback of an earlier one does not stop this one.
+    std::uint32_t accumulation = 0;
+    bool adaptive = false;
+    bool converged = false;
 };
 
 }

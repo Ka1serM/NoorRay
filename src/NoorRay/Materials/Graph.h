@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -125,8 +127,19 @@ enum class GraphInput : std::uint8_t {
     ObjectIndex,
     TransparentDepth,
     CameraPerspective,
+    Uv4,
+    Uv5,
+    Uv6,
+    Uv7,
 };
-inline constexpr std::size_t graphInputCount = static_cast<std::size_t>(GraphInput::CameraPerspective) + 1;
+inline constexpr std::size_t graphInputCount = static_cast<std::size_t>(GraphInput::Uv7) + 1;
+
+//! The input of each shaded UV set of a mesh.
+inline constexpr std::array graphUvInputs{GraphInput::Uv0, GraphInput::Uv1, GraphInput::Uv2, GraphInput::Uv3,
+                                          GraphInput::Uv4, GraphInput::Uv5, GraphInput::Uv6, GraphInput::Uv7};
+inline constexpr bool isUvInput(const GraphInput input) {
+    return std::ranges::find(graphUvInputs, input) != graphUvInputs.end();
+}
 
 struct GraphInputLayout {
     std::uint8_t member;
@@ -135,7 +148,7 @@ struct GraphInputLayout {
 };
 
 //! The members of Shaders::ShadingContext, all float4, that a graph reads.
-inline constexpr std::size_t graphInputMembers = 32;
+inline constexpr std::size_t graphInputMembers = 34;
 GraphInputLayout graphInputLayout(GraphInput input);
 
 //! Host functions in Shaders/Materials/Graph.slang that a graph calls by name; Parameter and Texture take the material data first, the rest float vectors.
@@ -169,8 +182,9 @@ enum class GraphFunction : std::uint8_t {
     InstanceAttribute,
     Parametric,
     Wireframe,
+    MeshUv,
 };
-inline constexpr std::size_t graphFunctionCount = static_cast<std::size_t>(GraphFunction::Wireframe) + 1;
+inline constexpr std::size_t graphFunctionCount = static_cast<std::size_t>(GraphFunction::MeshUv) + 1;
 
 struct GraphFunctionInfo {
     std::string_view name;
@@ -201,6 +215,8 @@ enum class GraphOutput : std::uint8_t {
     Closure,
     //! xyz is the subsurface radius in Blender units, w the subsurface weight.
     Subsurface,
+    //! The colour of the diffuse lobe; the base colour is then the colour of the metal and glass lobes.
+    DiffuseColor,
     //! x is the transparency; the member is a float.
     Transparency,
 };
@@ -224,6 +240,22 @@ struct GraphParameter {
     std::uint8_t width = 1;
 
     bool operator==(const GraphParameter&) const = default;
+};
+
+//! The bounds of each component of a value; a component without bounds spans the whole float range.
+struct GraphRange {
+    Core::float4 low{-std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()};
+    Core::float4 high{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::infinity()};
+};
+
+//! What evaluateRange knows besides the values: the bounds of each texture slot and, for one instance, its attributes and the hit side.
+struct GraphRangeInputs {
+    std::span<const GraphRange> textures;
+    bool knowsInstance = false;
+    std::span<const Core::float4> attributes;
+    std::optional<float> backfacing;
 };
 
 //! A flat SSA program of float vectors: the value of instruction n is value n. Materials share a graph when their programs are equal.
@@ -255,6 +287,10 @@ public:
     const float* constantOf(std::uint32_t value) const;
     //! The value from the constants and parameter values alone, or none when it reads the hit, a texture or a function.
     std::optional<Core::float4> evaluateUniform(std::uint32_t value, std::span<const Core::float4> parameters) const;
+    //! One component of a value when it is uniform, also where other components or a mix factor vary: a mix of equal values or a product with zero.
+    std::optional<float> evaluateUniformComponent(std::uint32_t value, std::uint32_t component, std::span<const Core::float4> parameters) const;
+    //! Bounds of a value over all hits from what inputs knows; other hit inputs and functions have no bounds.
+    GraphRange evaluateRange(std::uint32_t value, std::span<const Core::float4> parameters, const GraphRangeInputs& inputs) const;
     std::uint64_t getHash() const { return hash; }
     //! Equal programs; parameter names and values may differ.
     bool hasSameProgram(const Graph& other) const;

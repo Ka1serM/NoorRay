@@ -12,8 +12,8 @@
 #include "NoorRHI/Device/Device.h"
 #include "NoorRHI/Resources/Image.h"
 #include "NoorRay/Core/Error.h"
-#include "NoorRay/Render/Denoise/Relax.h"
 #include "NoorRay/Render/RendererSettings.h"
+#include "NoorRay/Shaders/Common/CameraRecords.h"
 
 namespace NoorRay::Render {
 
@@ -24,11 +24,19 @@ public:
     std::vector<std::string> getDeviceExtensions(std::uintptr_t instance, std::uintptr_t physicalDevice) const override;
 };
 
+//! The camera of one frame as NGX takes it: column-major matrices of a view space that looks along +z, so view depth is positive.
+struct DlssRrView {
+    std::array<float, 16> worldToView{};
+    std::array<float, 16> viewToClip{};
+
+    static DlssRrView fromCamera(const Shaders::CameraRecord& camera);
+};
+
 //! The camera of one DLSS-RR frame; the inputs are the images of DlssRr.
 struct DlssRrFrame {
     //! The sub-pixel sample position of the primary rays in [0, 1).
     NoorRHI::float2 jitter{0.5f, 0.5f};
-    DenoiseView view;
+    DlssRrView view;
     float frameTime = 16.6f;
     bool reset = false;
 };

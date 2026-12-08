@@ -307,7 +307,7 @@ GraphCompiler::Value GraphCompiler::hit(const Context& context, const GraphInput
             base = offset(builder.input(x ? GraphInput::ObjectDx : GraphInput::ObjectDy));
         else if (which == GraphInput::Generated)
             base = offset(o.mul(builder.input(x ? GraphInput::ObjectDx : GraphInput::ObjectDy), builder.input(GraphInput::GeneratedScale)));
-        else if (which == GraphInput::Uv0 || which == GraphInput::Uv1 || which == GraphInput::Uv2 || which == GraphInput::Uv3) {
+        else if (isUvInput(which)) {
             const Value gradients = builder.input(GraphInput::UvGradients);
             base = offset(o.combine({o.x(gradients, x ? 0 : 2), o.x(gradients, x ? 1 : 3)}));
         }
@@ -376,12 +376,15 @@ GraphCompiler::Value GraphCompiler::uv(const Context& context, const std::string
 GraphCompiler::Value GraphCompiler::stream(const Context& context, const std::string& name, const UvPart part) {
     const std::optional<std::size_t> set = attributeTables ? attributeTables->uvStreams.assign(result.streams, {name, part}) : std::nullopt;
     if (!set) {
-        diagnostics.unsupported(std::format("material '{}': the attribute '{}' renders as 0, because a material reads at most three pairs of values from attributes",
-                                            materialName, name));
+        diagnostics.unsupported(std::format("material '{}': the attribute '{}' renders as 0, because a material reads at most {} pairs of attribute values",
+                                            materialName, name, Scene::maxUvSets - 1));
         return builder.resize(zero("VALUE"), 2);
     }
-    constexpr std::array sets{GraphInput::Uv0, GraphInput::Uv1, GraphInput::Uv2, GraphInput::Uv3};
-    return hit(context, sets[*set]);
+    static_assert(graphUvInputs.size() == Scene::shadedUvSets);
+    if (*set < Scene::shadedUvSets)
+        return hit(context, graphUvInputs[*set]);
+    Ops o{builder};
+    return o.call(GraphFunction::MeshUv, {o.c(static_cast<float>(*set)), o.toNoorRay(hit(context, GraphInput::Position))});
 }
 
 GraphCompiler::Value GraphCompiler::compileOutput(const Context& context, NodeRef node, const std::string& identifier, const std::string& type) {
@@ -685,8 +688,8 @@ GraphCompiler::Value GraphCompiler::ambientOcclusion(const Context& context, Nod
     const SocketRef distanceSocket = input(node, "Distance");
     const bool global = !linked(node, "Distance") && socketValues(distanceSocket).values[0] == 0.0f;
     const Value distance = global ? o.c(number(node->properties, "world_distance", 10.0f)) : value(context, node, "Distance");
-    const Value settings = o.combine({distance, o.c(static_cast<float>(integer(node, "samples"))), o.c(flag(node, "inside") ? 1.0f : 0.0f),
-                                      o.c(flag(node, "only_local") ? 1.0f : 0.0f)});
+    const Value settings = o.combine(
+        {distance, o.c(static_cast<float>(integer(node, "samples"))), o.c(flag(node, "inside") ? 1.0f : 0.0f), o.c(flag(node, "only_local") ? 1.0f : 0.0f)});
     const Value ao =
         o.call(GraphFunction::AmbientOcclusion, {o.toNoorRay(hit(context, GraphInput::Position)), o.toNoorRay(normalInput(context, node, "Normal")), settings});
     if (identifier == "AO")
@@ -716,8 +719,7 @@ GraphCompiler::Value GraphCompiler::raycast(const Context& context, NodeRef node
     const bool fromHit = !linked(node, "Position");
     const Value position = fromHit ? hit(context, GraphInput::Position) : value(context, node, "Position");
     const Value direction = linked(node, "Direction") ? value(context, node, "Direction") : shadingNormal(context);
-    const Value settings =
-        o.combine({value(context, node, "Length"), o.c(flag(node, "only_local") ? 1.0f : 0.0f), o.c(fromHit ? 1.0f : 0.0f), o.c(0.0f)});
+    const Value settings = o.combine({value(context, node, "Length"), o.c(flag(node, "only_local") ? 1.0f : 0.0f), o.c(fromHit ? 1.0f : 0.0f), o.c(0.0f)});
     if (identifier == "Hit Normal")
         return o.toBlender(o.call(GraphFunction::RaycastNormal, {o.toNoorRay(position), o.toNoorRay(direction), settings}));
     const Value traced = o.call(GraphFunction::Raycast, {o.toNoorRay(position), o.toNoorRay(direction), settings});
@@ -1333,8 +1335,8 @@ GraphCompiler::Value GraphCompiler::normalMap(const Context& context, NodeRef no
     if (space == "TANGENT") {
         const std::string map = text(node, "uv_map");
         if (!map.empty() && !result.tangentMap.empty() && result.tangentMap != map)
-            diagnostics.warn(std::format("material '{}': the normal map '{}' uses the tangents of '{}', not of '{}'", materialName, nodeName(node),
-                                         result.tangentMap, map));
+            diagnostics.warn(
+                std::format("material '{}': the normal map '{}' uses the tangents of '{}', not of '{}'", materialName, nodeName(node), result.tangentMap, map));
         else
             result.tangentMap = map;
         result.tangents = true;
@@ -1489,8 +1491,7 @@ GraphCompiler::Value GraphCompiler::radialTiling(const Context& context, NodeRef
     const Value vector = value(context, node, "Vector");
     if (identifier == "Segment ID")
         return o.call(GraphFunction::RadialTilingSegment, {vector, value(context, node, "Sides")});
-    const Value settings =
-        o.combine({value(context, node, "Sides"), value(context, node, "Roundness"), o.c(flag(node, "normalize") ? 1.0f : 0.0f), o.c(0.0f)});
+    const Value settings = o.combine({value(context, node, "Sides"), value(context, node, "Roundness"), o.c(flag(node, "normalize") ? 1.0f : 0.0f), o.c(0.0f)});
     const Value result = o.call(GraphFunction::RadialTiling, {vector, settings});
     if (identifier == "Segment Coordinates")
         return o.combine({o.x(result, 0), o.x(result, 1), o.c(0.0f)});
@@ -1523,7 +1524,14 @@ std::optional<GraphCompiler::ImageSlot> GraphCompiler::imageSlot(NodeRef node, c
     texture.texture = image->texture;
     texture.wrap = text(node, "image_source") == "TILED" ? Scene::TextureWrap::Clip : wrap;
     texture.filter = toFilter(text(node, "interpolation"));
-    return ImageSlot{textureSlot(texture), image->columns, image->rows};
+    return ImageSlot{textureSlot(texture), image->columns, image->rows, readsAlpha && image->associated};
+}
+
+GraphCompiler::Value GraphCompiler::unassociate(const Value texel) {
+    Ops o{builder};
+    const Value alpha = o.x(texel, 3);
+    const Value color = o.select(o.greater(alpha, o.c(0.0f)), o.div(o.rgb(texel), o.max(alpha, o.c(1e-20f))), o.rgb(texel));
+    return o.combine({color, alpha});
 }
 
 //! Cycles shows a texture node without an image in magenta.
@@ -1557,7 +1565,8 @@ GraphCompiler::Value GraphCompiler::environment(const Context& context, NodeRef 
             o.sub(o.c(1.0f), o.div(builder.op(GraphOp::Acos, builder.op(GraphOp::Clamp, dz, o.c(-1.0f), o.c(1.0f))), o.c(std::numbers::pi_v<float>)));
         return o.combine({u, v});
     };
-    const Value texel = sample(context, slot->slot, coordinate, !mirrorBall);
+    const Value sampled = sample(context, slot->slot, coordinate, !mirrorBall);
+    const Value texel = slot->associated ? unassociate(sampled) : sampled;
     return identifier == "Alpha" ? o.x(texel, 3) : o.rgb(texel);
 }
 
@@ -1589,8 +1598,16 @@ GraphCompiler::Value GraphCompiler::image(const Context& context, NodeRef node, 
     } else if (projection == "BOX") {
         texel = boxTexture(context, slot, vector, number(node, "projection_blend"));
     } else {
-        texel = sample(context, slot, [&](const Context& at) { return tiles.x == 1.0f && tiles.y == 1.0f ? builder.resize(vector(at), 2) : o.mul(builder.resize(vector(at), 2), o.combine({o.c(tiles.x), o.c(tiles.y)})); }, false);
+        texel = sample(
+            context, slot,
+            [&](const Context& at) {
+                return tiles.x == 1.0f && tiles.y == 1.0f ? builder.resize(vector(at), 2)
+                                                          : o.mul(builder.resize(vector(at), 2), o.combine({o.c(tiles.x), o.c(tiles.y)}));
+            },
+            false);
     }
+    if (found->associated)
+        texel = unassociate(texel);
     return identifier == "Alpha" ? o.x(texel, 3) : o.rgb(texel);
 }
 
@@ -1640,8 +1657,8 @@ GraphCompiler::Value GraphCompiler::noise(const Context& context, NodeRef node, 
     const bool offset = type != "FBM" && type != "MULTIFRACTAL";
     const bool gain = type == "HYBRID_MULTIFRACTAL" || type == "RIDGED_MULTIFRACTAL";
     const Value settings = o.combine({in("Scale"), in("Detail"), in("Roughness"), in("Lacunarity")});
-    const Value options = o.combine(
-        {in("Distortion"), o.c(flag(node, "normalize") ? 1.0f : 0.0f), o.c(static_cast<float>(dimensions[0] - '0')), o.c(indexOf(types, type))});
+    const Value options =
+        o.combine({in("Distortion"), o.c(flag(node, "normalize") ? 1.0f : 0.0f), o.c(static_cast<float>(dimensions[0] - '0')), o.c(indexOf(types, type))});
     const Value shape = o.combine({offset ? in("Offset") : o.c(0.0f), gain ? in("Gain") : o.c(1.0f), o.c(0.0f), o.c(0.0f)});
     const Value result = o.call(GraphFunction::Noise, {coordinate(context, node, dimensions), settings, options, shape});
     return identifier == "Fac" ? o.x(result, 3) : o.rgb(result);
@@ -1680,15 +1697,14 @@ GraphCompiler::Value GraphCompiler::wave(const Context& context, NodeRef node, c
     const auto in = [&](const std::string_view name) { return value(context, node, name); };
     const Value settings = o.combine({in("Scale"), in("Distortion"), in("Detail"), in("Detail Scale")});
     const Value options = o.combine({in("Detail Roughness"), in("Phase Offset"), o.c(ringed ? 1.0f : 0.0f), o.c(direction)});
-    const Value result =
-        o.call(GraphFunction::Wave, {textureVector(context, node), settings, options, o.c(indexOf(profiles, text(node, "wave_profile")))});
+    const Value result = o.call(GraphFunction::Wave, {textureVector(context, node), settings, options, o.c(indexOf(profiles, text(node, "wave_profile")))});
     return identifier == "Fac" ? result : builder.resize(result, 3);
 }
 
 GraphCompiler::Value GraphCompiler::magic(const Context& context, NodeRef node, const std::string& identifier) {
     Ops o{builder};
-    const Value settings = o.combine(
-        {value(context, node, "Scale"), value(context, node, "Distortion"), o.c(static_cast<float>(integer(node, "turbulence_depth"))), o.c(0.0f)});
+    const Value settings =
+        o.combine({value(context, node, "Scale"), value(context, node, "Distortion"), o.c(static_cast<float>(integer(node, "turbulence_depth"))), o.c(0.0f)});
     const Value result = o.call(GraphFunction::Magic, {textureVector(context, node), settings});
     return identifier == "Fac" ? o.x(result, 3) : o.rgb(result);
 }
@@ -1704,8 +1720,8 @@ GraphCompiler::Value GraphCompiler::checker(const Context& context, NodeRef node
 GraphCompiler::Value GraphCompiler::brick(const Context& context, NodeRef node, const std::string& identifier) {
     Ops o{builder};
     const auto in = [&](const std::string_view name) { return value(context, node, name); };
-    const Value offsets = o.combine({o.c(number(node, "offset")), o.c(static_cast<float>(integer(node, "offset_frequency"))),
-                                     o.c(number(node, "squash")), o.c(static_cast<float>(integer(node, "squash_frequency")))});
+    const Value offsets = o.combine({o.c(number(node, "offset")), o.c(static_cast<float>(integer(node, "offset_frequency"))), o.c(number(node, "squash")),
+                                     o.c(static_cast<float>(integer(node, "squash_frequency")))});
     const Value settings = o.combine({in("Scale"), in("Mortar Size"), in("Mortar Smooth"), in("Bias")});
     const Value result = o.call(GraphFunction::Brick, {textureVector(context, node), offsets, settings, o.combine({in("Brick Width"), in("Row Height")})});
     const Value mortar = o.x(result, 1);
@@ -1934,8 +1950,10 @@ GraphCompiler::Shader GraphCompiler::compileShader(const Context& context, NodeR
             warnSubsurfaceMethod(node);
         } else if (kind != "BSDF_DIFFUSE")
             unsupported(node, std::format("({}) has no graph translation; a diffuse closure stands in", kind));
-        else
+        else {
             bsdf.diffuseRoughness = o.saturate(in("Roughness"));
+            bsdf.lobe = Lobe::Diffuse;
+        }
         bsdf.baseColor = in("Color");
         bsdf.specular = o.c(0.0f);
         if (inputNamed(node, "Normal"))
@@ -1961,6 +1979,7 @@ GraphCompiler::Shader GraphCompiler::compileShader(const Context& context, NodeR
         bsdf.rotation = in("Rotation");
         bsdf.normal = normalInput(context, node, "Normal");
         bsdf.tangent = anisotropicTangent(context, node, bsdf.anisotropic);
+        bsdf.lobe = Lobe::Glossy;
         if (metallic) {
             bsdf.thinFilmThickness = in("Thin Film Thickness");
             bsdf.thinFilmIor = in("Thin Film IOR");
@@ -2001,6 +2020,32 @@ GraphCompiler::Shader GraphCompiler::compileShader(const Context& context, NodeR
     return shader;
 }
 
+//! Diffuse and Glossy as one Principled closure with the glossy share as metallic, as Cycles evaluates both; the heavier one gives the normal.
+std::optional<GraphCompiler::Bsdf> GraphCompiler::mergeDiffuseGlossy(const Bsdf& first, const Bsdf& second) {
+    const bool diffuseFirst = first.lobe == Lobe::Diffuse;
+    const Bsdf& diffuse = diffuseFirst ? first : second;
+    const Bsdf& glossy = diffuseFirst ? second : first;
+    if (diffuse.lobe != Lobe::Diffuse || glossy.lobe != Lobe::Glossy)
+        return std::nullopt;
+    Ops o{builder};
+    const Value zero = o.c(0.0f);
+    const Value epsilon = o.c(1e-8f);
+    const Value diffuseLuminance = o.max(o.dot(diffuse.weight, o.c(luminanceWeights)), zero);
+    const Value glossyLuminance = o.max(o.dot(glossy.weight, o.c(luminanceWeights)), zero);
+    const Value metallic = o.div(glossyLuminance, o.max(o.add(diffuseLuminance, glossyLuminance), epsilon));
+    Bsdf merged = glossy;
+    merged.weight = o.add(diffuse.weight, glossy.weight);
+    merged.metallic = metallic;
+    merged.specular = zero;
+    merged.diffuseRoughness = diffuse.diffuseRoughness;
+    //! Each lobe keeps its weight: the closure weight times the lobe share times the colour gives the weight times the colour of the node.
+    merged.diffuseColor = o.mul(diffuse.baseColor, o.div(diffuse.weight, o.max(o.mul(merged.weight, o.sub(o.c(1.0f), metallic)), epsilon)));
+    merged.baseColor = o.mul(glossy.baseColor, o.div(glossy.weight, o.max(o.mul(merged.weight, metallic), epsilon)));
+    merged.normal = o.select(o.less(glossyLuminance, diffuseLuminance), diffuse.normal, glossy.normal);
+    merged.lobe = Lobe::Other;
+    return merged;
+}
+
 void GraphCompiler::finish(Shader shader) {
     Ops o{builder};
     const Value zeroValue = o.c(0.0f);
@@ -2009,7 +2054,10 @@ void GraphCompiler::finish(Shader shader) {
     const Value opacity = o.sub(one, transparency);
     if (shader.bsdfs.empty())
         shader.bsdfs.push_back(neutralBsdf({}, o.c(Core::float3{})));
-    constexpr std::size_t fieldCount = 15;
+    if (shader.bsdfs.size() == 2)
+        if (std::optional<Bsdf> merged = mergeDiffuseGlossy(shader.bsdfs[0], shader.bsdfs[1]))
+            shader.bsdfs = {*merged};
+    constexpr std::size_t fieldCount = 16;
     const auto fields = [&](const Bsdf& bsdf, const Value weightOverProbability) {
         return std::array<Value, fieldCount>{
             o.combine({bsdf.baseColor, one}),
@@ -2027,6 +2075,7 @@ void GraphCompiler::finish(Shader shader) {
             weightOverProbability,
             bsdf.mode,
             o.combine({bsdf.subsurfaceRadius, bsdf.subsurface}),
+            o.combine({bsdf.diffuseColor ? *bsdf.diffuseColor : bsdf.baseColor, zeroValue}),
         };
     };
     std::array<Value, fieldCount> chosen{};
@@ -2059,6 +2108,7 @@ void GraphCompiler::finish(Shader shader) {
         builder.setOutput(static_cast<GraphOutput>(field), chosen[field]);
     builder.setOutput(GraphOutput::Closure, o.combine({o.div(chosen[12], opacity), chosen[13]}));
     builder.setOutput(GraphOutput::Subsurface, chosen[14]);
+    builder.setOutput(GraphOutput::DiffuseColor, chosen[15]);
     builder.setOutput(GraphOutput::Emission, shader.emission ? o.combine({o.div(*shader.emission, opacity), one}) : builder.constant(Core::float4{}));
     builder.setOutput(GraphOutput::Transparency, transparency);
 }

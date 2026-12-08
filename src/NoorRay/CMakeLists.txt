@@ -22,24 +22,40 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         BuildSamples
         Generate
         Regenerate
+        MarkActive
+        OrderActive
+        BinEmission
         Finish
-        VisibilityResolve
         Accumulate
         DenoisePrepare
         DenoiseGather
         DenoiseClear
         DenoiseComposite
-        DenoiseBlend
         ToneMapVertex
         ToneMapFragment
         ReadImage
         WriteImage
+        StillMean
+        PackImage
         Extend:hasGaussians,hasVolumes,hasAlphaTest
+        LightMedium:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
         Shadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
         ShadeMedium:hasGaussians,hasVolumes,litGaussians
         ShadeSurface:hasDispersion,hasAlphaTest,hasSubsurface
-        ShadeSurfaceDirect:hasDispersion,hasAlphaTest,hasSubsurface
-        ResolveShadowAlpha:hasAlphaTest
+        RestirBegin
+        RestirResolve
+        RestirExtend:hasGaussians,hasVolumes,hasAlphaTest
+        RestirShadeSurface:hasAlphaTest,hasSubsurface
+        RestirDirectLight:hasSubsurface
+        RestirShadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
+        RestirShiftConnect:hasVolumes
+        RestirShiftShadow:hasGaussians,hasAlphaTest,litGaussians
+        RestirShiftReconnect
+        RestirShiftFinish
+        RestirSpatial
+        RestirTemporal
+        DirectLight:hasDispersion,hasSubsurface
+        ShadeSubsurface:hasAlphaTest
         ShadeRaster:hasAlphaTest
         EvaluateMaterials
         EvaluateFixedMaterials
@@ -56,13 +72,6 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         ScatterSplatDigits
         SplatVertex
         SplatFragment
-        RestirExtend:hasAlphaTest
-        RestirBounce:hasAlphaTest,hasVolumes
-        RestirResample:hasAlphaTest,hasVolumes
-        RestirReplay:hasAlphaTest,hasVolumes
-        RestirShade:hasAlphaTest,hasVolumes
-        RestirDirect:hasAlphaTest,hasVolumes
-        RestirFork
         RadianceCacheResolve
         DisplaceVertices
         DisplaceGraph
@@ -71,51 +80,16 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         DisplaceScatter
         BakeGraph
         AverageLightBake
-    INCLUDES "${PROJECT_SOURCE_DIR}/external/RTXDI/Include" "${PROJECT_SOURCE_DIR}/external/SHARC/include")
+        EncodeBc7
+    INCLUDES "${PROJECT_SOURCE_DIR}/external/SHARC/include")
 
-#! RELAX diffuse and specular harmonics, RELAX diffuse radiance for the fog, and the float clear: the passes that nrd::Instance dispatches for NoorRay's settings.
-set(relax_defines "NRD_SIGNAL=NRD_SIGNAL_BOTH,NRD_MODE=NRD_MODE_SH")
-set(relax_radiance_defines "NRD_SIGNAL=NRD_SIGNAL_BOTH,NRD_MODE=NRD_MODE_RADIANCE")
-set(fog_defines "NRD_SIGNAL=NRD_SIGNAL_DIFF,NRD_MODE=NRD_MODE_RADIANCE")
-noorray_nrd_entries(NoorRayPostShaders nrd_entries PASSES
-    NrdRelaxClassifyTiles:RELAX_ClassifyTiles
-    NrdRelaxHitDistReconstruction3x3:RELAX_HitDistReconstruction:${relax_radiance_defines},MODE_5X5=0
-    NrdRelaxHitDistReconstruction5x5:RELAX_HitDistReconstruction:${relax_radiance_defines},MODE_5X5=1
-    NrdRelaxPrePass:RELAX_PrePass:${relax_defines}
-    NrdRelaxTemporalAccumulation:RELAX_TemporalAccumulation:${relax_defines}
-    NrdRelaxHistoryFix:RELAX_HistoryFix:${relax_defines}
-    NrdRelaxHistoryClamping:RELAX_HistoryClamping:${relax_defines}
-    NrdRelaxCopy:RELAX_Copy:${relax_defines}
-    NrdRelaxAntiFirefly:RELAX_AntiFirefly:${relax_defines}
-    NrdRelaxAtrousSmem:RELAX_AtrousSmem:${relax_defines}
-    NrdRelaxAtrous:RELAX_Atrous:${relax_defines}
-    NrdFogHitDistReconstruction3x3:RELAX_HitDistReconstruction:${fog_defines},MODE_5X5=0
-    NrdFogHitDistReconstruction5x5:RELAX_HitDistReconstruction:${fog_defines},MODE_5X5=1
-    NrdFogPrePass:RELAX_PrePass:${fog_defines}
-    NrdFogTemporalAccumulation:RELAX_TemporalAccumulation:${fog_defines}
-    NrdFogHistoryFix:RELAX_HistoryFix:${fog_defines}
-    NrdFogHistoryClamping:RELAX_HistoryClamping:${fog_defines}
-    NrdFogCopy:RELAX_Copy:${fog_defines}
-    NrdFogAntiFirefly:RELAX_AntiFirefly:${fog_defines}
-    NrdFogAtrousSmem:RELAX_AtrousSmem:${fog_defines}
-    NrdFogAtrous:RELAX_Atrous:${fog_defines}
-    NrdClear:Clear:FLOAT=1)
-set(fsr_entries "")
-foreach(pass Clear PrepareInputs LumaPyramid ShadingChangePyramid ShadingChange PrepareReactivity LumaInstability Accumulate AccumulateSharpen Rcas)
-    list(APPEND fsr_entries "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/Upscale/Fsr${pass}.slang")
-endforeach()
-#! NRD and FidelityFX shaders stay unmodified: NoorRay's wrappers include them with NoorRHI bindings, and Overrides shadows the SPD include for WGSL.
-noorrhi_add_shaders(NoorRayPostShaders ${nrd_entries} ${fsr_entries}
-    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/Shaders" "${PROJECT_SOURCE_DIR}/src" "${NOORRAY_NRD_CONFIG_DIR}" "${PROJECT_SOURCE_DIR}/external/NRD/Shaders"
-             "${PROJECT_SOURCE_DIR}/external/MathLib" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/Upscale/Overrides"
-             "${PROJECT_SOURCE_DIR}/external/FidelityFX-SDK/sdk/include/FidelityFX/gpu" "${PROJECT_SOURCE_DIR}/external/FidelityFX-SDK/sdk/include")
-
-add_library(NoorRay STATIC ${noorray_sources} $<TARGET_OBJECTS:NoorRayShaders> $<TARGET_OBJECTS:NoorRayPostShaders>)
+add_library(NoorRay STATIC ${noorray_sources} $<TARGET_OBJECTS:NoorRayShaders>)
 add_library(NoorRay::NoorRay ALIAS NoorRay)
-add_dependencies(NoorRay NoorRayShaders NoorRayPostShaders)
+target_compile_definitions(NoorRay PRIVATE NOORRAY_WEBGPU=$<STREQUAL:${NOORRHI_BACKEND},WebGpu> NOORRAY_SPECTRAL=$<BOOL:${NOORRAY_SPECTRAL}>)
+add_dependencies(NoorRay NoorRayShaders)
 noorray_code_options(NoorRay)
 target_compile_features(NoorRay PUBLIC cxx_std_23)
 target_include_directories(NoorRay PUBLIC "${PROJECT_SOURCE_DIR}/src")
-target_include_directories(NoorRay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/NoorRayShaders" "${CMAKE_CURRENT_BINARY_DIR}/NoorRayPostShaders")
-target_link_libraries(NoorRay PUBLIC NoorRHI::NoorRHI rtxdi PRIVATE nrd fsr3upscaler stb tinygltf tinyobjloader tinyexr)
+target_include_directories(NoorRay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/NoorRayShaders")
+target_link_libraries(NoorRay PUBLIC NoorRHI::NoorRHI PRIVATE stb wuffs tinygltf tinyobjloader tinyexr)
 target_precompile_headers(NoorRay PRIVATE <algorithm> <cstdint> <expected> <memory> <span> <string> <string_view> <vector>)

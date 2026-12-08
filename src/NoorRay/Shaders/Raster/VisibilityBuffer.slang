@@ -11,7 +11,7 @@ struct VisibilityVaryings {
 };
 
 VisibilityVaryings rasterizeVertex(VisibilityArguments arguments, uint vertex) {
-    const SceneRecord scene = arguments.scene[0];
+    const SceneRecord scene = SceneRecord(arguments.scene);
     const InstanceData instance = scene.instances[arguments.instance];
     const MeshRecord mesh = scene.meshes[instance.meta.x];
     const float3 world = transformPoint(instance.objectToWorld, loadPosition(mesh, mesh.indices[vertex]));

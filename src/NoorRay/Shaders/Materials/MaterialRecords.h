@@ -57,6 +57,9 @@ struct ShadingContext {
     float4 objectColor;
     //! The pass index of the object, the transparent depth, 1 for a perspective camera, and 0.
     float4 objectInfo;
+    //! UV sets 4 to 7, after the other members so that the members keep their indices.
+    float4 uv45;
+    float4 uv67;
 };
 
 struct BsdfInputs {
@@ -78,6 +81,8 @@ struct BsdfInputs {
     float4 smoothNormal;
     //! xyz is the subsurface radius in world units, w the share of the diffuse lobe that scatters below the surface.
     float4 subsurface;
+    //! The colour of the diffuse lobe; a merged diffuse and glossy closure keeps the colour of its metal lobe as base colour.
+    float4 diffuseColor;
 };
 
 //! BsdfInputs and the opacity of a hit as Materials/Closure.slang packs them: the material kernels write it, the shade kernels read it.
@@ -90,11 +95,15 @@ struct PackedClosure {
     uint4 subsurface;
 };
 
+//! The bit of MaterialTextureRecord::channel that marks texels with colours scaled by alpha.
+static const uint textureChannelAssociated = 4u;
+
 //! One texture of a material slot: texture and sampler handle, UV set, channel of a scalar slot, and the UV transform rows (xyz).
 struct MaterialTextureRecord {
     uint texture;
     uint sampler;
     uint uvSet;
+    //! The channel in bits 0 and 1, and textureChannelAssociated.
     uint channel;
     float4 row0;
     float4 row1;
@@ -150,8 +159,8 @@ static const uint textureSlotEmission = 10;
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
-static_assert(sizeof(NoorRay::Shaders::ShadingContext) == 32 * 16);
-static_assert(sizeof(NoorRay::Shaders::BsdfInputs) == 15 * 16);
+static_assert(sizeof(NoorRay::Shaders::ShadingContext) == 34 * 16);
+static_assert(sizeof(NoorRay::Shaders::BsdfInputs) == 16 * 16);
 static_assert(sizeof(NoorRay::Shaders::PackedClosure) == 96);
 static_assert(sizeof(NoorRay::Shaders::MaterialTextureRecord) == 48);
 static_assert(sizeof(NoorRay::Shaders::MaterialRecord) == 160);

@@ -13,7 +13,7 @@ static const float2 emitterSamples[4] = { float2(1.0 / 3.0, 1.0 / 3.0), float2(1
 
 //! The mean emission of a triangle light seen along direction: Cycles evaluates it with no ray type set.
 float3 emitterSide(WavefrontFrame frame, LightRecord record, uint index, float3 direction) {
-    const SceneRecord scene = frame.scene[0];
+    const SceneRecord scene = SceneRecord(frame.scene);
     const CameraRecord view = frame.camera[0];
     float3 sum = float3(0.0, 0.0, 0.0);
     [unroll]
@@ -32,7 +32,7 @@ float3 emitterSide(WavefrontFrame frame, LightRecord record, uint index, float3 
 
 //! The emission that next event estimation sees on each face of one triangle light, as a shader may tell the faces apart by Backfacing.
 void bakeEmitter(WavefrontFrame frame, uint program, uint index) {
-    const SceneRecord scene = frame.scene[0];
+    const SceneRecord scene = SceneRecord(frame.scene);
     const uint2 range = scene.emitterRanges[program];
     if (index >= range.y)
         return;
@@ -48,39 +48,58 @@ void bakeEmitter(WavefrontFrame frame, uint program, uint index) {
     scene.lights[light] = record;
 }
 
+//! The emission of a triangle light at the point that a shadow ray reaches, seen along the ray, times the shadow contribution, which holds the rest.
+void evaluateEmissionLight(WavefrontFrame frame, uint bin, uint index) {
+    if (index >= binnedCount(frame, bin))
+        return;
+    const uint slot = binnedSlot(frame, bin, index);
+    const SceneRecord scene = SceneRecord(frame.scene);
+    const PathHit hit = loadHit(frame.pool, slot);
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.shadowDirection[slot].xyz, hit.t,
+                                        makeRayCone(0.0, 0.0));
+    ShadingContext context = surface.context;
+    setCamera(context, frame.camera[0]);
+    context.rayType = float4(0.0, 0.0, 0.0, 0.0);
+    setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(slot, frame.settings.z));
+    const MaterialRecord material = scene.materials[surface.material];
+    const MaterialGraphOutput output = evaluateMaterialGraph(context, graphMaterial(scene.graphParameters + material.graph.y, material.textures));
+    const float3 emission = max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0) * saturate(1.0 - output.transparency);
+    frame.pool.shadowRadiance[slot] *= pathWavelengths(scene, loadPath(frame.pool, slot)).upsample(emission);
+}
+
 //! The pipeline cache compiles this kernel per material graph with evaluateMaterialGraph as the graph; evaluateFixedMaterials does the rest.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void evaluateMaterials(uint3 id : SV_DispatchThreadID) {
     const WavefrontArguments arguments = rootArguments<WavefrontArguments>();
-    const WavefrontFrame frame = arguments.frame[0];
+    const WavefrontFrame frame = WavefrontFrame(arguments.frame);
     if ((arguments.bin & materialSourceEmitters) != 0) {
-        bakeEmitter(arguments.frame[0], (arguments.bin & ~materialSourceEmitters) - firstGraphBin, id.y * emitterRowThreads + id.x);
+        bakeEmitter(WavefrontFrame(arguments.frame), (arguments.bin & ~materialSourceEmitters) - firstGraphBin, id.y * emitterRowThreads + id.x);
         return;
     }
-    const uint bin = arguments.bin & ~materialSourceShadow;
+    const uint bin = arguments.bin & ~materialSourceMask;
+    if ((arguments.bin & materialSourceEmission) != 0) {
+        evaluateEmissionLight(frame, bin, id.x);
+        return;
+    }
     if (id.x >= binnedCount(frame, bin))
         return;
     const uint slot = binnedSlot(frame, bin, id.x);
-    const SceneRecord scene = frame.scene[0];
+    const SceneRecord scene = SceneRecord(frame.scene);
     const PathHit hit = loadHit(frame.pool, slot);
-    const bool shadow = (arguments.bin & materialSourceShadow) != 0;
-    const float3 direction = shadow ? frame.pool.shadowDirection[slot].xyz : frame.pool.direction[slot].xyz;
-    const RayCone cone = shadow ? makeRayCone(0.0, 0.0) : propagate(unpackRayCone(asuint(frame.pool.origin[slot].w)), hit.t);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, direction, hit.t, cone);
+    const RayCone cone = propagate(unpackRayCone(asuint(frame.pool.origin[slot].w)), hit.t);
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.direction[slot].xyz, hit.t, cone);
     ShadingContext context = surface.context;
     const CameraRecord view = frame.camera[0];
     setCamera(context, view);
     const uint flags = frame.pool.state[slot].z;
-    //! A shadow ray sees the light path of its vertex and, as in Cycles, the depth after it, which the path has already taken.
-    const uint2 lightPaths = frame.pool.lightPath[slot];
     const uint depth = flags & pathDepthMask;
-    const uint lightPath = shadow ? lightPaths.y : lightPaths.x;
-    const bool camera = depth == 0 && !shadow;
+    const uint lightPath = frame.pool.lightPath[slot].x;
+    const bool camera = depth == 0;
     //! Cycles starts a perspective camera ray at the near clip plane, so its ray length leaves out the part before it.
     if (camera && context.objectInfo.z != 0.0)
         context.incoming.w -= view.clip.x / max(dot(context.incoming.xyz, normalize(view.worldToCamera[2].xyz)), 1e-6);
-    context.rayType = float4(camera ? 1.0 : 0.0, shadow ? 1.0 : 0.0, (lightPath & lightPathDiffuse) != 0 ? 1.0 : 0.0, (lightPath & lightPathGlossy) != 0 ? 1.0 : 0.0);
+    context.rayType = float4(camera ? 1.0 : 0.0, 0.0, (lightPath & lightPathDiffuse) != 0 ? 1.0 : 0.0, (lightPath & lightPathGlossy) != 0 ? 1.0 : 0.0);
     const bool scattered = (lightPath & (lightPathDiffuse | lightPathGlossy)) != 0;
     const bool transmitted = (lightPath & lightPathTransmission) != 0;
     context.rayEvent = float4((lightPath & lightPathSingular) != 0 ? 1.0 : 0.0, scattered && !transmitted ? 1.0 : 0.0, transmitted ? 1.0 : 0.0,

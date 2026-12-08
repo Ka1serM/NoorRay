@@ -196,6 +196,47 @@ bool Scene::setInstanceTransform(const InstanceHandle handle, const Core::Transf
     return true;
 }
 
+namespace {
+
+void replaceMotion(std::vector<Core::Transform>& motion, std::vector<Core::Transform> keys) {
+    //! Keys that all equal one transform are no motion.
+    if (std::ranges::all_of(keys, [&](const Core::Transform& key) { return key == keys.front(); }))
+        keys.clear();
+    motion = std::move(keys);
+}
+
+}
+
+bool Scene::setInstanceMotion(const InstanceHandle handle, std::vector<Core::Transform> keys) {
+    Instance* instance = instances.find(handle);
+    if (!instance)
+        return false;
+    replaceMotion(instance->motion, std::move(keys));
+    return true;
+}
+
+bool Scene::setLightMotion(const LightHandle handle, std::vector<Core::Transform> keys) {
+    Light* light = lights.find(handle);
+    if (!light)
+        return false;
+    replaceMotion(light->motion, std::move(keys));
+    return true;
+}
+
+bool Scene::setCameraMotion(const CameraHandle handle, std::vector<Core::Transform> keys) {
+    Camera* camera = cameras.find(handle);
+    if (!camera)
+        return false;
+    replaceMotion(camera->motion, std::move(keys));
+    return true;
+}
+
+bool Scene::hasMotion() const {
+    const auto moves = [](const auto& object) { return !object.motion.empty(); };
+    const Camera* camera = findActiveCamera();
+    return (camera && moves(*camera)) || std::ranges::any_of(instances.getValues(), moves) || std::ranges::any_of(lights.getValues(), moves);
+}
+
 bool Scene::setGaussianCloudTransform(const GaussianCloudHandle handle, const Core::Transform& transform) {
     GaussianCloud* cloud = gaussianClouds.find(handle);
     if (!cloud)
@@ -301,6 +342,9 @@ bool Scene::setMesh(const MeshHandle handle, Mesh mesh) {
     Mesh* target = meshes.find(handle);
     if (!target)
         return false;
+    //! An unchanged mesh keeps its GPU buffers and acceleration structure.
+    if (target->hasSameContent(mesh))
+        return true;
     const bool sameTopology = target->hasSameTopology(mesh);
     *target = std::move(mesh);
     if (sameTopology)
@@ -339,13 +383,17 @@ bool Scene::setLight(const LightHandle handle, const Light& light) {
     if (!target)
         return false;
     Light same = light;
+    //! The motion keys come from setLightMotion alone, so an edit of the light keeps them.
+    same.motion = target->motion;
     //! Each sync compiles the node tree of a light again, so equal programs count as the same graph.
     if (same.graph && target->graph && same.graph->hasSameProgram(*target->graph))
         same.graph = target->graph;
     if (*target == same)
         return true;
     const bool moved = target->transform != light.transform;
+    std::vector<Core::Transform> motion = std::move(target->motion);
     *target = light;
+    target->motion = std::move(motion);
     change.markLight(lights.denseIndex(handle));
     if (moved)
         followObject(handle, light.transform);
@@ -361,20 +409,32 @@ bool Scene::setVolume(const VolumeHandle handle, const Volume& volume) {
     return true;
 }
 
+bool Scene::setTexture(const TextureHandle handle, Texture texture) {
+    Texture* target = textures.find(handle);
+    if (!target)
+        return false;
+    *target = std::move(texture);
+    change.mark(Change::Textures);
+    return true;
+}
+
 bool Scene::setCamera(const CameraHandle handle, const Camera& camera) {
     Camera* target = cameras.find(handle);
     if (!target)
         return false;
     Camera same = camera;
     same.previousTransform = target->previousTransform;
+    same.motion = target->motion;
     //! An unchanged camera keeps the accumulation; it stops moving, so its previous transform becomes the current one.
     if (same == *target) {
         target->previousTransform = target->transform;
         return true;
     }
     const Core::Transform previous = target->transform;
+    std::vector<Core::Transform> motion = std::move(target->motion);
     *target = camera;
     target->previousTransform = previous;
+    target->motion = std::move(motion);
     change.mark(Change::Camera);
     if (previous != camera.transform)
         followObject(handle, camera.transform);

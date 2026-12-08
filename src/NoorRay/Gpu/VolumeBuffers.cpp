@@ -57,8 +57,8 @@ float emissionMajorant(const Scene::Volume& volume) {
 }
 
 std::expected<const VolumeGrid*, Core::Error> VolumeBuffers::getGrid(NoorRHI::Device& device, const Scene::Volume& volume, GraphBakes& bakes,
-                                                                     const TextureTable& textures) {
-    std::uint64_t hash = Core::hashValue(volume.resolution, Core::hashSeed);
+                                                                     const TextureTable& textures, std::uint64_t& hash) {
+    hash = Core::hashValue(volume.resolution, Core::hashSeed);
     if (volume.densityGraph) {
         hash = Core::hashValue(volume.bounds, Core::combineHash(hash, hashGraphValues(*volume.densityGraph, volume.densityParameters, volume.densityTextures)));
         if (readsPlacement(*volume.densityGraph))
@@ -133,6 +133,18 @@ std::expected<void, Core::Error> VolumeBuffers::updateGraphCode(const std::span<
     return {};
 }
 
+namespace {
+
+//! A volume without density and emission, as fog whose density is 0, changes no ray, so the kernels skip it and a scene of such volumes has none.
+bool isEmptyVolume(const Scene::Volume& volume) {
+    const bool emits = volume.emission.x > 0.0f || volume.emission.y > 0.0f || volume.emission.z > 0.0f || !volume.emissionGrid.empty();
+    const bool extinct =
+        volume.absorption.x + volume.absorption.y + volume.absorption.z + volume.scattering.x + volume.scattering.y + volume.scattering.z > 0.0f;
+    return !emits && (volume.densityScale <= 0.0f || !extinct);
+}
+
+}
+
 std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, const Scene::Scene& scene, GraphBakes& bakes, const TextureTable& textures) {
     const std::span<const Scene::Volume> volumes = scene.getVolumes().getValues();
     if (auto updated = updateGraphCode(volumes); !updated)
@@ -140,11 +152,14 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
     for (auto& [hash, grid] : grids)
         grid.used = false;
     baking = false;
-    count = static_cast<std::uint32_t>(volumes.size());
-    std::vector<Shaders::VolumeRecord> values(volumes.size());
-    for (std::size_t v = 0; v < volumes.size(); ++v) {
-        const Scene::Volume& volume = volumes[v];
-        Shaders::VolumeRecord& record = values[v];
+    std::unordered_map<std::uint64_t, Shown> nextShown;
+    std::vector<Shaders::VolumeRecord> values;
+    values.reserve(volumes.size());
+    for (std::uint32_t index = 0; index < volumes.size(); ++index) {
+        const Scene::Volume& volume = volumes[index];
+        if (isEmptyVolume(volume))
+            continue;
+        Shaders::VolumeRecord& record = values.emplace_back();
         const Core::Transform inverse = volume.transform.inverse();
         for (int row = 0; row < 3; ++row)
             record.worldToObject[row] = {inverse.rows[row][0], inverse.rows[row][1], inverse.rows[row][2], inverse.rows[row][3]};
@@ -165,9 +180,27 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
             record.kind = Shaders::volumeKindHomogeneous | lightSet;
             continue;
         }
-        std::expected<const VolumeGrid*, Core::Error> found = getGrid(device, volume, bakes, textures);
+        std::uint64_t hash = 0;
+        std::expected<const VolumeGrid*, Core::Error> found = getGrid(device, volume, bakes, textures, hash);
         if (!found)
             return std::unexpected(std::move(found.error()));
+        const Core::Handle<Scene::Volume> handle = scene.getVolumes().keyAt(index);
+        const std::uint64_t key = std::uint64_t{handle.generation} << 32 | handle.index;
+        Shown shape{hash, volume.bounds, volume.resolution, volume.maskResolution, !volume.emissionGrid.empty(), !volume.mask.empty()};
+        if (*found)
+            nextShown[key] = shape;
+        else if (const auto last = shown.find(key); last != shown.end())
+            if (const auto kept = grids.find(last->second.hash); kept != grids.end()) {
+                //! The grid that the volume showed before stays until the new one is baked, in the local bounds and resolution that it was baked for.
+                kept->second.used = true;
+                found = &kept->second.device;
+                shape = last->second;
+                nextShown[key] = shape;
+                baking = true;
+                record.boundsMin = {shape.bounds.min.x, shape.bounds.min.y, shape.bounds.min.z, volume.densityScale};
+                record.boundsMax = {shape.bounds.max.x, shape.bounds.max.y, shape.bounds.max.z, volume.anisotropy};
+                record.resolution = {shape.resolution.x, shape.resolution.y, shape.resolution.z, 0};
+            }
         if (!*found) {
             record.kind = Shaders::volumeKindHomogeneous | lightSet;
             record.boundsMin.w = 0.0f;
@@ -180,17 +213,17 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         }
         record.density = (*found)->density.getPtr();
         record.maximum = (*found)->maximum.getPtr();
-        if (!volume.emissionGrid.empty()) {
+        if (shape.emission) {
             record.emissionGrid = (*found)->emission.getPtr();
             record.flags.x = 1;
         }
-        if (!volume.mask.empty()) {
+        if (shape.mask) {
             record.mask = (*found)->mask.getPtr();
-            record.maskResolution = {volume.maskResolution.x, volume.maskResolution.y, volume.maskResolution.z, record.maskResolution.w};
+            record.maskResolution = {shape.maskResolution.x, shape.maskResolution.y, shape.maskResolution.z, record.maskResolution.w};
         }
         if (!volume.densityGraph)
             continue;
-        const Core::uint3 cells = graphGridCells(volume.resolution);
+        const Core::uint3 cells = graphGridCells(shape.resolution);
         record.resolution = {cells.x, cells.y, cells.z, 0};
         record.cells = (*found)->cells.getPtr();
         record.bricks = (*found)->bricks.getPtr();
@@ -207,6 +240,8 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         record.graphTextures = (*found)->inputs.textures.getPtr();
     }
     std::erase_if(grids, [](const auto& item) { return !item.second.used; });
+    shown = std::move(nextShown);
+    count = static_cast<std::uint32_t>(values.size());
     return uploadValues<Shaders::VolumeRecord>(device, records, values);
 }
 }

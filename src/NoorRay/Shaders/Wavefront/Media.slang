@@ -97,7 +97,8 @@ MediumCoefficients mediumAt(SceneRecord scene, float3 point, Wavelengths wavelen
     return coefficients;
 }
 
-float spectralMean(float4 value, Wavelengths wavelengths) { return dot(value, wavelengths.weights) * 0.25; }
+//! The weights are (4, 4, 4, 0) for RGB paths, so the mean divides by their sum rather than by four.
+float spectralMean(float4 value, Wavelengths wavelengths) { return dot(value, wavelengths.weights) / dot(wavelengths.weights, float4(1.0, 1.0, 1.0, 1.0)); }
 
 bool hasMedium(MediumRange range) { return range.majorant > 0.0 && range.tStart < range.tEnd; }
 
@@ -287,6 +288,23 @@ float3 rgbExtinction(SceneRecord scene, float3 point, bool gridOnly, out float3 
         scattering += density * max(volume.scattering.xyz, 0.0);
     }
     return extinction;
+}
+
+//! The share of the light of a camera ray that the media take before tEnd, from a fixed march, so that it stays the same from frame to frame.
+float mediumOpacity(SceneRecord scene, MediumRange range, float3 origin, float3 direction, float tEnd) {
+    const float end = min(tEnd, range.tEnd);
+    if (!(end > range.tStart))
+        return 0.0;
+    const float gridStart = range.gridStart;
+    const float gridEnd = max(min(range.gridEnd, end), gridStart);
+    const float stepLength = (gridEnd - gridStart) / float(guideSteps);
+    float depth = homogeneousDepth(scene, origin, direction, end);
+    float3 scattering;
+    if (stepLength > 0.0)
+        for (uint step = 0; step < guideSteps; ++step)
+            depth += stepLength * dot(rgbExtinction(scene, origin + direction * (gridStart + (float(step) + 0.5) * stepLength), true, scattering),
+                                      float3(1.0, 1.0, 1.0)) / 3.0;
+    return 1.0 - exp(-depth);
 }
 
 //! A fixed march, so that the guide of a camera ray in a medium stays the same from frame to frame; t is 0 when more than half passes before tEnd.

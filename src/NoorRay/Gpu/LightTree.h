@@ -39,7 +39,7 @@ struct LightBounds {
 struct LightTrees {
     std::vector<Shaders::LightTreeNode> nodes;
     std::vector<Shaders::LightTreeSet> sets;
-    //! The trail of light l in set s is at s * light count + l; bit d is set when the leaf is under the second child at depth d.
+    //! x of the entry of light l in set s, at s * light count + l, is the node of its leaf, or invalidIndex when the tree of the set lacks it.
     std::vector<Core::uint2> trails;
 };
 

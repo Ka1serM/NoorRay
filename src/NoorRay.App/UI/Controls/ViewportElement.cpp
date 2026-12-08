@@ -35,32 +35,32 @@ constexpr Rml::EventId mouseEvents[] = {Rml::EventId::Mousedown,   Rml::EventId:
 constexpr const char* fileDropEvent = "filedrop";
 
 enum FlyKey : std::uint32_t {
-    flyForward = 1u << 0,
-    flyBack = 1u << 1,
-    flyLeft = 1u << 2,
-    flyRight = 1u << 3,
-    flyDown = 1u << 4,
-    flyUp = 1u << 5,
-    flyFast = 1u << 6,
+    FlyForward = 1u << 0,
+    FlyBack = 1u << 1,
+    FlyLeft = 1u << 2,
+    FlyRight = 1u << 3,
+    FlyDown = 1u << 4,
+    FlyUp = 1u << 5,
+    FlyFast = 1u << 6,
 };
 
 std::uint32_t flyKeyOf(const int key) {
     switch (key) {
     case Rml::Input::KI_W:
-        return flyForward;
+        return FlyForward;
     case Rml::Input::KI_S:
-        return flyBack;
+        return FlyBack;
     case Rml::Input::KI_A:
-        return flyLeft;
+        return FlyLeft;
     case Rml::Input::KI_D:
-        return flyRight;
+        return FlyRight;
     case Rml::Input::KI_Q:
-        return flyDown;
+        return FlyDown;
     case Rml::Input::KI_E:
-        return flyUp;
+        return FlyUp;
     case Rml::Input::KI_LSHIFT:
     case Rml::Input::KI_RSHIFT:
-        return flyFast;
+        return FlyFast;
     default:
         return 0;
     }
@@ -81,8 +81,8 @@ Core::float3 flyDirection(const std::uint32_t held) {
     const auto axis = [&](const std::uint32_t positive, const std::uint32_t negative) {
         return ((held & positive) != 0 ? 1.0f : 0.0f) - ((held & negative) != 0 ? 1.0f : 0.0f);
     };
-    const Core::float3 direction{axis(flyRight, flyLeft), axis(flyUp, flyDown), axis(flyBack, flyForward)};
-    return direction * ((held & flyFast) != 0 ? 4.0f : 1.0f);
+    const Core::float3 direction{axis(FlyRight, FlyLeft), axis(FlyUp, FlyDown), axis(FlyBack, FlyForward)};
+    return direction * ((held & FlyFast) != 0 ? 4.0f : 1.0f);
 }
 
 }
@@ -215,7 +215,7 @@ void ViewportElement::flyStep() {
     const float seconds = std::min(std::chrono::duration<float>(now - std::exchange(lastFly, now)).count(), maxFlyStep);
     if (instancer.getDrag() != ViewDrag::Look)
         heldKeys = 0;
-    if ((heldKeys & ~flyFast) == 0)
+    if ((heldKeys & ~FlyFast) == 0)
         return;
     instancer.getCamera().fly(flyDirection(heldKeys), seconds);
     instancer.applyCamera();
@@ -244,7 +244,7 @@ bool ViewportElement::isCameraMoving() {
             lastCameraMove = now;
         lastCameraTransform = transform;
     }
-    return instancer.getDrag() || (heldKeys & ~flyFast) != 0 || instancer.getCamera().isAnimating() || now - lastCameraMove < motionSettle;
+    return instancer.getDrag() || (heldKeys & ~FlyFast) != 0 || instancer.getCamera().isAnimating() || now - lastCameraMove < motionSettle;
 }
 
 void ViewportElement::resizeTarget() {
@@ -351,9 +351,9 @@ const NoorRHI::Image& ViewportElement::getDisplay() {
 
 void ViewportElement::showDisplay(Rml::RenderManager& renderManager) {
     const NoorRHI::Image& display = getDisplay();
-    if (!display || display.getBackend() == shownDisplay)
+    if (!display || display == shownDisplay)
         return;
-    shownDisplay = display.getBackend();
+    shownDisplay = display;
     geometryDirty = true;
     RmlKit::UI::Renderer& renderer = instancer.getRenderer();
     texture = renderManager.MakeCallbackTexture(
@@ -477,7 +477,7 @@ void ViewportElement::renderOverlay(Rml::RenderManager& renderManager) {
         const Scene::Scene& scene = instancer.getSession().getScene();
         iconGeometry = renderManager.MakeGeometry(overlay.buildIcons(scene, *view, key.density));
         overlayGeometry = renderManager.MakeGeometry(overlay.build(scene, *view, key.selection, key.highlighted, key.density, key.mode));
-        overlayKey = std::move(key);
+        overlayKey = key;
     }
     const Rml::Vector2f offset = GetAbsoluteOffset(Rml::BoxArea::Content);
     const Rml::Rectanglei previous = renderManager.GetScissorRegion();

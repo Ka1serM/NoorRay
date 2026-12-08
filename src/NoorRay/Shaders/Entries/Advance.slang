@@ -6,5 +6,5 @@ import Wavefront.Queues;
 [numthreads(1, 1, 1)]
 void advance(uint3 id : SV_DispatchThreadID) {
     const WavefrontArguments arguments = rootArguments<WavefrontArguments>();
-    advanceQueues(arguments.frame[0], arguments.parity, arguments.bin);
+    advanceQueues(WavefrontFrame(arguments.frame), arguments.parity, arguments.bin);
 }

@@ -1,6 +1,9 @@
+#include "NoorRayShaderConfig.h"
+
 import NoorRHI;
 import Lights.SgLighting;
 import Wavefront.Records;
+import Materials.Closure;
 import Common.Math;
 import Common.Random;
 import Common.RayCone;
@@ -15,7 +18,7 @@ static const uint patternFirstBounce = 2u;
 //! The subsurface probe of each depth has a pattern outside the bounce patterns, because the medium patterns of a depth precede its surface hit.
 static const uint patternSubsurface = 0x53535300u;
 
-WavefrontFrame loadFrame(WavefrontArguments arguments) { return arguments.frame[0]; }
+WavefrontFrame loadFrame(WavefrontArguments arguments) { return WavefrontFrame(arguments.frame); }
 
 Ptr<uint> activeQueue(QueueRecord queues, uint parity) { return parity == 0 ? queues.active0 : queues.active1; }
 Ptr<uint> shadowQueue(QueueRecord queues, uint parity) { return parity == 0 ? queues.shadow0 : queues.shadow1; }
@@ -27,10 +30,8 @@ struct PathState {
     float previousPdf;
     float4 throughput;
     float3 radiance;
-    //! The diffuse share of the light that reaches the primary vertex along this path, for the lighting split of the denoiser.
+    //! The diffuse share of the light that reaches the primary vertex along this path, which weighs its specular hit distance for DLSS-RR.
     float diffuseFraction;
-    //! The direction in which the path left its primary vertex, or zero when it is not known, for the RELAX spherical harmonics.
-    float3 primaryDirection;
     //! The packed light receiver of the vertex that the ray left, a medium one at the camera: NEE and MIS weigh the light tree for it.
     uint4 receiver;
     uint pixel;
@@ -39,7 +40,7 @@ struct PathState {
     uint hero;
 
     uint depth() { return flags & pathDepthMask; }
-    LightReceiver lightReceiver(Ptr<uint> visibility) { return unpackReceiver(receiver, visibility); }
+    LightReceiver lightReceiver() { return unpackReceiver(receiver); }
     [mutating]
     void setReceiver(LightReceiver value) { receiver = packReceiver(value); }
     bool hasFlag(uint flag) { return (flags & flag) != 0; }
@@ -68,8 +69,6 @@ PathState loadPath(PathPoolRecord pool, uint slot) {
     const float4 radiance = pool.radiance[slot];
     path.radiance = radiance.xyz;
     path.diffuseFraction = radiance.w;
-    const uint primaryDirection = pool.primaryDirection[slot];
-    path.primaryDirection = primaryDirection == noPrimaryDirection ? float3(0.0, 0.0, 0.0) : unpackOctahedral(primaryDirection);
     path.receiver = pool.receiver[slot];
     path.pixel = state.x;
     path.sampleIndex = state.y;
@@ -88,7 +87,6 @@ void storePath(PathPoolRecord pool, uint slot, PathState path) {
     storeRay(pool, slot, path);
     pool.throughput[slot] = path.throughput;
     pool.radiance[slot] = float4(path.radiance, path.diffuseFraction);
-    pool.primaryDirection[slot] = all(path.primaryDirection == 0.0) ? noPrimaryDirection : packOctahedral(path.primaryDirection);
     pool.state[slot] = uint4(path.pixel, path.sampleIndex, path.flags, path.hero);
 }
 
@@ -164,6 +162,17 @@ void recordScatterPdf(PathPoolRecord pool, uint slot, float pdf) {
         pool.minRayPdf[slot] = min(pool.minRayPdf[slot], pdf);
 }
 
+//! Cycles' Filter Glossy: after scatters of small pdf, the glossy lobes take at least the alpha sqrt(1 - pdf * filter_glossy) / 2.
+BsdfInputs blurGlossy(WavefrontFrame frame, BsdfInputs inputs, float minRayPdf) {
+    const float blur = frame.filter.z * minRayPdf;
+    if (frame.filter.z <= 0.0 || blur >= 1.0)
+        return inputs;
+    const float roughness = sqrt(sqrt(1.0 - blur) * 0.5);
+    inputs.metallicRoughnessIorSpecular.y = max(inputs.metallicRoughnessIorSpecular.y, roughness);
+    inputs.coat.y = max(inputs.coat.y, roughness);
+    return inputs;
+}
+
 //! The salt of the opacity decision at a surface: each transparent layer of a ray decides on its own.
 uint opacitySalt(PathPoolRecord pool, uint slot) { return 2u + (lightPathCount(pool.lightPath[slot].x, lightPathTransparentShift) << 16); }
 
@@ -174,17 +183,73 @@ void recordTransparentBounce(PathPoolRecord pool, uint slot) {
 }
 
 Wavelengths pathWavelengths(SceneRecord scene, PathState path) {
+#if NOORRAY_SPECTRAL
     if (path.hasFlag(pathFlagRgb))
         return rgbWavelengths();
     return sampleWavelengths(scene.spectral, unpackHero(path.hero), path.hasFlag(pathFlagSecondaryTerminated));
+#else
+    return rgbWavelengths();
+#endif
 }
 
 SobolSampler pathSampler(WavefrontFrame frame, PathState path, uint pattern) {
     SobolSampler sampler;
     sampler.index = path.sampleIndex;
-    sampler.seed = hashCombine(path.pixel, frame.settings.w);
     sampler.dimension = pattern;
+    sampler.mask = frame.blueNoise;
+    const uint width = frame.film.width;
+    sampler.coordinate = uint2(path.pixel % width, path.pixel / width);
+    sampler.slice = frame.options.y;
+    const uint pixelSeed = hashCombine(path.pixel, frame.settings.w);
+    sampler.seed = isNull(sampler.mask) ? pixelSeed : frame.settings.w;
+    sampler.low = pixelSeed & 0x00ffffffu;
+    sampler.tile = blueNoiseTile(sampler.coordinate);
     return sampler;
+}
+
+//! The uniform of a resampling decision of a pixel: blue noise over the pixels and the frames when the mask is there, else the hash.
+float decisionUniform(WavefrontFrame frame, uint pixel, uint dimension, uint hash) {
+    const Ptr<uint> mask = frame.blueNoise;
+    if (isNull(mask))
+        return uintToFloat(hash);
+    const uint width = frame.film.width;
+    return blueNoiseUniform(mask, uint2(pixel % width, pixel / width), frame.options.x, dimension, hash);
+}
+
+float blackmanHarrisIntegral(float t) {
+    return 0.35875 * t + (-0.48829 * sin(twoPi * t) + 0.07064 * sin(2.0 * twoPi * t) - 0.01168 / 3.0 * sin(3.0 * twoPi * t)) / twoPi;
+}
+
+//! Inverts the integral by Newton steps kept inside the bracket, which bisect where the window is flat.
+float sampleBlackmanHarris(float u) {
+    const float target = u * 0.35875;
+    float low = 0.0;
+    float high = 1.0;
+    float t = u;
+    for (uint i = 0; i < 8; ++i) {
+        const float error = blackmanHarrisIntegral(t) - target;
+        if (error > 0.0)
+            high = t;
+        else
+            low = t;
+        const float next = t - error / max(blackmanHarris(t), 1e-6);
+        t = next > low && next < high ? next : 0.5 * (low + high);
+    }
+    return t;
+}
+
+//! Cycles' pixel filter by importance sampling each axis, so every camera sample has weight one and the mean of the samples is the filtered pixel.
+float2 samplePixelFilter(float2 u, float width) {
+    if (width <= 0.0)
+        return u;
+    return 0.5 + (float2(sampleBlackmanHarris(u.x), sampleBlackmanHarris(u.y)) - 0.5) * width;
+}
+
+//! The offset in its pixel of the camera ray of a path: the raster jitter of a rasterized primary sample, else the fixed offset or the filtered sample.
+float2 cameraFilmOffset(WavefrontFrame frame, PathState path, float2 u) {
+    if (path.hasFlag(pathFlagPrimarySample) && frame.raster.enabled != 0)
+        return frame.raster.jitter;
+    return frame.limits.z >= 0.0 ? frame.limits.zw : samplePixelFilter(u, frame.filter.x);
 }
 
 float4 bouncePattern(WavefrontFrame frame, PathState path, uint offset) {
@@ -202,6 +267,11 @@ uint raySeed(WavefrontFrame frame, PathState path, uint salt) {
     return hashCombine(hashCombine(hashCombine(path.pixel, path.sampleIndex), frame.settings.z), path.depth() * 16 + salt);
 }
 
+//! The ray seed of one segment of a ray that transparent hits split, so each segment samples its medium on its own instead of repeating the first.
+uint segmentSeed(WavefrontFrame frame, PathState path, uint lightPath, uint salt) {
+    return hashCombine(raySeed(frame, path, salt), lightPathCount(lightPath, lightPathTransparentShift));
+}
+
 //! The RGB film value of a spectral contribution, scaled down to the indirect clamp of limits.x or the direct clamp of filter.y when set.
 float3 filmValue(WavefrontFrame frame, Wavelengths wavelengths, float4 contribution, bool indirect) {
     const float4 value = sanitize(contribution);
@@ -214,9 +284,12 @@ float3 filmValue(WavefrontFrame frame, Wavelengths wavelengths, float4 contribut
     return rgb * (limit / mean);
 }
 
+//! ReSTIR PT keeps the throughput of a path up to x2 apart, so the light that it adds to the film as the path tracer takes that back.
+float4 restirEarly(WavefrontFrame frame, uint pixel) { return frame.restir.enabled != 0 ? frame.restir.early[pixel] : float4(1.0, 1.0, 1.0, 1.0); }
+
 //! Emission that a path hits: as in Cycles, the light that the primary vertex scatters toward the camera is direct, so it is indirect from depth 2.
 void addRadiance(WavefrontFrame frame, inout PathState path, Wavelengths wavelengths, float4 contribution) {
-    path.radiance += filmValue(frame, wavelengths, contribution, path.depth() > 1);
+    path.radiance += filmValue(frame, wavelengths, contribution * restirEarly(frame, path.pixel), path.depth() > 1);
 }
 
 void addFilm(AtomicPtr<float> target, float3 value) {
@@ -230,21 +303,11 @@ void addFilm(AtomicPtr<float> target, float3 value) {
 //! Adds light to a pixel without counting a sample; the shadow rays of ended paths still arrive this way.
 void splatRadiance(FilmRecord film, uint pixel, float3 value) { addFilm(film.frame + pixel * 4, value); }
 
-//! Adds to one bucket of the lighting split when the frame denoises; the diffuse light is the rest of the pixel sum.
-void splitLighting(FilmRecord film, uint pixel, uint bucket, float3 value) {
-    if (film.splitsLighting != 0)
-        addFilm(film.lighting + pixel * lightingStride + bucket, value);
-}
-
-//! Adds the primary hit distance of a path to the hit distance sums, weighted by the diffuse and specular shares.
+//! Adds the primary hit distance of a path to the specular hit distance sums, weighted by its specular share.
 void splitHitDistance(FilmRecord film, uint pixel, float distance, float diffuseFraction) {
     const AtomicPtr<float> target = film.lighting + pixel * lightingStride;
     const float diffuse = saturate(diffuseFraction);
     const float hit = min(distance, 65000.0);
-    if (diffuse > 0.0) {
-        atomicAdd(target + lightingDiffuseHit, hit * diffuse);
-        atomicAdd(target + lightingDiffuseHit + 1, diffuse);
-    }
     if (diffuse < 1.0) {
         atomicAdd(target + lightingSpecularHit, hit * (1.0 - diffuse));
         atomicAdd(target + lightingSpecularHit + 1, 1.0 - diffuse);
@@ -252,32 +315,8 @@ void splitHitDistance(FilmRecord film, uint pixel, float distance, float diffuse
 }
 
 void splitHitDistance(FilmRecord film, PathState path, float distance) {
-    if (film.splitsLighting != 0 && !path.hasFlag(pathFlagFork))
+    if (film.splitsLighting != 0)
         splitHitDistance(film, path.pixel, distance, path.diffuseFraction);
-}
-
-//! Light that a path gathered before its primary scattering vertex: emission seen by the camera and the background.
-void splitPrimaryLight(FilmRecord film, uint pixel, float3 value) { splitLighting(film, pixel, lightingEmission, value); }
-
-//! Light that a path gathered after its primary vertex, split by the diffuse share of the direction it left that vertex in; a zero direction adds no direction.
-void splitPathLight(FilmRecord film, uint pixel, float3 value, float diffuseFraction, float3 direction) {
-    const float diffuse = saturate(diffuseFraction);
-    splitLighting(film, pixel, lightingSpecular, value * (1.0 - diffuse));
-    if (all(direction == 0.0))
-        return;
-    const float3 moment = direction * luminance(value);
-    splitLighting(film, pixel, lightingDiffuseSh, moment * diffuse);
-    splitLighting(film, pixel, lightingSpecularSh, moment * (1.0 - diffuse));
-}
-
-//! Fog light in front of the primary vertex, which the denoiser filters without demodulation.
-void splitFogLight(FilmRecord film, uint pixel, float3 value) { splitLighting(film, pixel, lightingFog, value); }
-
-void splitPathLight(FilmRecord film, PathState path, float3 value, float diffuseFraction, float3 direction) {
-    if (path.hasFlag(pathFlagCameraFork))
-        splitFogLight(film, path.pixel, value);
-    else
-        splitPathLight(film, path.pixel, value, diffuseFraction, direction);
 }
 
 //! Counts a camera sample that sees no surface and no background, for the alpha of the film.
@@ -290,22 +329,7 @@ void finishPath(FilmRecord film, PathState path) {
     atomicAdd(pixel, value.x);
     atomicAdd(pixel + 1, value.y);
     atomicAdd(pixel + 2, value.z);
-    if (!path.hasFlag(pathFlagFork))
-        atomicAdd(pixel + 3, 1.0);
-    if (path.depth() == 0 && !path.hasFlag(pathFlagCameraFork))
-        splitPrimaryLight(film, path.pixel, value);
-    else
-        splitPathLight(film, path, value, path.diffuseFraction, path.primaryDirection);
-}
-
-//! At the primary vertex of a denoised frame, moves the light so far into the pixel, so the path carries only light the vertex scatters.
-void flushPrimaryLight(FilmRecord film, inout PathState path) {
-    if (film.splitsLighting == 0 || path.depth() != 0)
-        return;
-    const float3 value = sanitize(path.radiance);
-    splatRadiance(film, path.pixel, value);
-    splitPrimaryLight(film, path.pixel, value);
-    path.radiance = float3(0.0, 0.0, 0.0);
+    atomicAdd(pixel + 3, 1.0);
 }
 
 //! Writes the primary AOVs of the first sample of a pixel at its first scattering vertex.
@@ -337,16 +361,21 @@ void writeDemodulation(FilmRecord film, PathState path, float3 diffuseAlbedo, fl
     if (film.splitsLighting == 0 || path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
         return;
     film.demodulation[path.pixel * 2] = float4(diffuseAlbedo, roughness);
-    film.demodulation[path.pixel * 2 + 1] = float4(specularAlbedo, 0.0);
+    film.demodulation[path.pixel * 2 + 1].xyz = specularAlbedo;
 }
 
+//! One atomic per lane: a subgroup append broadcasts its base after a branch, and without maximal reconvergence lanes read it before it is written.
+uint appendIndex(AtomicPtr<uint> counter) { return atomicAdd(counter, 1u); }
+
+uint appendKeyed(AtomicPtr<uint> counters, uint key) { return atomicAdd(counters + key, 1u); }
+
 void pushActive(WavefrontFrame frame, uint parity, uint slot) {
-    const uint index = atomicAdd(frame.queues.counters + counterNextActive, 1u);
+    const uint index = appendIndex(frame.queues.counters + counterNextActive);
     activeQueue(frame.queues, parity ^ 1)[index] = slot;
 }
 
 void pushShadow(WavefrontFrame frame, uint parity, uint slot) {
-    const uint index = atomicAdd(frame.queues.counters + counterShadow, 1u);
+    const uint index = appendIndex(frame.queues.counters + counterShadow);
     shadowQueue(frame.queues, parity)[index] = slot;
 }
 
@@ -376,7 +405,10 @@ void storeHit(PathPoolRecord pool, uint slot, PathHit hit) {
     pool.hitInstance[slot] = (hit.kind << 30) | (hit.instance & 0x3fffffffu);
 }
 
-//! Russian roulette from rouletteStart on, by the throughput maximum; returns false when the path ends.
+//! Cycles' continuation probability: the square root of the throughput maximum, which ends dim paths later and so weights the survivors less.
+float rouletteSurvival(float4 throughput) { return min(sqrt(max(max(throughput.x, throughput.y), max(throughput.z, throughput.w))), 1.0); }
+
+//! Russian roulette from rouletteStart on, by rouletteSurvival; returns false when the path ends.
 bool continuePath(WavefrontFrame frame, inout PathState path, float u) {
     if (path.depth() + 1 >= (frame.settings.x & 0xffu)) {
         if (frame.bounces.w == 0)
@@ -386,7 +418,7 @@ bool continuePath(WavefrontFrame frame, inout PathState path, float u) {
     }
     if (path.depth() < frame.settings.y)
         return true;
-    const float survival = clamp(max(max(path.throughput.x, path.throughput.y), max(path.throughput.z, path.throughput.w)), 0.05, 0.95);
+    const float survival = rouletteSurvival(path.throughput);
     if (u >= survival)
         return false;
     path.throughput /= survival;

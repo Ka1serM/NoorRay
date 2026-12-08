@@ -19,19 +19,6 @@
 [submodule "external/RmlKit"]
 	path = external/RmlKit
 	url = https://github.com/Ka1serM/RmlKit.git
-[submodule "external/NRD"]
-	path = external/NRD
-	url = https://github.com/NVIDIA-RTX/NRD.git
-[submodule "external/MathLib"]
-	path = external/MathLib
-	url = https://github.com/NVIDIA-RTX/MathLib.git
-[submodule "external/ShaderMake"]
-	path = external/ShaderMake
-	url = https://github.com/NVIDIA-RTX/ShaderMake.git
-[submodule "external/FidelityFX-SDK"]
-	path = external/FidelityFX-SDK
-	url = https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git
-	shallow = true
 [submodule "external/SHARC"]
 	path = external/SHARC
 	url = https://github.com/NVIDIA-RTX/SHARC.git
@@ -44,3 +31,7 @@
 [submodule "external/zlib"]
 	path = external/zlib
 	url = https://github.com/madler/zlib.git
+[submodule "external/wuffs"]
+	path = external/wuffs
+	url = https://github.com/google/wuffs-mirror-release-c.git
+	shallow = true

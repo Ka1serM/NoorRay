@@ -17,6 +17,48 @@ float halton(std::uint32_t index, const std::uint32_t base) {
     return result;
 }
 
+void storeColumnMajor(std::array<float, 16>& matrix, const std::array<std::array<float, 4>, 4>& rows) {
+    for (std::size_t row = 0; row < 4; ++row)
+        for (std::size_t column = 0; column < 4; ++column)
+            matrix[column * 4 + row] = rows[row][column];
+}
+
+}
+
+DlssRrView DlssRrView::fromCamera(const Shaders::CameraRecord& camera) {
+    DlssRrView view;
+    //! NoorRay cameras look along -z; the view space flips z so view depth is positive, and each row loses the camera scale, so it inverts as a rotation.
+    std::array<std::array<float, 4>, 4> worldToView{};
+    for (std::size_t row = 0; row < 3; ++row) {
+        const NoorRHI::float4& source = camera.worldToCamera[row];
+        const float sign = (row == 2 ? -1.0f : 1.0f) / std::max(std::sqrt(source.x * source.x + source.y * source.y + source.z * source.z), 1e-12f);
+        worldToView[row] = {sign * source.x, sign * source.y, sign * source.z, sign * source.w};
+    }
+    worldToView[3] = {0.0f, 0.0f, 0.0f, 1.0f};
+    storeColumnMajor(view.worldToView, worldToView);
+
+    //! The projection of Camera.slang projectToClip without the jitter: clip y up, depth from 0 at near to 1 at far.
+    const float sensorX = std::max(camera.sensor.x, 1e-9f);
+    const float sensorY = std::max(camera.sensor.y, 1e-9f);
+    const float near = std::max(camera.clip.x, 1e-4f);
+    const float far = std::clamp(camera.clip.y, near * 2.0f, 1e7f);
+    std::array<std::array<float, 4>, 4> viewToClip{};
+    if (camera.meta.x == Shaders::cameraTypeOrthographic) {
+        const float scale = sensorY / std::max(camera.projection.y, 1e-9f);
+        viewToClip[0] = {2.0f * scale / sensorX, 0.0f, 0.0f, -2.0f * camera.sensor.z / sensorX};
+        viewToClip[1] = {0.0f, 2.0f * scale / sensorY, 0.0f, -2.0f * camera.sensor.w / sensorY};
+        viewToClip[2] = {0.0f, 0.0f, 1.0f / (far - near), -near / (far - near)};
+        viewToClip[3] = {0.0f, 0.0f, 0.0f, 1.0f};
+    } else if (camera.meta.x < Shaders::cameraTypeEquirectangular) {
+        const float focal = std::max(camera.projection.x, 1e-6f);
+        viewToClip[0] = {2.0f * focal / sensorX, 0.0f, -2.0f * camera.sensor.z / sensorX, 0.0f};
+        viewToClip[1] = {0.0f, 2.0f * focal / sensorY, -2.0f * camera.sensor.w / sensorY, 0.0f};
+        viewToClip[2] = {0.0f, 0.0f, far / (far - near), -far * near / (far - near)};
+        viewToClip[3] = {0.0f, 0.0f, 1.0f, 0.0f};
+    }
+    //! A panorama keeps a zero projection, so DLSS-RR takes the motion of the surface for its reflections.
+    storeColumnMajor(view.viewToClip, viewToClip);
+    return view;
 }
 
 std::vector<std::string> DlssRrExtensions::getDeviceExtensions(const std::uintptr_t instance, const std::uintptr_t physicalDevice) const {
@@ -44,7 +86,7 @@ std::expected<void, Core::Error> DlssRr::resize(NoorRHI::Device& device, const s
     if (output && creation.renderWidth == renderWidth && creation.renderHeight == renderHeight && creation.outputWidth == displayWidth
         && creation.outputHeight == displayHeight)
         return {};
-    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled;
+    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Bindless;
     const auto open = [&](NoorRHI::Image& image, const std::uint32_t width, const std::uint32_t height, const NoorRHI::ImageFormat format,
                           const std::string_view name) {
         return Core::check(image.open(device, {.width = width, .height = height, .format = format, .usage = usage, .name = name}));

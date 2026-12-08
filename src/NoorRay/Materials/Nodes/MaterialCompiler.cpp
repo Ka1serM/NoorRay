@@ -302,9 +302,14 @@ bool MaterialCompiler::imageTexture(Record& record, const TextureSlot slot, cons
     Scene::MaterialTexture texture;
     texture.channel = socket->name == "Alpha" ? 3 : channel;
     uvMapping(record, node, texture);
-    const std::expected<NodeTexture, std::string> image = textures.load(*node.tree, node.index, srgb ? NodeTextureUse::Color : NodeTextureUse::Data);
-    if (image)
+    //! Cycles scales the colours by alpha unless the Alpha output has a link, and then divides the filtered colours by alpha.
+    const bool readsAlpha = srgb && links.isLinked(outputNamed(node, "Alpha"));
+    const NodeTextureUse use = !srgb ? NodeTextureUse::Data : readsAlpha ? NodeTextureUse::Straight : NodeTextureUse::Premultiplied;
+    const std::expected<NodeTexture, std::string> image = textures.load(*node.tree, node.index, use);
+    if (image) {
         texture.texture = image->texture;
+        texture.associated = readsAlpha && image->associated;
+    }
     const std::string extension = text(node, "extension");
     const std::optional<Scene::TextureWrap> wrap = toWrap(extension);
     if (!wrap) {
@@ -360,6 +365,8 @@ void MaterialCompiler::uvMapping(Record& record, const NodeRef imageNode, Scene:
         const auto found = std::ranges::find(streams, std::optional(UvStream{map}));
         if (found != streams.end())
             texture.uvSet = static_cast<std::uint32_t>(found - streams.begin());
+        if (texture.uvSet >= Scene::shadedUvSets)
+            unsupported(record, std::format("the UV map '{}' of '{}' is not a shaded UV set", map, imageNode->name));
         return;
     }
     if (source.node && nodeType(source.node) != "TEX_COORD")

@@ -9,6 +9,7 @@
 #include <RmlUi/Core/ElementInstancer.h>
 #include <RmlUi/Core/Geometry.h>
 
+#include "NoorRHI/Resources/Image.h"
 #include "NoorRay/Session/MaterialPreviews.h"
 #include "NoorRay/Session/Session.h"
 
@@ -36,7 +37,7 @@ private:
 
     MaterialPreviewInstancer& instancer;
     Rml::CallbackTexture texture;
-    const void* shownImage = nullptr;
+    NoorRHI::Image shownImage;
     Rml::Geometry geometry;
     bool geometryDirty = true;
 };

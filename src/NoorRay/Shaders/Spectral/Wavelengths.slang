@@ -1,3 +1,5 @@
+#include "NoorRayShaderConfig.h"
+
 import NoorRHI;
 import SceneRecords;
 import Common.Math;
@@ -13,15 +15,19 @@ struct Wavelengths {
     uint entry(uint i) { return ((i < 2 ? entries.x : entries.y) >> ((i & 1u) * 16u)) & 0xffffu; }
 
     float3 basis(uint i) {
-        if (isNull(table))
-            return float3(i == 0 ? 1.0 : 0.0, i == 1 ? 1.0 : 0.0, i == 2 ? 1.0 : 0.0);
-        return table[entry(i)].basisAndLambda.xyz;
+#if NOORRAY_SPECTRAL
+        if (!isNull(table))
+            return table[entry(i)].basisAndLambda.xyz;
+#endif
+        return float3(i == 0 ? 1.0 : 0.0, i == 1 ? 1.0 : 0.0, i == 2 ? 1.0 : 0.0);
     }
 
     float3 film(uint i) {
-        if (isNull(table))
-            return basis(i);
-        return table[entry(i)].filmAndPdf.xyz;
+#if NOORRAY_SPECTRAL
+        if (!isNull(table))
+            return table[entry(i)].filmAndPdf.xyz;
+#endif
+        return basis(i);
     }
 
     float4 upsample(float3 rgb) { return float4(dot(rgb, basis(0)), dot(rgb, basis(1)), dot(rgb, basis(2)), dot(rgb, basis(3))); }
@@ -35,14 +41,18 @@ struct Wavelengths {
 
     [mutating]
     void terminateSecondary() {
+#if NOORRAY_SPECTRAL
         if (!isSecondaryTerminated())
             weights = float4(4.0, 0.0, 0.0, 0.0);
+#endif
     }
 };
 
 float wavelengthOffset(float u, uint index) { return frac(u + float(index) * 0.25); }
 
+//! A build without NOORRAY_SPECTRAL gives the RGB primaries.
 Wavelengths sampleWavelengths(Ptr<SpectralEntry> table, float u, bool secondaryTerminated) {
+#if NOORRAY_SPECTRAL
     Wavelengths wavelengths;
     wavelengths.table = table;
     wavelengths.entries = uint2(0, 0);
@@ -57,6 +67,9 @@ Wavelengths sampleWavelengths(Ptr<SpectralEntry> table, float u, bool secondaryT
     }
     wavelengths.weights = secondaryTerminated ? float4(4.0, 0.0, 0.0, 0.0) : float4(1.0, 1.0, 1.0, 1.0);
     return wavelengths;
+#else
+    return rgbWavelengths();
+#endif
 }
 
 //! The sRGB primaries in the first three channels: the spectral BSDF code then shades RGB. The lambdas are the dominant wavelengths of the primaries.

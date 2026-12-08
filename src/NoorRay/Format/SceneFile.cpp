@@ -112,7 +112,7 @@ std::expected<void, Core::Error> loadShared(BinaryReader& reader, SceneIndex& in
     return reader.check(part);
 }
 
-std::expected<void, Core::Error> loadScene(BinaryReader& reader, SceneIndex& index, Scene::Scene& scene) {
+std::expected<void, Core::Error> loadScene(BinaryReader& reader, SceneIndex& index, Scene::Scene& scene, std::optional<Render::RenderOptions>& options) {
     if (auto loaded = loadObjects<Scene::Material>(reader, index, scene, &Scene::Scene::addMaterial, "material list"); !loaded)
         return loaded;
     if (auto loaded = loadObjects<Scene::Mesh>(reader, index, scene, &Scene::Scene::addMesh, "mesh list"); !loaded)
@@ -136,6 +136,11 @@ std::expected<void, Core::Error> loadScene(BinaryReader& reader, SceneIndex& ind
     if (!environment)
         return std::unexpected(std::move(environment.error()));
     scene.setEnvironment(*environment);
+    std::expected<std::optional<Render::RenderOptions>, Core::Error> stored =
+        SceneDecoder(reader, index).read<std::optional<Render::RenderOptions>>("render options");
+    if (!stored)
+        return std::unexpected(std::move(stored.error()));
+    options = *stored;
     return loadNodes(reader, index, scene);
 }
 
@@ -168,7 +173,7 @@ std::expected<void, Core::Error> SceneFile::open(const std::filesystem::path& pa
 }
 
 //! Node trees reference textures, so the textures load first, then the shared objects, then the rest of the scene.
-std::expected<Animation, Core::Error> SceneFile::load(Scene::Scene& scene) const {
+std::expected<Animation, Core::Error> SceneFile::load(Scene::Scene& scene, std::optional<Render::RenderOptions>* options) const {
     const std::span<const std::byte> bytes = file->getBytes();
     SceneIndex index;
     BinaryReader reader(bytes.first(header.sharedOffset));
@@ -178,8 +183,11 @@ std::expected<Animation, Core::Error> SceneFile::load(Scene::Scene& scene) const
     BinaryReader sharedReader(bytes.subspan(header.sharedOffset));
     if (auto loaded = loadSharedObjects(sharedReader, index); !loaded)
         return std::unexpected(std::move(loaded.error()));
-    if (auto loaded = loadScene(reader, index, scene); !loaded)
+    std::optional<Render::RenderOptions> stored;
+    if (auto loaded = loadScene(reader, index, scene, stored); !loaded)
         return std::unexpected(std::move(loaded.error()));
+    if (options)
+        *options = stored;
     Animation animation;
     if (header.animationOffset == 0)
         return animation;

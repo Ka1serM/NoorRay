@@ -6,8 +6,11 @@ name = "NoorRay"
 tagline = "The NoorRay spectral path tracer as a render engine"
 maintainer = "Marcel K."
 type = "add-on"
+website = "https://noorray.marcelk.dev/blender/"
+tags = ["Render"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 Marcel K."]
 platforms = ["linux-x64", "windows-x64"]
 
 [permissions]

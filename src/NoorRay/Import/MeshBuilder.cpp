@@ -125,9 +125,7 @@ Scene::Mesh MeshBuilder::build(MeshData data) {
     for (std::size_t set = 0; set < Scene::maxUvSets; ++set) {
         if (data.uvs[set].size() != count)
             break;
-        mesh.uvs[set].resize(count);
-        for (std::size_t vertex = 0; vertex < count; ++vertex)
-            mesh.uvs[set][vertex] = Core::packHalf2(data.uvs[set][vertex].x, data.uvs[set][vertex].y);
+        mesh.uvs[set] = data.uvs[set];
     }
     if (data.colors.size() == count) {
         mesh.colors.resize(count);

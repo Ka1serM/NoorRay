@@ -37,7 +37,7 @@ void endRasterPath(WavefrontFrame frame, uint slot, PathState path) {
 
 //! The surface, material and BSDF as the path tracer, shaded in RGB without secondary rays.
 void shadeRasterPath(WavefrontFrame frame, uint parity, uint slot) {
-    const SceneRecord scene = frame.scene[0];
+    const SceneRecord scene = SceneRecord(frame.scene);
     PathState path = loadPath(frame.pool, slot);
     const PathHit hit = loadHit(frame.pool, slot);
     const Wavelengths wavelengths = pathWavelengths(scene, path);

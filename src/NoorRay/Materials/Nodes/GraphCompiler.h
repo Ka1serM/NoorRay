@@ -72,6 +72,9 @@ private:
         Bump bump;
     };
 
+    //! The node that gave a closure, for the closures that finish can merge.
+    enum class Lobe : std::uint8_t { Other, Diffuse, Glossy };
+
     //! One closure: its weight and the Principled inputs that render it.
     struct Bsdf {
         Value weight = 0;
@@ -100,6 +103,9 @@ private:
         Value diffuseRoughness = 0;
         Value subsurface = 0;
         Value subsurfaceRadius = 0;
+        //! The colour of the diffuse lobe where it is not the base colour, which then colours the metal lobe.
+        std::optional<Value> diffuseColor;
+        Lobe lobe = Lobe::Other;
     };
 
     //! A shader socket: its closures, and the sums of its emission and its transparent colour.
@@ -185,9 +191,13 @@ private:
         std::uint32_t slot = 0;
         std::uint32_t columns = 1;
         std::uint32_t rows = 1;
+        //! The texels hold colours scaled by alpha, which a lookup divides by alpha after the filter.
+        bool associated = false;
     };
     //! None when the node has no image.
     std::optional<ImageSlot> imageSlot(NodeRef node, Scene::TextureWrap wrap);
+    //! The straight colour and the alpha of a filtered texel that holds colours scaled by alpha, as Cycles' NODE_IMAGE_ALPHA_UNASSOCIATE.
+    Value unassociate(Value texel);
     Value missingImage(const std::string& identifier);
     Value noise(const Context& context, NodeRef node, const std::string& identifier);
     Value voronoi(const Context& context, NodeRef node, const std::string& identifier);
@@ -213,6 +223,7 @@ private:
     void warnSubsurfaceMethod(NodeRef node);
     void scale(Shader& shader, Value factor);
     void add(Shader& target, Shader source);
+    std::optional<Bsdf> mergeDiffuseGlossy(const Bsdf& first, const Bsdf& second);
     void finish(Shader shader);
 
     std::uint32_t frameOf(std::uint32_t parent, NodeRef group);

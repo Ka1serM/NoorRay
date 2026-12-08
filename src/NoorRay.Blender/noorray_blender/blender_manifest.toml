@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "noorray_blender"
-version = "0.1.0"
+version = "0.1.1"
 name = "NoorRay"
 tagline = "The NoorRay spectral path tracer as a render engine"
 maintainer = "Marcel K."

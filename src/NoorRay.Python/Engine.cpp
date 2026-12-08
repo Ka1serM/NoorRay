@@ -430,7 +430,7 @@ std::expected<void, Core::Error> Engine::read(const std::span<float> pixels) {
             return copied;
         source = &upscaled;
     }
-    if (!film.getBackend() || film.getSize() != size)
+    if (!film || film.getSize() != size)
         if (auto opened = Core::check(film.open(kept.device, size)); !opened)
             return opened;
     list.download(*source, film);
@@ -452,7 +452,7 @@ std::expected<void, Core::Error> Engine::readPass(const FilmPass pass, const std
     if (values.size() != count * channels)
         return Core::fail(Core::ErrorCode::InvalidArgument, "the pass buffer does not have the size of the film");
     const NoorRHI::Buffer<NoorRHI::float4>& source = pass == FilmPass::DiffuseColor ? targets.getAlbedo() : targets.getNormalDepth();
-    if (!film.getBackend() || film.getSize() != count)
+    if (!film || film.getSize() != count)
         if (auto opened = Core::check(film.open(kept.device, count)); !opened)
             return opened;
     NoorRHI::CommandList list(kept.device);

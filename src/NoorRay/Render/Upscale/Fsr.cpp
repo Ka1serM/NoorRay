@@ -234,7 +234,7 @@ struct Fsr::Backend {
                     .width = std::max(create.resourceDescription.width >> level, 1u),
                     .height = std::max(create.resourceDescription.height >> level, 1u),
                     .format = imageFormat(create.resourceDescription.format),
-                    .usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled,
+                    .usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
                     .name = "NoorRay FSR",
                 };
                 if (!resource.images[level].open(*device, desc))
@@ -509,7 +509,7 @@ std::expected<void, Core::Error> Fsr::resize(NoorRHI::Device& device, const std:
     backend->destroyContext();
     backend->device = &device;
 
-    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled;
+    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless;
     const auto open = [&](NoorRHI::Image& image, const std::uint32_t width, const std::uint32_t height, const NoorRHI::ImageFormat format,
                           const std::string_view name) {
         return Core::check(image.open(device, {.width = width, .height = height, .format = format, .usage = usage, .name = name}));

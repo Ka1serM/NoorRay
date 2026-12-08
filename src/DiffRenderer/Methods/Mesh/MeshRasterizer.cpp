@@ -233,8 +233,10 @@ std::expected<void, Error> MeshRasterizer::openTargets(const std::uint32_t width
         return {};
     if (std::size_t{width} * height > rasterBuffer.getSize())
         return fail(ErrorCode::InvalidArgument, "the view has more pixels than the rasterizer was opened for");
-    if (std::expected<void, Error> opened =
-            ids.open(*device, {.width = width, .height = height, .format = ImageFormat::R32Float, .usage = ImageUsage::ColorAttachment | ImageUsage::Sampled});
+    if (std::expected<void, Error> opened = ids.open(*device, {.width = width,
+                                                               .height = height,
+                                                               .format = ImageFormat::R32Float,
+                                                               .usage = ImageUsage::ColorAttachment | ImageUsage::Sampled | ImageUsage::Bindless});
         !opened)
         return opened;
     return depth.open(*device, {.width = width, .height = height, .format = ImageFormat::D32Float, .usage = ImageUsage::DepthAttachment});

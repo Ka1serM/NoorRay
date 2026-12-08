@@ -76,12 +76,12 @@ Rml::String formatCount(const std::uint64_t count) {
 
 InspectorController::InspectorController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports)
     : model(model), app(app), session(session), viewports(viewports) {
-    model.bindEvent("inspectorApply", &InspectorController::onApply, this);
-    model.bindEvent("environmentApply", &InspectorController::onApplyEnvironment, this);
-    model.bindEvent("inspectorColor", &InspectorController::onColor, this);
-    model.bindEvent("environmentColor", &InspectorController::onEnvironmentColor, this);
-    model.bindEvent("environmentClear", &InspectorController::onClearEnvironment, this);
-    model.bindEvent("inspectorMakeActiveCamera", &InspectorController::onMakeActiveCamera, this);
+    model.on("inspectorApply", [this](Rml::Event& event) { onApply(event); });
+    model.on("environmentApply", [this](Rml::Event& event) { onApplyEnvironment(event); });
+    model.on("inspectorColor", [this] { onColor(); });
+    model.on("environmentColor", [this] { onEnvironmentColor(); });
+    model.on("environmentClear", [this] { onClearEnvironment(); });
+    model.on("inspectorMakeActiveCamera", [this] { onMakeActiveCamera(); });
 }
 
 void InspectorController::showTransform(const Core::Transform& transform) {
@@ -246,10 +246,9 @@ void InspectorController::changed() {
     model.dirty("inspector");
 }
 
-void InspectorController::onApply(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void InspectorController::onApply(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "inspectorApply");
     Scene::Scene& scene = session.getScene();
     const InspectorModel& inspector = app.inspector;
     if (const auto* handle = std::get_if<Scene::InstanceHandle>(&selection)) {
@@ -315,10 +314,9 @@ void InspectorController::onApply(Rml::DataModelHandle, Rml::Event& event, const
     changed();
 }
 
-void InspectorController::onApplyEnvironment(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void InspectorController::onApplyEnvironment(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "environmentApply");
     Scene::Environment environment = session.getScene().getEnvironment();
     const EnvironmentModel& shown = app.environment;
     environment.strength = std::max<float>(shown.strength, 0.0f);
@@ -371,8 +369,7 @@ void InspectorController::storeEnvironment(const Scene::Environment& environment
 }
 
 //! The colour picker writes #rrggbb; only a picked colour replaces the light colour, so a colour above one stays until it is picked over.
-void InspectorController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "inspectorColor");
+void InspectorController::onColor() {
     const auto* handle = std::get_if<Scene::LightHandle>(&selection);
     const Scene::Light* current = handle ? session.getScene().find(*handle) : nullptr;
     const std::optional<Core::float3> color = colorOfHex(app.inspector.color);
@@ -384,8 +381,7 @@ void InspectorController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::
     changed();
 }
 
-void InspectorController::onEnvironmentColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "environmentColor");
+void InspectorController::onEnvironmentColor() {
     Scene::Environment environment = session.getScene().getEnvironment();
     const std::optional<Core::float3> color = colorOfHex(app.environment.color);
     if (!color || hexOf(environment.color) == app.environment.color)
@@ -397,8 +393,7 @@ void InspectorController::onEnvironmentColor(Rml::DataModelHandle, Rml::Event&, 
 }
 
 //! Drops the HDRI, so the environment is the uniform color again.
-void InspectorController::onClearEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "environmentClear");
+void InspectorController::onClearEnvironment() {
     Scene::Scene& scene = session.getScene();
     Scene::Environment environment = scene.getEnvironment();
     const Scene::TextureHandle texture = environment.texture;
@@ -410,8 +405,7 @@ void InspectorController::onClearEnvironment(Rml::DataModelHandle, Rml::Event&, 
     showEnvironment();
 }
 
-void InspectorController::onMakeActiveCamera(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "inspectorMakeActiveCamera");
+void InspectorController::onMakeActiveCamera() {
     const auto* handle = std::get_if<Scene::CameraHandle>(&selection);
     if (!handle)
         return;

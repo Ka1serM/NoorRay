@@ -99,7 +99,7 @@ private:
 
     ViewportElementInstancer& instancer;
     Rml::CallbackTexture texture;
-    const void* shownDisplay = nullptr;
+    NoorRHI::Image shownDisplay;
     Rml::Geometry geometry;
     bool geometryDirty = true;
     std::uint64_t drawnGeneration = 0;

@@ -43,7 +43,7 @@ std::expected<void, Core::Error> GaussianSplats::resize(NoorRHI::Device& device,
         .width = width,
         .height = height,
         .format = format,
-        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Sampled,
+        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
         .name = "NoorRay Gaussian splats",
     };
     return Core::check(image.open(device, desc));

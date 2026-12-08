@@ -31,12 +31,12 @@ public:
     TimelineController& operator=(const TimelineController&) = delete;
 
 private:
-    void onPlay(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onFirst(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onLast(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onPrevious(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onNext(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onApply(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onPlay();
+    void onFirst();
+    void onLast();
+    void onPrevious();
+    void onNext();
+    void onApply();
 
     //! Called on every viewport update; true while playing, so the viewport keeps updating.
     bool tick();

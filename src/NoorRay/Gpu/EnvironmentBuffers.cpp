@@ -82,7 +82,12 @@ std::expected<void, Core::Error> EnvironmentBuffers::takeMap(NoorRHI::Device& de
         std::memcpy(baked.data.data() + index * sizeof(texel), &texel, sizeof(texel));
     }
     target = {};
-    if (auto opened = Core::check(target.open(device, {.width = side, .height = side / 2, .format = baked.format, .name = "World"})); !opened)
+    if (auto opened = Core::check(target.open(device, {.width = side,
+                                                       .height = side / 2,
+                                                       .format = baked.format,
+                                                       .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
+                                                       .name = "World"}));
+        !opened)
         return opened;
     return Core::check(target.upload(baked.data));
 }

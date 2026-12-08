@@ -171,7 +171,7 @@ std::expected<void, Core::Error> Relax::resize(NoorRHI::Device& device, const st
     if (!denoisers[relaxDenoiser].instance)
         if (auto opened = openInstances(device); !opened)
             return opened;
-    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled;
+    constexpr NoorRHI::ImageUsage usage = NoorRHI::ImageUsage::Storage | NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless;
     const auto openPool = [&](std::vector<NoorRHI::Image>& pool, const nrd::TextureDesc* textures, const std::uint32_t count,
                               const std::string_view name) -> std::expected<void, Core::Error> {
         pool.assign(count, {});

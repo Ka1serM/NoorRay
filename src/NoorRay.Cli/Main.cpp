@@ -354,7 +354,7 @@ std::expected<void, Error> renderPreviews(const Options& options) {
     }
     const std::uint32_t size = NoorRay::Session::MaterialPreviews::defaultSize;
     for (std::uint32_t i = 0; i < films.size(); ++i) {
-        if (!films[i].getBackend())
+        if (!films[i])
             continue;
         auto pixels = NoorRay::Core::check(films[i].read());
         if (!pixels)

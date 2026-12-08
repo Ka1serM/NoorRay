@@ -12,7 +12,7 @@ std::expected<void, Core::Error> VisibilityBuffer::resize(NoorRHI::Device& devic
         .width = width,
         .height = height,
         .format = NoorRHI::ImageFormat::R32Uint,
-        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Sampled,
+        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
         .name = "NoorRay visibility",
     };
     if (auto opened = Core::check(ids.open(device, idDesc)); !opened)

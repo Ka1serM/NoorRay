@@ -351,9 +351,9 @@ const NoorRHI::Image& ViewportElement::getDisplay() {
 
 void ViewportElement::showDisplay(Rml::RenderManager& renderManager) {
     const NoorRHI::Image& display = getDisplay();
-    if (!display || display.getBackend() == shownDisplay)
+    if (!display || display == shownDisplay)
         return;
-    shownDisplay = display.getBackend();
+    shownDisplay = display;
     geometryDirty = true;
     RmlKit::UI::Renderer& renderer = instancer.getRenderer();
     texture = renderManager.MakeCallbackTexture(

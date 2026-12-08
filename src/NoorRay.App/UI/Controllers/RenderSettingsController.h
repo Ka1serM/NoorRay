@@ -23,8 +23,8 @@ public:
     RenderSettingsController& operator=(const RenderSettingsController&) = delete;
 
 private:
-    void onApply(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onRestart(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onApply(Rml::Event& event);
+    void onRestart();
 
     Render::RenderOptions readOptions() const;
     Render::RendererSettings read() const;

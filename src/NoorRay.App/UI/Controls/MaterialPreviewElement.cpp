@@ -43,7 +43,7 @@ void MaterialPreviewElement::OnUpdate() {
     if (index >= 0 && static_cast<std::uint32_t>(index) < scene.getMaterials().size())
         image = instancer.getPreviews().request(scene, scene.getMaterials().keyAt(static_cast<std::uint32_t>(index)));
     //! A changed material keeps showing its last preview until the new one is ready.
-    SetClass("ready", image != nullptr || shownImage != nullptr);
+    SetClass("ready", image != nullptr || static_cast<bool>(shownImage));
     if (!image) {
         instancer.pump(*renderer);
         if (instancer.getPreviews().isBusy())
@@ -51,9 +51,9 @@ void MaterialPreviewElement::OnUpdate() {
                 context->RequestNextUpdate(0);
         return;
     }
-    if (image->getBackend() == shownImage)
+    if (*image == shownImage)
         return;
-    shownImage = image->getBackend();
+    shownImage = *image;
     const auto size = static_cast<int>(instancer.getPreviews().getSize());
     texture = GetRenderManager()->MakeCallbackTexture([renderer, image = *image, size](const Rml::CallbackTextureInterface& callback) {
         callback.SetTextureHandle(renderer->addTexture(image, RmlKit::UI::TextureMode::Premultiplied), {size, size});

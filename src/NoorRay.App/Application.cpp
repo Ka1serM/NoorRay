@@ -5,6 +5,7 @@
 #include <RmlUi/Core/ElementDocument.h>
 #include <RmlUi/Core/Factory.h>
 
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay/Render/Denoise/DenoiserPlugin.h"
 #include "NoorRay/Render/Upscale/DlssRr.h"
 #include "RmlKit/UI/Backend/Fatal.h"
@@ -23,25 +24,25 @@ const Render::DlssRrExtensions dlssRrExtensions;
 Application::Application()
     : RmlKit::UI::Application({.id = "dev.marcelk.noorray", .comment = "A spectral path tracer", .categories = "Graphics;3DGraphics;"},
                               {.extensions = &dlssRrExtensions, .textSelection = false}),
-      model(getModel()), app(model), inspector(model, app, session, viewports),
-      materials(model, app, getWindow(), session, viewports), nodeGraph(model, app, session, viewports, nodeGraphs),
-      scene(model, app, getWindow(), session, viewports, inspector, materials, nodeGraph), renderSettings(model, app, session, viewports),
-      status(model, app, session, viewports), timeline(model, app, *getContext().GetRootElement(), session, viewports) {
+      model(getModel()), app(model), inspector(model, app, session, viewports), materials(model, app, getWindow(), session, viewports),
+      nodeGraph(model, app, session, viewports, nodeGraphs), scene(model, app, getWindow(), session, viewports, inspector, materials, nodeGraph),
+      renderSettings(model, app, session, viewports), status(model, app, session, viewports),
+      timeline(model, app, *getContext().GetRootElement(), session, viewports) {
     Render::prepareDenoiserPlugins();
     Rml::Factory::RegisterElementInstancer("viewport", &viewports);
     Rml::Factory::RegisterElementInstancer("materialpreview", &materialPreviews);
     Rml::Factory::RegisterElementInstancer("nodegraph", &nodeGraphs);
     materialPreviews.addContext(&getContext(), getRenderer());
-    model.bindEvent("materialOpen", &Application::onOpenMaterial, this);
-    model.bindEvent("toggleMaterialEditor", &Application::toggleMaterialEditor, this);
-    model.bindEvent("toggleNodeEditor", &Application::toggleNodeEditor, this);
-    model.bindEvent("materialNodes", &Application::onMaterialNodes, this);
-    model.bindEvent("materialUseNodes", &Application::onUseNodes, this);
+    model.on("materialOpen", [this](const int row) { onOpenMaterial(row); });
+    model.on("toggleMaterialEditor", [this] { toggleMaterialEditor(); });
+    model.on("toggleNodeEditor", [this] { toggleNodeEditor(); });
+    model.on("materialNodes", [this] { onMaterialNodes(); });
+    model.on("materialUseNodes", [this] { onUseNodes(); });
     nodeGraph.retitled = [this] { retitleNodeEditor(); };
     scene.nodeMaterialCreated = [this](const Scene::MaterialHandle material) { openMaterial(material); };
-    model.bindEvent("showPlugin", &Application::onShowPlugin, this);
-    model.bindEvent("viewportSourceAction", &Application::onViewportSourceAction, this);
-    model.bindEvent("viewportSourceLeave", &Application::onViewportSourceLeave, this);
+    model.on("showPlugin", [this](const int row) { onShowPlugin(row); });
+    model.on("viewportSourceAction", [this] { onViewportSourceAction(); });
+    model.on("viewportSourceLeave", [this] { onViewportSourceLeave(); });
     for (const Plugin* plugin : getPlugins())
         pluginNames.emplace_back(plugin->getName());
     model.bindData([this](Rml::DataModelConstructor& constructor) { constructor.Bind("plugins", &pluginNames); });
@@ -138,35 +139,31 @@ void Application::openMaterial(const Scene::MaterialHandle material) {
     openMaterialEditor();
 }
 
-void Application::onOpenMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
+void Application::onOpenMaterial(const int row) {
     const Core::SlotMap<Scene::Material>& all = session.getScene().getMaterials();
-    const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "materialOpen", all.size());
+    const std::size_t index = rowIndex(row, all.size(), "materialOpen");
     openMaterial(all.keyAt(static_cast<std::uint32_t>(index)));
 }
 
-void Application::onMaterialNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "materialNodes");
+void Application::onMaterialNodes() {
     nodeGraph.showMaterial(materials.getMaterial());
     openNodeEditor();
 }
 
-void Application::onUseNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "materialUseNodes");
+void Application::onUseNodes() {
     if (!materials.useNodes())
         return;
     scene.sceneChanged();
     openMaterial(materials.getMaterial());
 }
 
-void Application::toggleMaterialEditor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "toggleMaterialEditor");
+void Application::toggleMaterialEditor() {
     if (!materialWindow)
         return openMaterialEditor();
     materialWindow->close();
 }
 
-void Application::toggleNodeEditor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "toggleNodeEditor");
+void Application::toggleNodeEditor() {
     if (!nodeWindow)
         return openNodeEditor();
     nodeWindow->close();
@@ -186,8 +183,8 @@ void Application::moveCamera(const Core::Transform& transform, const float verti
     viewports.invalidate();
 }
 
-void Application::onShowPlugin(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    getPlugins()[RmlKit::UI::Model::indexArgument(arguments, "showPlugin", getPlugins().size())]->show();
+void Application::onShowPlugin(const int row) {
+    getPlugins()[rowIndex(row, getPlugins().size(), "showPlugin")]->show();
 }
 
 bool Application::updatePlugins() {
@@ -210,14 +207,12 @@ void Application::showBanner() {
     model.dirty("viewportSource");
 }
 
-void Application::onViewportSourceAction(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "viewportSourceAction");
+void Application::onViewportSourceAction() {
     if (ViewportSource* source = viewports.getSource())
         source->runAction();
 }
 
-void Application::onViewportSourceLeave(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "viewportSourceLeave");
+void Application::onViewportSourceLeave() {
     if (ViewportSource* source = viewports.getSource())
         source->leave();
 }

@@ -115,6 +115,8 @@ add_library(NoorRay::NoorRay ALIAS NoorRay)
 add_dependencies(NoorRay NoorRayShaders NoorRayPostShaders)
 noorray_code_options(NoorRay)
 target_compile_features(NoorRay PUBLIC cxx_std_23)
+#! WebGPU has no border colour, so a Clip texture samples the edge texel there.
+target_compile_definitions(NoorRay PRIVATE NOORRAY_SAMPLER_BORDER=$<IF:$<STREQUAL:${NOORRHI_BACKEND},WebGpu>,0,1>)
 target_include_directories(NoorRay PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_include_directories(NoorRay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/NoorRayShaders" "${CMAKE_CURRENT_BINARY_DIR}/NoorRayPostShaders")
 target_link_libraries(NoorRay PUBLIC NoorRHI::NoorRHI rtxdi PRIVATE nrd fsr3upscaler stb tinygltf tinyobjloader tinyexr)

@@ -44,12 +44,12 @@ int tickStep(const int major, const float pixelsPerFrame) {
 TimelineController::TimelineController(RmlKit::UI::Model& model, AppModel& app, Rml::Element& root, Session::Session& session,
                                        ViewportElementInstancer& viewports)
     : model(model), app(app), root(root), session(session), viewports(viewports), scrub(root, [this](const float fraction) { seek(fraction); }) {
-    model.bindEvent("timelinePlay", &TimelineController::onPlay, this);
-    model.bindEvent("timelineFirst", &TimelineController::onFirst, this);
-    model.bindEvent("timelineLast", &TimelineController::onLast, this);
-    model.bindEvent("timelinePrevious", &TimelineController::onPrevious, this);
-    model.bindEvent("timelineNext", &TimelineController::onNext, this);
-    model.bindEvent("timelineApply", &TimelineController::onApply, this);
+    model.on("timelinePlay", [this] { onPlay(); });
+    model.on("timelineFirst", [this] { onFirst(); });
+    model.on("timelineLast", [this] { onLast(); });
+    model.on("timelinePrevious", [this] { onPrevious(); });
+    model.on("timelineNext", [this] { onNext(); });
+    model.on("timelineApply", [this] { onApply(); });
     viewports.getEvents().ticks.push_back([this] { return tick(); });
     viewports.getEvents().opened = [this] { opened(); };
     show();
@@ -90,8 +90,7 @@ void TimelineController::applyFrame() {
         viewports.getEvents().moved();
 }
 
-void TimelineController::onPlay(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelinePlay");
+void TimelineController::onPlay() {
     TimelineModel& timeline = app.timeline;
     timeline.playing = !timeline.playing;
     lastTick = std::chrono::steady_clock::now();
@@ -101,28 +100,23 @@ void TimelineController::onPlay(Rml::DataModelHandle, Rml::Event&, const Rml::Va
     show();
 }
 
-void TimelineController::onFirst(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelineFirst");
+void TimelineController::onFirst() {
     setFrame(app.timeline.start);
 }
 
-void TimelineController::onLast(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelineLast");
+void TimelineController::onLast() {
     setFrame(app.timeline.end);
 }
 
-void TimelineController::onPrevious(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelinePrevious");
+void TimelineController::onPrevious() {
     setFrame(app.timeline.frame - 1);
 }
 
-void TimelineController::onNext(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelineNext");
+void TimelineController::onNext() {
     setFrame(app.timeline.frame + 1);
 }
 
-void TimelineController::onApply(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "timelineApply");
+void TimelineController::onApply() {
     show();
 }
 

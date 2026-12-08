@@ -40,9 +40,9 @@ Enum valueOf(const std::array<std::string_view, count>& names, const Rml::String
 
 RenderSettingsController::RenderSettingsController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports)
     : model(model), app(app), session(session), viewports(viewports) {
-    model.bindEvent("renderMode", &RenderSettingsController::onApply, this);
-    model.bindEvent("renderApply", &RenderSettingsController::onApply, this);
-    model.bindEvent("renderRestart", &RenderSettingsController::onRestart, this);
+    model.on("renderMode", [this](Rml::Event& event) { onApply(event); });
+    model.on("renderApply", [this](Rml::Event& event) { onApply(event); });
+    model.on("renderRestart", [this] { onRestart(); });
     app.renderSettings.openDlssRrBuilt = Render::DlssRr::isBuilt();
     if (!app.renderSettings.openDlssRrBuilt)
         app.renderSettings.denoiser = "nrd";
@@ -99,15 +99,13 @@ void RenderSettingsController::apply(const Render::RendererSettings& settings) {
     viewports.invalidate();
 }
 
-void RenderSettingsController::onApply(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void RenderSettingsController::onApply(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "renderApply");
     apply(read());
 }
 
-void RenderSettingsController::onRestart(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "renderRestart");
+void RenderSettingsController::onRestart() {
     session.getRenderer().restartAccumulation();
     viewports.invalidate();
 }

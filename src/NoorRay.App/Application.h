@@ -60,16 +60,16 @@ private:
     //! A material with a node tree opens in the node editor, and one without in the material editor.
     void openMaterial(Scene::MaterialHandle material);
     void retitleNodeEditor();
-    void onShowPlugin(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onViewportSourceAction(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onViewportSourceLeave(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onShowPlugin(int row);
+    void onViewportSourceAction();
+    void onViewportSourceLeave();
     bool updatePlugins();
     void showBanner();
-    void onOpenMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void toggleMaterialEditor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void toggleNodeEditor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onMaterialNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onUseNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onOpenMaterial(int row);
+    void toggleMaterialEditor();
+    void toggleNodeEditor();
+    void onMaterialNodes();
+    void onUseNodes();
 
     RmlKit::UI::Model& model;
     FieldCommit fieldCommit{*getContext().GetRootElement()};

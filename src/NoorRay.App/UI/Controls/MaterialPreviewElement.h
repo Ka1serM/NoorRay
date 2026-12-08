@@ -36,7 +36,7 @@ private:
 
     MaterialPreviewInstancer& instancer;
     Rml::CallbackTexture texture;
-    const void* shownImage = nullptr;
+    NoorRHI::Image shownImage;
     Rml::Geometry geometry;
     bool geometryDirty = true;
 };

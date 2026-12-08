@@ -19,6 +19,14 @@ foreach(platform Windows Linux Web)
     endif()
 endforeach()
 option(NOORRAY_BUILD_APP "Build NoorRay.App" ON)
+option(NOORRAY_BUILD_PYTHON "Build NoorRay.Python and the Blender addon" ON)
+if(PLATFORM_WEB)
+    set(NOORRAY_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
+endif()
+#! The Python module is a shared object, so every static library that it links, RmlKit's NoorRHI too, must be position-independent.
+if(NOORRAY_BUILD_PYTHON)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 #! RmlKit installs the Emscripten of a web build before project(), and project() adds RmlKit with its NoorRHI.
 if(NOORRAY_BUILD_APP)
     include(external/RmlKit/cmake/RmlKit.cmake)
@@ -31,7 +39,6 @@ if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_ID STREQUA
     message(FATAL_ERROR "The supported toolchains are Clang on Linux, llvm-mingw on Windows, and Emscripten.")
 endif()
 
-option(NOORRAY_BUILD_PYTHON "Build NoorRay.Python and the Blender addon" ON)
 option(NOORRAY_GAUSSIAN_TRACING "Trace Gaussian splats in the path tracer: their proxy acceleration structures and the Gaussian shader variants" ON)
 option(NOORRAY_OPENDLSS_RR "Build the denoiser plugin NoorRay.OpenDlssRr: DLSS Ray Reconstruction as plain Vulkan (external/OpenDLSS-RR)" ON)
 if(PLATFORM_WEB OR NOORRHI_BACKEND STREQUAL "WebGpu")
@@ -51,13 +58,6 @@ if(NOT NOORRAY_BUILD_APP)
 endif()
 include(cmake/NoorRayShaders.cmake)
 
-if(PLATFORM_WEB)
-    set(NOORRAY_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
-endif()
-#! The Python module is a shared object, so every static library that it links must be position-independent.
-if(NOORRAY_BUILD_PYTHON)
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-endif()
 
 function(noorray_code_options target)
     target_compile_options(${target} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Wno-missing-field-initializers)

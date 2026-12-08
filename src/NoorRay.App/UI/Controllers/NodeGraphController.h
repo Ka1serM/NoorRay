@@ -63,18 +63,18 @@ private:
         bool output = false;
     };
 
-    void onValue(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onEnter(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onUp(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onWorld(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onUseNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onFrame(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onUndo(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onRedo(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onMenuSearch(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onMenuPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onMenuBack(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onValue(Rml::Event& event, int nodeRow, int inputRow);
+    void onPick(int nodeRow, int inputRow);
+    void onEnter(int nodeRow);
+    void onUp(int depth);
+    void onWorld();
+    void onUseNodes();
+    void onFrame();
+    void onUndo();
+    void onRedo();
+    void onMenuSearch(Rml::Event& event);
+    void onMenuPick(int row);
+    void onMenuBack();
 
     void bindGraph();
     void rebuild(bool newView);
@@ -102,7 +102,7 @@ private:
     void pickMenuItem(std::size_t item);
     void addNode(const std::string& type);
     void apply(const NodeTreeEditor::Change& change, NodeEdit effect, std::string_view merge = {});
-    std::pair<std::size_t, std::size_t> socketArguments(const Rml::VariantList& arguments, const char* event) const;
+    std::pair<std::size_t, std::size_t> socketArguments(int nodeRow, int inputRow, const char* event) const;
     Rml::Vector2f socketPosition(const SocketRef& socket) const;
 
     RmlKit::UI::Model& model;

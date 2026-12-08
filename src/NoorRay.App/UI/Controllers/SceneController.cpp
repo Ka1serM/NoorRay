@@ -17,6 +17,7 @@
 #include "NoorRay.App/UI/Controllers/InspectorController.h"
 #include "NoorRay.App/UI/Controllers/MaterialController.h"
 #include "NoorRay.App/UI/Controllers/NodeGraphController.h"
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.App/UI/Controls/ViewportElement.h"
 #include "NoorRay.App/UI/Models/AppModel.h"
 #include "NoorRay/Import/EnvironmentImporter.h"
@@ -96,10 +97,7 @@ Selection selectionOf(const Scene::NodeObject& object) {
     return std::visit([](const auto& handle) -> Selection { return handle; }, object);
 }
 
-SceneController::EditAction editActionOf(const Rml::VariantList& arguments, const char* event) {
-    if (arguments.size() != 1)
-        RmlKit::UI::fatal(std::format("{} takes one argument: the action", event));
-    const Rml::String action = arguments[0].Get<Rml::String>();
+SceneController::EditAction editActionOf(const Rml::String& action, const char* event) {
     using enum SceneController::EditAction;
     constexpr std::array<std::pair<std::string_view, SceneController::EditAction>, 6> actions{
         {{"delete", Delete}, {"cut", Cut}, {"copy", Copy}, {"paste", Paste}, {"duplicate", Duplicate}, {"selectAll", SelectAll}}};
@@ -227,26 +225,26 @@ SceneController::SceneController(RmlKit::UI::Model& model, AppModel& app, SDL_Wi
                                  InspectorController& inspector, MaterialController& materials, NodeGraphController& nodeGraph)
     : model(model), app(app), window(window), session(session), viewports(viewports), inspector(inspector), materials(materials), nodeGraph(nodeGraph),
       materialGrid(model, "materialGridViewport", "outliner", app.outliner.materialGrid, materialLayout) {
-    model.bindEvent("sceneOpen", &SceneController::onOpen, this);
-    model.bindEvent("sceneImport", &SceneController::onImport, this);
-    model.bindEvent("environmentImport", &SceneController::onImportEnvironment, this);
-    model.bindEvent("sceneSave", &SceneController::onSave, this);
-    model.bindEvent("sceneNew", &SceneController::onNew, this);
-    model.bindEvent("sceneAdd", &SceneController::onAdd, this);
-    model.bindEvent("outlinerSelect", &SceneController::onSelect, this);
-    model.bindEvent("outlinerFilter", &SceneController::onFilter, this);
-    model.bindEvent("viewportFrame", &SceneController::onFrame, this);
-    model.bindEvent("edit", &SceneController::onEdit, this);
-    model.bindEvent("outlinerToggle", &SceneController::onToggle, this);
-    model.bindEvent("outlinerKey", &SceneController::onKey, this);
-    model.bindEvent("outlinerDragMove", &SceneController::onDragMove, this);
-    model.bindEvent("outlinerDragOut", &SceneController::onDragOut, this);
-    model.bindEvent("outlinerDrop", &SceneController::onDrop, this);
-    model.bindEvent("outlinerSlotDragEnd", &SceneController::onSlotDragEnd, this);
-    model.bindEvent("outlinerClearMaterial", &SceneController::onClearMaterial, this);
-    model.bindEvent("materialCreate", &SceneController::onCreateMaterial, this);
-    model.bindEvent("materialSelect", &SceneController::onSelectMaterial, this);
-    model.bindEvent("materialEdit", &SceneController::onEditMaterial, this);
+    model.on("sceneOpen", [this] { onOpen(); });
+    model.on("sceneImport", [this] { onImport(); });
+    model.on("environmentImport", [this] { onImportEnvironment(); });
+    model.on("sceneSave", [this] { onSave(); });
+    model.on("sceneNew", [this] { onNew(); });
+    model.on("sceneAdd", [this](const Rml::String& what) { onAdd(what); });
+    model.on("outlinerSelect", [this](Rml::Event& event, const int row) { onSelect(event, row); });
+    model.on("outlinerFilter", [this] { onFilter(); });
+    model.on("viewportFrame", [this] { onFrame(); });
+    model.on("edit", [this](const Rml::String& action) { onEdit(action); });
+    model.on("outlinerToggle", [this](Rml::Event& event, const int row) { onToggle(event, row); });
+    model.on("outlinerKey", [this](Rml::Event& event) { onKey(event); });
+    model.on("outlinerDragMove", [this](Rml::Event& event) { onDragMove(event); });
+    model.on("outlinerDragOut", [this] { onDragOut(); });
+    model.on("outlinerDrop", [this](Rml::Event& event) { onDrop(event); });
+    model.on("outlinerSlotDragEnd", [this](const int row, const int slot) { onSlotDragEnd(row, slot); });
+    model.on("outlinerClearMaterial", [this] { onClearMaterial(); });
+    model.on("materialCreate", [this](const bool nodes) { onCreateMaterial(nodes); });
+    model.on("materialSelect", [this](Rml::Event& event, const int row) { onSelectMaterial(event, row); });
+    model.on("materialEdit", [this](const Rml::String& action) { onEditMaterial(action); });
     materials.renamed = [this] { showMaterials(); };
     viewports.getEvents().fileDrop = [this](const std::filesystem::path& path) { openFile(path, false); };
     viewports.getEvents().pick = [this](const Session::PickResult& picked) { select(picked); };
@@ -312,26 +310,22 @@ void SceneController::openEnvironment(const std::filesystem::path& path) {
     sceneChanged();
 }
 
-void SceneController::onImportEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "environmentImport");
+void SceneController::onImportEnvironment() {
     RmlKit::UI::FileDialog::openFile(window, environmentFilters, scenePath.parent_path(), [this](const std::filesystem::path& path) {
         if (!path.empty())
             openEnvironment(path);
     });
 }
 
-void SceneController::onOpen(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "sceneOpen");
+void SceneController::onOpen() {
     chooseFile(true);
 }
 
-void SceneController::onImport(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "sceneImport");
+void SceneController::onImport() {
     chooseFile(false);
 }
 
-void SceneController::onSave(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "sceneSave");
+void SceneController::onSave() {
     RmlKit::UI::FileDialog::openFolder(window, RmlKit::UI::FolderKind::Export, scenePath.parent_path(), [this](const std::filesystem::path& folder) {
         const std::string stem = scenePath.empty() ? std::string("scene") : scenePath.stem().string();
         const std::filesystem::path target = folder / (stem + ".nrs");
@@ -346,8 +340,7 @@ void SceneController::onSave(Rml::DataModelHandle, Rml::Event&, const Rml::Varia
     });
 }
 
-void SceneController::onNew(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "sceneNew");
+void SceneController::onNew() {
     session.clear();
     scenePath.clear();
     app.outliner.fileName.clear();
@@ -355,10 +348,7 @@ void SceneController::onNew(Rml::DataModelHandle, Rml::Event&, const Rml::Varian
     sceneChanged();
 }
 
-void SceneController::onAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    if (arguments.size() != 1)
-        RmlKit::UI::fatal("sceneAdd takes one argument: what to add");
-    const Rml::String what = arguments[0].Get<Rml::String>();
+void SceneController::onAdd(const Rml::String& what) {
     Scene::Scene& scene = session.getScene();
     const Core::Bounds bounds = scene.computeBounds();
     Selection added;
@@ -395,36 +385,34 @@ void SceneController::onAdd(Rml::DataModelHandle, Rml::Event&, const Rml::Varian
     sceneChanged();
 }
 
-void SceneController::onSelect(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "outlinerSelect", rowNodes.size());
+void SceneController::onSelect(Rml::Event& event, const int row) {
+    const std::size_t index = rowIndex(row, rowNodes.size(), "outlinerSelect");
     editList = EditList::Objects;
     selectedNodes.click(rowNodes, index, RmlKit::UI::listClickOf(event));
     showSelection();
     refresh();
 }
 
-void SceneController::onFilter(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerFilter");
+void SceneController::onFilter() {
     refresh();
 }
 
-void SceneController::onFrame(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "viewportFrame");
+void SceneController::onFrame() {
     viewports.frameScene();
 }
 
 //! The edit hotkeys and the Edit menu act on the list the user clicked last, so one key set works for objects and materials.
-void SceneController::onEdit(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const EditAction action = editActionOf(arguments, "edit");
+void SceneController::onEdit(const Rml::String& action) {
+    const EditAction edit = editActionOf(action, "edit");
     if (editList == EditList::Materials)
-        editMaterials(action);
+        editMaterials(edit);
     else
-        editObjects(action);
+        editObjects(edit);
 }
 
-void SceneController::onEditMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
+void SceneController::onEditMaterial(const Rml::String& action) {
     editList = EditList::Materials;
-    editMaterials(editActionOf(arguments, "materialEdit"));
+    editMaterials(editActionOf(action, "materialEdit"));
 }
 
 void SceneController::editObjects(const EditAction action) {
@@ -492,8 +480,8 @@ void SceneController::editMaterials(const EditAction action) {
     }
 }
 
-void SceneController::onToggle(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "outlinerToggle", rowNodes.size());
+void SceneController::onToggle(Rml::Event& event, const int row) {
+    const std::size_t index = rowIndex(row, rowNodes.size(), "outlinerToggle");
     event.StopPropagation();
     if (const std::uint64_t key = nodeKey(rowNodes[index]); !collapsedNodes.erase(key))
         collapsedNodes.insert(key);
@@ -501,8 +489,7 @@ void SceneController::onToggle(Rml::DataModelHandle, Rml::Event& event, const Rm
 }
 
 //! The arrow keys walk the tree as in the kit tree: Up and Down move the selection, Right opens a row, Left closes it or goes to its parent.
-void SceneController::onKey(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerKey");
+void SceneController::onKey(Rml::Event& event) {
     const std::optional<Scene::NodeHandle> primary = selectedNodes.primary();
     const auto found = primary ? std::ranges::find(rowNodes, *primary) : rowNodes.end();
     if (found == rowNodes.end())
@@ -539,18 +526,15 @@ void SceneController::onKey(Rml::DataModelHandle, Rml::Event& event, const Rml::
     refresh();
 }
 
-void SceneController::onDragMove(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerDragMove");
+void SceneController::onDragMove(Rml::Event& event) {
     showDropTarget(findDropTarget(event));
 }
 
-void SceneController::onDragOut(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerDragOut");
+void SceneController::onDragOut() {
     showDropTarget({});
 }
 
-void SceneController::onDrop(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerDrop");
+void SceneController::onDrop(Rml::Event& event) {
     const DropTarget target = findDropTarget(event);
     showDropTarget({});
     if (target.place == DropPlace::None)
@@ -610,10 +594,7 @@ void SceneController::showDropTarget(const DropTarget& target) {
     model.dirty("outliner");
 }
 
-void SceneController::onSlotDragEnd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    if (arguments.size() != 2)
-        RmlKit::UI::fatal("outlinerSlotDragEnd takes two arguments: the row and the slot");
-    const int row = arguments[0].Get<int>(-1), slot = arguments[1].Get<int>(-1);
+void SceneController::onSlotDragEnd(const int row, const int slot) {
     showDropTarget({});
     if (std::exchange(slotDropped, false) || row < 0 || static_cast<std::size_t>(row) >= rowNodes.size() || slot < 0)
         return;
@@ -670,8 +651,7 @@ void SceneController::moveNode(const Scene::NodeHandle moved, const Scene::NodeH
     sceneChanged();
 }
 
-void SceneController::onClearMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "outlinerClearMaterial");
+void SceneController::onClearMaterial() {
     const auto* instance = std::get_if<Scene::InstanceHandle>(&inspector.getSelection());
     if (!instance)
         return;
@@ -681,10 +661,7 @@ void SceneController::onClearMaterial(Rml::DataModelHandle, Rml::Event&, const R
 }
 
 //! The argument is true for a node material, whose node tree is the one Blender gives a new material.
-void SceneController::onCreateMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    if (arguments.size() != 1)
-        RmlKit::UI::fatal("materialCreate takes one argument: whether the material uses nodes");
-    const bool nodes = arguments[0].Get<bool>(false);
+void SceneController::onCreateMaterial(const bool nodes) {
     Scene::Scene& scene = session.getScene();
     Scene::Material material;
     material.name = std::ranges::none_of(scene.getMaterials().getValues(), [](const Scene::Material& other) { return other.name == "Material"; })
@@ -735,9 +712,9 @@ void SceneController::pasteMaterials(const std::span<const Scene::Material> copi
     sceneChanged();
 }
 
-void SceneController::onSelectMaterial(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void SceneController::onSelectMaterial(Rml::Event& event, const int row) {
     const std::vector<Scene::MaterialHandle> order = materialOrder();
-    const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "materialSelect", order.size());
+    const std::size_t index = rowIndex(row, order.size(), "materialSelect");
     editList = EditList::Materials;
     selectedMaterials.click(order, index, RmlKit::UI::listClickOf(event));
     if (const std::optional<Scene::MaterialHandle> primary = selectedMaterials.primary())

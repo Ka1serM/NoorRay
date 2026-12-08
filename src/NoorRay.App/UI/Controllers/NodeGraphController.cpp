@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "NoorRay.App/UI/Controllers/NodeSockets.h"
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
 #include "NoorRay.App/UI/Controls/ViewportElement.h"
 #include "NoorRay.App/UI/Models/AppModel.h"
@@ -99,18 +100,18 @@ bool overlaps(const NodeGraphShapes::Rectangle& a, const Vec2 position, const Ve
 NodeGraphController::NodeGraphController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports,
                                          NodeGraphInstancer& graphs)
     : model(model), app(app), session(session), graphs(graphs), editor(session, viewports), panel(model, app, session, editor) {
-    model.bindEvent("nodeGraphValue", &NodeGraphController::onValue, this);
-    model.bindEvent("nodeGraphPick", &NodeGraphController::onPick, this);
-    model.bindEvent("nodeGraphEnter", &NodeGraphController::onEnter, this);
-    model.bindEvent("nodeGraphUp", &NodeGraphController::onUp, this);
-    model.bindEvent("nodeGraphWorld", &NodeGraphController::onWorld, this);
-    model.bindEvent("nodeGraphUseNodes", &NodeGraphController::onUseNodes, this);
-    model.bindEvent("nodeGraphFrame", &NodeGraphController::onFrame, this);
-    model.bindEvent("nodeGraphUndo", &NodeGraphController::onUndo, this);
-    model.bindEvent("nodeGraphRedo", &NodeGraphController::onRedo, this);
-    model.bindEvent("nodeMenuSearch", &NodeGraphController::onMenuSearch, this);
-    model.bindEvent("nodeMenuPick", &NodeGraphController::onMenuPick, this);
-    model.bindEvent("nodeMenuBack", &NodeGraphController::onMenuBack, this);
+    model.on("nodeGraphValue", [this](Rml::Event& event, const int nodeRow, const int inputRow) { onValue(event, nodeRow, inputRow); });
+    model.on("nodeGraphPick", [this](const int nodeRow, const int inputRow) { onPick(nodeRow, inputRow); });
+    model.on("nodeGraphEnter", [this](const int nodeRow) { onEnter(nodeRow); });
+    model.on("nodeGraphUp", [this](const int depth) { onUp(depth); });
+    model.on("nodeGraphWorld", [this] { onWorld(); });
+    model.on("nodeGraphUseNodes", [this] { onUseNodes(); });
+    model.on("nodeGraphFrame", [this] { onFrame(); });
+    model.on("nodeGraphUndo", [this] { onUndo(); });
+    model.on("nodeGraphRedo", [this] { onRedo(); });
+    model.on("nodeMenuSearch", [this](Rml::Event& event) { onMenuSearch(event); });
+    model.on("nodeMenuPick", [this](const int row) { onMenuPick(row); });
+    model.on("nodeMenuBack", [this] { onMenuBack(); });
     editor.changed = [this](const bool newView) { rebuild(newView); };
     viewports.getEvents().ticks.push_back([this] { return editor.tick(); });
     bindGraph();
@@ -816,8 +817,7 @@ bool NodeGraphController::closeMenu() {
     return true;
 }
 
-void NodeGraphController::onMenuSearch(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeMenuSearch");
+void NodeGraphController::onMenuSearch(Rml::Event& event) {
     NodeMenuModel& menu = app.nodeGraph.menu;
     const Rml::String search = event.GetParameter<Rml::String>("value", menu.search);
     if (search == menu.search && !menu.items.empty())
@@ -826,12 +826,11 @@ void NodeGraphController::onMenuSearch(Rml::DataModelHandle, Rml::Event& event, 
     showMenuItems();
 }
 
-void NodeGraphController::onMenuPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    pickMenuItem(RmlKit::UI::Model::indexArgument(arguments, "nodeMenuPick", app.nodeGraph.menu.items.size()));
+void NodeGraphController::onMenuPick(const int row) {
+    pickMenuItem(rowIndex(row, app.nodeGraph.menu.items.size(), "nodeMenuPick"));
 }
 
-void NodeGraphController::onMenuBack(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeMenuBack");
+void NodeGraphController::onMenuBack() {
     app.nodeGraph.menu.category.clear();
     showMenuItems();
 }
@@ -896,20 +895,15 @@ void NodeGraphController::apply(const NodeTreeEditor::Change& change, const Node
     model.dirty("nodeGraph");
 }
 
-std::pair<std::size_t, std::size_t> NodeGraphController::socketArguments(const Rml::VariantList& arguments, const char* event) const {
-    if (arguments.size() != 2)
-        RmlKit::UI::fatal(std::format("{} takes two arguments: the node row and the input row", event));
-    const std::size_t row = RmlKit::UI::Model::indexOf(arguments[0], event);
-    const std::size_t input = RmlKit::UI::Model::indexOf(arguments[1], event);
-    if (row >= app.nodeGraph.nodes.size() || input >= app.nodeGraph.nodes[row].inputs.size())
-        RmlKit::UI::fatal(std::format("{}: the node graph has no input {} of node row {}", event, input, row));
-    return {row, input};
+std::pair<std::size_t, std::size_t> NodeGraphController::socketArguments(const int nodeRow, const int inputRow, const char* event) const {
+    const std::size_t row = rowIndex(nodeRow, app.nodeGraph.nodes.size(), event);
+    return {row, rowIndex(inputRow, app.nodeGraph.nodes[row].inputs.size(), event)};
 }
 
-void NodeGraphController::onValue(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodeGraphController::onValue(Rml::Event& event, const int nodeRow, const int inputRow) {
     if (!FieldCommit::isCommit(event))
         return;
-    const auto [row, input] = socketArguments(arguments, "nodeGraphValue");
+    const auto [row, input] = socketArguments(nodeRow, inputRow, "nodeGraphValue");
     const NodeGraphSocketRow& shown = app.nodeGraph.nodes[row].inputs[input];
     const NodeTree* tree = editor.findShown();
     if (!tree || !isEditorEvent(shown, event))
@@ -928,50 +922,45 @@ void NodeGraphController::onValue(Rml::DataModelHandle, Rml::Event& event, const
         NodeEdit::Result, std::format("input {} {}", node, socket));
 }
 
-void NodeGraphController::onPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const auto [row, input] = socketArguments(arguments, "nodeGraphPick");
+void NodeGraphController::onPick(const int nodeRow, const int inputRow) {
+    const auto [row, input] = socketArguments(nodeRow, inputRow, "nodeGraphPick");
     std::ranges::fill(selected, false);
     select(rowNodes[row], false);
     showSelectionRows();
     panel.pick(app.nodeGraph.nodes[row].inputs[input].socket);
 }
 
-void NodeGraphController::onEnter(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t row = RmlKit::UI::Model::indexArgument(arguments, "nodeGraphEnter", rowNodes.size());
+void NodeGraphController::onEnter(const int nodeRow) {
+    const std::size_t row = rowIndex(nodeRow, rowNodes.size(), "nodeGraphEnter");
     const NodeTree* tree = editor.findShown();
     if (tree && tree->nodes[rowNodes[row]].group != noNode)
         editor.enter(tree->nodes[rowNodes[row]].group);
 }
 
-void NodeGraphController::onUp(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    editor.leave(RmlKit::UI::Model::indexArgument(arguments, "nodeGraphUp", editor.getPath().size() + 1));
+void NodeGraphController::onUp(const int depth) {
+    editor.leave(rowIndex(depth, editor.getPath().size() + 1, "nodeGraphUp"));
 }
 
-void NodeGraphController::onWorld(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeGraphWorld");
+void NodeGraphController::onWorld() {
     showEnvironment();
 }
 
-void NodeGraphController::onUseNodes(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeGraphUseNodes");
+void NodeGraphController::onUseNodes() {
     const auto used = editor.useNodes();
     app.nodeGraph.notice = used ? Rml::String() : Rml::String(used.error().message);
     model.dirty("nodeGraph");
 }
 
-void NodeGraphController::onFrame(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeGraphFrame");
+void NodeGraphController::onFrame() {
     ++graphs.getShapes().view;
     model.dirty("nodeGraph");
 }
 
-void NodeGraphController::onUndo(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeGraphUndo");
+void NodeGraphController::onUndo() {
     command(NodeGraphCommand::Undo, {});
 }
 
-void NodeGraphController::onRedo(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodeGraphRedo");
+void NodeGraphController::onRedo() {
     command(NodeGraphCommand::Redo, {});
 }
 

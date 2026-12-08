@@ -37,16 +37,16 @@ public:
     std::function<void()> renamed;
 
 private:
-    void onApply(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onHex(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onRename(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onAlphaMode(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onTexture(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onTextureClear(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onTextureChannel(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onApply(Rml::Event& event, int rowNumber);
+    void onColor(Rml::Event& event, int rowNumber);
+    void onHex(int rowNumber);
+    void onRename(Rml::Event& event);
+    void onAlphaMode();
+    void onTexture(int rowNumber);
+    void onTextureClear(int rowNumber);
+    void onTextureChannel(int rowNumber);
 
-    std::size_t parameterArgument(const Rml::VariantList& arguments, const char* event) const;
+    std::size_t parameterArgument(int rowNumber, const char* event) const;
     void write(std::size_t parameter);
     void changed();
 

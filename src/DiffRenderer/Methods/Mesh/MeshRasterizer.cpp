@@ -36,7 +36,7 @@ double getRadicalInverse(std::uint32_t bits) {
     return static_cast<double>(bits) / 4294967296.0;
 }
 
-//! The scale and the bias of F0 in the split sum of the GGX BRDF with the height correlated Smith term and alpha = roughness^2, as bsdf_256_256.bin of nvdiffrec.
+//! The F0 scale and bias of the GGX split sum with the height correlated Smith term and alpha = roughness^2, as bsdf_256_256.bin of nvdiffrec.
 float2 integrateSplitSum(const double cosine, const double roughness) {
     const double alpha = roughness * roughness;
     const double alphaSquared = alpha * alpha;
@@ -79,7 +79,8 @@ std::vector<float> interleave(const SurfaceMesh& mesh) {
     for (std::size_t vertex = 0; vertex < mesh.getVertexCount(); ++vertex) {
         const Vector3 kd = mesh.colors[vertex];
         const Vector3 ks = mesh.materials[vertex];
-        std::ranges::copy(std::array{kd.x, kd.y, kd.z, ks.x, ks.y, ks.z}, values.begin() + static_cast<std::ptrdiff_t>(vertex * MeshRasterizing::vertexChannels));
+        std::ranges::copy(std::array{kd.x, kd.y, kd.z, ks.x, ks.y, ks.z},
+                          values.begin() + static_cast<std::ptrdiff_t>(vertex * MeshRasterizing::vertexChannels));
     }
     return values;
 }
@@ -98,20 +99,21 @@ std::expected<void, Error> MeshRasterizer::open(Device& target, const std::size_
     device = &target;
     nearPlane = nearDistance;
     farPlane = farDistance;
-    for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 14>{{{&clear, &MeshRasterizing::clear},
-                                                                                              {&project, &MeshRasterizing::projectVertices},
-                                                                                              {&accumulateNormals, &MeshRasterizing::accumulateNormals},
-                                                                                              {&finishNormals, &MeshRasterizing::finishNormals},
-                                                                                              {&normalBackward, &MeshRasterizing::normalBackward},
-                                                                                              {&faceNormalBackward, &MeshRasterizing::faceNormalBackward},
-                                                                                              {&clampMaterials, &MeshRasterizing::clampMaterials},
-                                                                                              {&resolve, &MeshRasterizing::resolve},
-                                                                                              {&shade, &MeshRasterizing::shadePixels},
-                                                                                              {&antialias, &MeshRasterizing::antialias},
-                                                                                              {&antialiasBackward, &MeshRasterizing::antialiasBackward},
-                                                                                              {&shadeBackward, &MeshRasterizing::shadeBackward},
-                                                                                              {&gatherGradients, &MeshRasterizing::gatherGradients},
-                                                                                              {&gatherTexelGradients, &MeshRasterizing::gatherTexelGradients}}})
+    for (auto [pipeline, shader] :
+         std::array<std::pair<ComputePipeline*, const Shader*>, 14>{{{&clear, &MeshRasterizing::clear},
+                                                                     {&project, &MeshRasterizing::projectVertices},
+                                                                     {&accumulateNormals, &MeshRasterizing::accumulateNormals},
+                                                                     {&finishNormals, &MeshRasterizing::finishNormals},
+                                                                     {&normalBackward, &MeshRasterizing::normalBackward},
+                                                                     {&faceNormalBackward, &MeshRasterizing::faceNormalBackward},
+                                                                     {&clampMaterials, &MeshRasterizing::clampMaterials},
+                                                                     {&resolve, &MeshRasterizing::resolve},
+                                                                     {&shade, &MeshRasterizing::shadePixels},
+                                                                     {&antialias, &MeshRasterizing::antialias},
+                                                                     {&antialiasBackward, &MeshRasterizing::antialiasBackward},
+                                                                     {&shadeBackward, &MeshRasterizing::shadeBackward},
+                                                                     {&gatherGradients, &MeshRasterizing::gatherGradients},
+                                                                     {&gatherTexelGradients, &MeshRasterizing::gatherTexelGradients}}})
         if (std::expected<void, Error> opened = pipeline->open(target, *shader); !opened)
             return opened;
     const GraphicsPipelineDesc rasterDesc{.vertex = MeshRasterizing::rasterVertex,
@@ -233,8 +235,10 @@ std::expected<void, Error> MeshRasterizer::openTargets(const std::uint32_t width
         return {};
     if (std::size_t{width} * height > rasterBuffer.getSize())
         return fail(ErrorCode::InvalidArgument, "the view has more pixels than the rasterizer was opened for");
-    if (std::expected<void, Error> opened =
-            ids.open(*device, {.width = width, .height = height, .format = ImageFormat::R32Float, .usage = ImageUsage::ColorAttachment | ImageUsage::Sampled});
+    if (std::expected<void, Error> opened = ids.open(*device, {.width = width,
+                                                               .height = height,
+                                                               .format = ImageFormat::R32Float,
+                                                               .usage = ImageUsage::ColorAttachment | ImageUsage::Sampled | ImageUsage::Bindless});
         !opened)
         return opened;
     return depth.open(*device, {.width = width, .height = height, .format = ImageFormat::D32Float, .usage = ImageUsage::DepthAttachment});

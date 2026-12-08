@@ -32,12 +32,12 @@ public:
     void showSelectedTransform();
 
 private:
-    void onApply(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onEnvironmentColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onApplyEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onClearEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onMakeActiveCamera(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onApply(Rml::Event& event);
+    void onColor();
+    void onEnvironmentColor();
+    void onApplyEnvironment(Rml::Event& event);
+    void onClearEnvironment();
+    void onMakeActiveCamera();
 
     void showTransform(const Core::Transform& transform);
     void showMaterials(const Scene::Instance& instance, const Scene::Mesh* mesh);

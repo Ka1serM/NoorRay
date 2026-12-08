@@ -43,7 +43,7 @@ void MaterialPreviewElement::OnUpdate() {
     if (index >= 0 && static_cast<std::uint32_t>(index) < scene.getMaterials().size())
         image = instancer.getPreviews().request(scene, scene.getMaterials().keyAt(static_cast<std::uint32_t>(index)));
     //! A changed material keeps showing its last preview until the new one is ready.
-    SetClass("ready", image != nullptr || shownImage);
+    SetClass("ready", image != nullptr || static_cast<bool>(shownImage));
     if (!image) {
         instancer.pump(*renderer);
         if (instancer.getPreviews().isBusy())

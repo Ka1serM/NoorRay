@@ -37,26 +37,26 @@ public:
     void pick(std::uint32_t socket);
 
 private:
-    void onName(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onLabel(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onValue(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onSetting(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onStop(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onStopAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onStopRemove(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onStopPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onPoint(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onPointAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onPointRemove(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onName(Rml::Event& event);
+    void onLabel(Rml::Event& event);
+    void onValue(Rml::Event& event, int rowNumber);
+    void onPick(int rowNumber);
+    void onColor();
+    void onSetting(Rml::Event& event, int rowNumber);
+    void onStop(Rml::Event& event, int rowNumber, int item);
+    void onStopAdd(int rowNumber);
+    void onStopRemove(int rowNumber, int item);
+    void onStopPick(int rowNumber, int item);
+    void onPoint(Rml::Event& event, int rowNumber, int item);
+    void onPointAdd(int rowNumber);
+    void onPointRemove(int rowNumber, int item);
 
     void showSettings(const Materials::Node& shown);
     void showInputs(const Materials::NodeTree& tree, const Materials::Node& shown);
     const Materials::Node* findNode() const;
     Materials::NodeProperty findProperty(std::size_t setting) const;
-    std::size_t settingArgument(const Rml::VariantList& arguments, const char* event) const;
-    std::pair<std::size_t, std::size_t> pairArguments(const Rml::VariantList& arguments, const char* event, std::size_t count) const;
+    std::size_t settingArgument(int rowNumber, const char* event) const;
+    std::pair<std::size_t, std::size_t> pairArguments(int rowNumber, int item, const char* event, std::size_t count) const;
     void setNumbers(std::size_t setting, std::vector<float> numbers, const std::string& merge);
     void setProperty(Materials::NodeProperty property, const std::string& merge);
     void setInput(std::uint32_t socket, Core::float4 value, const std::string& merge);

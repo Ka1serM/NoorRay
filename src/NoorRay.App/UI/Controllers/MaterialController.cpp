@@ -10,6 +10,7 @@
 #include <string_view>
 #include <variant>
 
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
 #include "NoorRay.App/UI/Controls/ViewportElement.h"
 #include "NoorRay.App/UI/Models/AppModel.h"
@@ -144,14 +145,14 @@ void writeRow(const MaterialField& field, const MaterialParameterRow& row, Scene
 MaterialController::MaterialController(RmlKit::UI::Model& model, AppModel& app, SDL_Window* window, Session::Session& session,
                                        ViewportElementInstancer& viewports)
     : model(model), app(app), window(window), session(session), viewports(viewports) {
-    model.bindEvent("materialApply", &MaterialController::onApply, this);
-    model.bindEvent("materialColor", &MaterialController::onColor, this);
-    model.bindEvent("materialHex", &MaterialController::onHex, this);
-    model.bindEvent("materialRename", &MaterialController::onRename, this);
-    model.bindEvent("materialAlphaMode", &MaterialController::onAlphaMode, this);
-    model.bindEvent("materialTexture", &MaterialController::onTexture, this);
-    model.bindEvent("materialTextureClear", &MaterialController::onTextureClear, this);
-    model.bindEvent("materialTextureChannel", &MaterialController::onTextureChannel, this);
+    model.on("materialApply", [this](Rml::Event& event, const int rowNumber) { onApply(event, rowNumber); });
+    model.on("materialColor", [this](Rml::Event& event, const int rowNumber) { onColor(event, rowNumber); });
+    model.on("materialHex", [this](const int rowNumber) { onHex(rowNumber); });
+    model.on("materialRename", [this](Rml::Event& event) { onRename(event); });
+    model.on("materialAlphaMode", [this] { onAlphaMode(); });
+    model.on("materialTexture", [this](const int rowNumber) { onTexture(rowNumber); });
+    model.on("materialTextureClear", [this](const int rowNumber) { onTextureClear(rowNumber); });
+    model.on("materialTextureChannel", [this](const int rowNumber) { onTextureChannel(rowNumber); });
 }
 
 void MaterialController::edit(const Scene::MaterialHandle edited) {
@@ -190,20 +191,20 @@ void MaterialController::refresh() {
     model.dirty("material");
 }
 
-std::size_t MaterialController::parameterArgument(const Rml::VariantList& arguments, const char* event) const {
-    return RmlKit::UI::Model::indexArgument(arguments, event, app.materialEditor.parameters.size());
+std::size_t MaterialController::parameterArgument(const int rowNumber, const char* event) const {
+    return rowIndex(rowNumber, app.materialEditor.parameters.size(), event);
 }
 
-void MaterialController::onApply(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void MaterialController::onApply(Rml::Event& event, const int rowNumber) {
     if (!FieldCommit::isCommit(event))
         return;
-    write(parameterArgument(arguments, "materialApply"));
+    write(parameterArgument(rowNumber, "materialApply"));
 }
 
-void MaterialController::onColor(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void MaterialController::onColor(Rml::Event& event, const int rowNumber) {
     if (!FieldCommit::isCommit(event))
         return;
-    const std::size_t parameter = parameterArgument(arguments, "materialColor");
+    const std::size_t parameter = parameterArgument(rowNumber, "materialColor");
     MaterialParameterRow& row = app.materialEditor.parameters[parameter];
     const Rgb rgb = rgbOf({std::fmod(std::fmod(float(row.hue), 360.0f) + 360.0f, 360.0f), std::clamp<float>(row.saturation, 0.0f, 100.0f) / 100.0f,
                            std::max<float>(row.value, 0.0f) / 100.0f});
@@ -214,8 +215,8 @@ void MaterialController::onColor(Rml::DataModelHandle, Rml::Event& event, const 
 }
 
 //! The colour picker writes the row's colour as #rrggbb.
-void MaterialController::onHex(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t parameter = parameterArgument(arguments, "materialHex");
+void MaterialController::onHex(const int rowNumber) {
+    const std::size_t parameter = parameterArgument(rowNumber, "materialHex");
     MaterialParameterRow& row = app.materialEditor.parameters[parameter];
     unsigned int packed = 0;
     if (row.color.size() != 7 || std::sscanf(row.color.c_str(), "#%6x", &packed) != 1)
@@ -239,10 +240,9 @@ void MaterialController::write(const std::size_t parameter) {
     changed();
 }
 
-void MaterialController::onRename(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void MaterialController::onRename(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "materialRename");
     const Scene::Material* current = session.getScene().find(material);
     if (!current || app.materialEditor.name.empty() || app.materialEditor.name == current->name)
         return;
@@ -260,8 +260,7 @@ void MaterialController::onRename(Rml::DataModelHandle, Rml::Event& event, const
     changed();
 }
 
-void MaterialController::onAlphaMode(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "materialAlphaMode");
+void MaterialController::onAlphaMode() {
     const Scene::Material* current = session.getScene().find(material);
     const auto found = std::ranges::find(alphaModeNames, std::string_view(app.materialEditor.alphaMode));
     if (!current || found == alphaModeNames.end())
@@ -275,8 +274,8 @@ void MaterialController::onAlphaMode(Rml::DataModelHandle, Rml::Event&, const Rm
     changed();
 }
 
-void MaterialController::onTexture(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t parameter = parameterArgument(arguments, "materialTexture");
+void MaterialController::onTexture(const int rowNumber) {
+    const std::size_t parameter = parameterArgument(rowNumber, "materialTexture");
     const std::optional<TextureSlot> slot = materialFields[parameter].slot;
     if (!slot)
         return;
@@ -291,16 +290,16 @@ void MaterialController::onTexture(Rml::DataModelHandle, Rml::Event&, const Rml:
     });
 }
 
-void MaterialController::onTextureClear(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t parameter = parameterArgument(arguments, "materialTextureClear");
+void MaterialController::onTextureClear(const int rowNumber) {
+    const std::size_t parameter = parameterArgument(rowNumber, "materialTextureClear");
     if (const std::optional<TextureSlot> slot = materialFields[parameter].slot) {
         session.clearMaterialTexture(material, *slot);
         changed();
     }
 }
 
-void MaterialController::onTextureChannel(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t parameter = parameterArgument(arguments, "materialTextureChannel");
+void MaterialController::onTextureChannel(const int rowNumber) {
+    const std::size_t parameter = parameterArgument(rowNumber, "materialTextureChannel");
     const std::optional<TextureSlot> slot = materialFields[parameter].slot;
     const Scene::Material* current = session.getScene().find(material);
     const auto found = std::ranges::find(channelNames, std::string_view(app.materialEditor.parameters[parameter].channel));

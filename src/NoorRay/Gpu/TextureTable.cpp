@@ -15,7 +15,9 @@ namespace NoorRay::Gpu {
 
 namespace {
 
-NoorRHI::AddressMode toAddressMode(const Scene::TextureWrap wrap, const bool hasBorder) {
+constexpr bool hasBorder = NOORRAY_SAMPLER_BORDER;
+
+NoorRHI::AddressMode toAddressMode(const Scene::TextureWrap wrap) {
     switch (wrap) {
     case Scene::TextureWrap::Extend:
         return NoorRHI::AddressMode::ClampToEdge;
@@ -36,11 +38,9 @@ std::size_t getSamplerIndex(const Scene::TextureWrap wrap, const Scene::TextureF
 }
 
 std::expected<void, Core::Error> TextureTable::open(NoorRHI::Device& device) {
-    //! WebGPU has no border colour, so Clip falls back to the edge texel there.
-    constexpr bool hasBorder = !NOORRAY_WEBGPU;
     for (std::uint8_t wrap = 0; wrap < 4; ++wrap)
         for (std::uint8_t nearest = 0; nearest < 2; ++nearest) {
-            const NoorRHI::AddressMode mode = toAddressMode(static_cast<Scene::TextureWrap>(wrap), hasBorder);
+            const NoorRHI::AddressMode mode = toAddressMode(static_cast<Scene::TextureWrap>(wrap));
             const NoorRHI::SamplerDesc desc{.filter = nearest ? NoorRHI::Filter::Nearest : NoorRHI::Filter::Linear,
                                             .addressU = mode,
                                             .addressV = mode,
@@ -133,7 +133,7 @@ std::expected<void, Core::Error> TextureTable::update(NoorRHI::Device& device, c
         const NoorRHI::ImageDesc desc{.width = texture.width,
                                       .height = texture.height,
                                       .format = texture.format,
-                                      .usage = NoorRHI::ImageUsage::Bindless,
+                                      .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
                                       .mipLevels = mipLevels,
                                       .name = texture.name};
         NoorRHI::Image image;

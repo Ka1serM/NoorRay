@@ -36,24 +36,24 @@
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'file'" data-event-click="menu = menu == 'file' ? '' : 'file'"><span>File</span></div>
                         <div class="popover menu open" data-if="menu == 'file'">
-                            <div class="menu-item" data-event-click="menu = ''; sceneNew()"><span>New scene</span><span class="menu-hint">Ctrl+N</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; sceneOpen()"><span>Open…</span><span class="menu-hint">Ctrl+O</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; sceneImport()"><span>Import…</span><span class="menu-hint">Ctrl+Shift+O</span></div>
-                            <div class="menu-item" data-if="canSave" data-event-click="menu = ''; sceneSave()"><span>Save as…</span><span class="menu-hint">Ctrl+S</span></div>
+                            <menu-item hint="Ctrl+N" data-event-click="menu = ''; sceneNew()">New scene</menu-item>
+                            <menu-item hint="Ctrl+O" data-event-click="menu = ''; sceneOpen()">Open…</menu-item>
+                            <menu-item hint="Ctrl+Shift+O" data-event-click="menu = ''; sceneImport()">Import…</menu-item>
+                            <menu-item hint="Ctrl+S" data-if="canSave" data-event-click="menu = ''; sceneSave()">Save as…</menu-item>
                             <div class="menu-separator" data-if="windowButtons"></div>
-                            <div class="menu-item" data-if="windowButtons" data-event-click="menu = ''; closeWindow()"><span>Quit</span></div>
+                            <menu-item data-if="windowButtons" data-event-click="menu = ''; closeWindow()">Quit</menu-item>
                         </div>
                     </div>
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'edit'" data-event-click="menu = menu == 'edit' ? '' : 'edit'"><span>Edit</span></div>
                         <div class="popover menu open" data-if="menu == 'edit'">
-                            <div class="menu-item" data-event-click="menu = ''; edit('cut')"><span>Cut</span><span class="menu-hint">Ctrl+X</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('copy')"><span>Copy</span><span class="menu-hint">Ctrl+C</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('paste')"><span>Paste</span><span class="menu-hint">Ctrl+V</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('duplicate')"><span>Duplicate</span><span class="menu-hint">Ctrl+D</span></div>
+                            <menu-item hint="Ctrl+X" data-event-click="menu = ''; edit('cut')">Cut</menu-item>
+                            <menu-item hint="Ctrl+C" data-event-click="menu = ''; edit('copy')">Copy</menu-item>
+                            <menu-item hint="Ctrl+V" data-event-click="menu = ''; edit('paste')">Paste</menu-item>
+                            <menu-item hint="Ctrl+D" data-event-click="menu = ''; edit('duplicate')">Duplicate</menu-item>
                             <div class="menu-separator"></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('delete')"><span>Delete selection</span><span class="menu-hint">Del</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; viewportFrame()"><span>Frame scene</span><span class="menu-hint">F</span></div>
+                            <menu-item hint="Del" data-event-click="menu = ''; edit('delete')">Delete selection</menu-item>
+                            <menu-item hint="F" data-event-click="menu = ''; viewportFrame()">Frame scene</menu-item>
                         </div>
                     </div>
                     <div class="menu-anchor">
@@ -76,8 +76,8 @@
                         <div class="menubar-trigger" data-class-on="menu == 'select'" data-event-click="menu = menu == 'select' ? '' : 'select'"><span>Select</span></div>
                         <div class="popover menu open" data-if="menu == 'select'">
                             <div class="menu-item" data-event-click="menu = ''; tool = 'select'"><svg class="icon-14 keep" src="/UI/Icons/select.svg"/><span>Live selection</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('selectAll')"><span>Select all</span><span class="menu-hint">Ctrl+A</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; edit('delete')"><span>Delete selection</span><span class="menu-hint">Del</span></div>
+                            <menu-item hint="Ctrl+A" data-event-click="menu = ''; edit('selectAll')">Select all</menu-item>
+                            <menu-item hint="Del" data-event-click="menu = ''; edit('delete')">Delete selection</menu-item>
                         </div>
                     </div>
                     <div class="menu-anchor">
@@ -91,26 +91,26 @@
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'render'" data-event-click="menu = menu == 'render' ? '' : 'render'"><span>Render</span></div>
                         <div class="popover menu open" data-if="menu == 'render'">
-                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'raster'; renderMode()"><span>Raster</span><svg class="menu-check" src="/UI/RmlKit/Icons/icon-check.svg" data-if="renderSettings.mode == 'raster'"/></div>
-                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'pathTraced'; renderMode()"><span>Path traced</span><svg class="menu-check" src="/UI/RmlKit/Icons/icon-check.svg" data-if="renderSettings.mode == 'pathTraced'"/></div>
+                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'raster'; renderMode()"><span>Raster</span><icon class="menu-check" name="check" data-if="renderSettings.mode == 'raster'"/></div>
+                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'pathTraced'; renderMode()"><span>Path traced</span><icon class="menu-check" name="check" data-if="renderSettings.mode == 'pathTraced'"/></div>
                             <div class="menu-separator"></div>
-                            <div class="menu-item" data-event-click="menu = ''; renderRestart()"><span>Restart accumulation</span></div>
-                            <div class="menu-item" data-event-click="menu = ''; inspector.tab = 'render'"><span>Render settings</span></div>
+                            <menu-item data-event-click="menu = ''; renderRestart()">Restart accumulation</menu-item>
+                            <menu-item data-event-click="menu = ''; inspector.tab = 'render'">Render settings</menu-item>
                         </div>
                     </div>
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'mesh'" data-event-click="menu = menu == 'mesh' ? '' : 'mesh'"><span>Mesh</span></div>
                         <div class="popover menu open" data-if="menu == 'mesh'">
-                            <div class="menu-item" data-event-click="menu = ''; sceneImport()"><span>Import mesh…</span></div>
+                            <menu-item data-event-click="menu = ''; sceneImport()">Import mesh…</menu-item>
                         </div>
                     </div>
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'window'" data-event-click="menu = menu == 'window' ? '' : 'window'"><span>Windows</span></div>
                         <div class="popover menu open" data-if="menu == 'window'">
-                            <div class="menu-item" data-event-click="menu = ''; showView('editor')"><span>Editor</span></div>
+                            <menu-item data-event-click="menu = ''; showView('editor')">Editor</menu-item>
                             <div class="menu-separator"></div>
-                            <div class="menu-item" data-event-click="menu = ''; toggleMaterialEditor()"><span>Material editor</span><svg class="menu-check" src="/UI/RmlKit/Icons/icon-check.svg" data-if="materialEditorOpen"/></div>
-                            <div class="menu-item" data-event-click="menu = ''; toggleNodeEditor()"><span>Node editor</span><svg class="menu-check" src="/UI/RmlKit/Icons/icon-check.svg" data-if="nodeEditorOpen"/></div>
+                            <div class="menu-item" data-event-click="menu = ''; toggleMaterialEditor()"><span>Material editor</span><icon class="menu-check" name="check" data-if="materialEditorOpen"/></div>
+                            <div class="menu-item" data-event-click="menu = ''; toggleNodeEditor()"><span>Node editor</span><icon class="menu-check" name="check" data-if="nodeEditorOpen"/></div>
                             <div class="menu-separator"></div>
                             <div class="menu-item" data-event-click="menu = ''; showView('logs')"><span>Logs</span><span class="menu-hint" data-if="logs.warningCount + logs.errorCount > 0">{{ logs.warningCount + logs.errorCount }}</span></div>
                         </div>
@@ -124,11 +124,11 @@
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'help'" data-event-click="menu = menu == 'help' ? '' : 'help'"><span>Help</span></div>
                         <div class="popover menu open" data-if="menu == 'help'">
-                            <div class="menu-item menu-text"><span>Orbit</span><span class="menu-hint">Left drag</span></div>
-                            <div class="menu-item menu-text"><span>Pan</span><span class="menu-hint">Shift or middle drag</span></div>
-                            <div class="menu-item menu-text"><span>Look and fly</span><span class="menu-hint">Right drag, W A S D Q E</span></div>
-                            <div class="menu-item menu-text"><span>Zoom</span><span class="menu-hint">Scroll</span></div>
-                            <div class="menu-item menu-text"><span>Frame the scene</span><span class="menu-hint">F</span></div>
+                            <menu-item hint="Left drag" class="menu-text">Orbit</menu-item>
+                            <menu-item hint="Shift or middle drag" class="menu-text">Pan</menu-item>
+                            <menu-item hint="Right drag, W A S D Q E" class="menu-text">Look and fly</menu-item>
+                            <menu-item hint="Scroll" class="menu-text">Zoom</menu-item>
+                            <menu-item hint="F" class="menu-text">Frame the scene</menu-item>
                         </div>
                     </div>
                 </div>

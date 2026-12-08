@@ -48,26 +48,26 @@ public:
     std::function<void(Scene::MaterialHandle material)> nodeMaterialCreated;
 
 private:
-    void onOpen(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onImport(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onImportEnvironment(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onSave(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onNew(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onSelect(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onFilter(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onFrame(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onEdit(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onToggle(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onKey(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onDragMove(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onDragOut(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onDrop(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onSlotDragEnd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onClearMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onCreateMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
-    void onSelectMaterial(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments);
-    void onEditMaterial(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments);
+    void onOpen();
+    void onImport();
+    void onImportEnvironment();
+    void onSave();
+    void onNew();
+    void onAdd(const Rml::String& what);
+    void onSelect(Rml::Event& event, int row);
+    void onFilter();
+    void onFrame();
+    void onEdit(const Rml::String& action);
+    void onToggle(Rml::Event& event, int row);
+    void onKey(Rml::Event& event);
+    void onDragMove(Rml::Event& event);
+    void onDragOut();
+    void onDrop(Rml::Event& event);
+    void onSlotDragEnd(int row, int slot);
+    void onClearMaterial();
+    void onCreateMaterial(bool nodes);
+    void onSelectMaterial(Rml::Event& event, int row);
+    void onEditMaterial(const Rml::String& action);
 
     enum class DropPlace { None, Into, Before, After, End };
 

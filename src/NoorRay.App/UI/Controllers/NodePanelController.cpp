@@ -8,6 +8,7 @@
 
 #include "NoorRay.App/UI/Controllers/NodeSockets.h"
 #include "NoorRay.App/UI/Controllers/NodeTreeEditor.h"
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
 #include "NoorRay.App/UI/Models/AppModel.h"
 #include "NoorRay/Materials/NodeCatalog.h"
@@ -105,19 +106,19 @@ std::vector<float> withMiddle(std::vector<float> values, const std::size_t strid
 
 NodePanelController::NodePanelController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, NodeTreeEditor& editor)
     : model(model), app(app), session(session), editor(editor) {
-    model.bindEvent("nodePanelName", &NodePanelController::onName, this);
-    model.bindEvent("nodePanelLabel", &NodePanelController::onLabel, this);
-    model.bindEvent("nodePanelValue", &NodePanelController::onValue, this);
-    model.bindEvent("nodePanelPick", &NodePanelController::onPick, this);
-    model.bindEvent("nodePanelColor", &NodePanelController::onColor, this);
-    model.bindEvent("nodePanelSetting", &NodePanelController::onSetting, this);
-    model.bindEvent("nodePanelStop", &NodePanelController::onStop, this);
-    model.bindEvent("nodePanelStopAdd", &NodePanelController::onStopAdd, this);
-    model.bindEvent("nodePanelStopRemove", &NodePanelController::onStopRemove, this);
-    model.bindEvent("nodePanelStopPick", &NodePanelController::onStopPick, this);
-    model.bindEvent("nodePanelPoint", &NodePanelController::onPoint, this);
-    model.bindEvent("nodePanelPointAdd", &NodePanelController::onPointAdd, this);
-    model.bindEvent("nodePanelPointRemove", &NodePanelController::onPointRemove, this);
+    model.on("nodePanelName", [this](Rml::Event& event) { onName(event); });
+    model.on("nodePanelLabel", [this](Rml::Event& event) { onLabel(event); });
+    model.on("nodePanelValue", [this](Rml::Event& event, const int rowNumber) { onValue(event, rowNumber); });
+    model.on("nodePanelPick", [this](const int rowNumber) { onPick(rowNumber); });
+    model.on("nodePanelColor", [this] { onColor(); });
+    model.on("nodePanelSetting", [this](Rml::Event& event, const int rowNumber) { onSetting(event, rowNumber); });
+    model.on("nodePanelStop", [this](Rml::Event& event, const int rowNumber, const int item) { onStop(event, rowNumber, item); });
+    model.on("nodePanelStopAdd", [this](const int rowNumber) { onStopAdd(rowNumber); });
+    model.on("nodePanelStopRemove", [this](const int rowNumber, const int item) { onStopRemove(rowNumber, item); });
+    model.on("nodePanelStopPick", [this](const int rowNumber, const int item) { onStopPick(rowNumber, item); });
+    model.on("nodePanelPoint", [this](Rml::Event& event, const int rowNumber, const int item) { onPoint(event, rowNumber, item); });
+    model.on("nodePanelPointAdd", [this](const int rowNumber) { onPointAdd(rowNumber); });
+    model.on("nodePanelPointRemove", [this](const int rowNumber, const int item) { onPointRemove(rowNumber, item); });
 }
 
 const Node* NodePanelController::findNode() const {
@@ -250,18 +251,14 @@ NodeProperty NodePanelController::findProperty(const std::size_t setting) const 
     return NodeProperty{.name = name};
 }
 
-std::size_t NodePanelController::settingArgument(const Rml::VariantList& arguments, const char* event) const {
-    return RmlKit::UI::Model::indexArgument(arguments, event, settingNames.size());
+std::size_t NodePanelController::settingArgument(const int rowNumber, const char* event) const {
+    return rowIndex(rowNumber, settingNames.size(), event);
 }
 
-std::pair<std::size_t, std::size_t> NodePanelController::pairArguments(const Rml::VariantList& arguments, const char* event, const std::size_t count) const {
-    if (arguments.size() != 2)
-        RmlKit::UI::fatal(std::format("{} takes two arguments", event));
-    const std::size_t first = RmlKit::UI::Model::indexOf(arguments[0], event);
-    const std::size_t second = RmlKit::UI::Model::indexOf(arguments[1], event);
-    if (first >= count)
-        RmlKit::UI::fatal(std::format("{}: the node pane has no row {}", event, first));
-    return {first, second};
+std::pair<std::size_t, std::size_t> NodePanelController::pairArguments(const int rowNumber, const int item, const char* event, const std::size_t count) const {
+    if (item < 0)
+        RmlKit::UI::fatal(std::format("{}: the index is not a number from 0", event));
+    return {rowIndex(rowNumber, count, event), static_cast<std::size_t>(item)};
 }
 
 void NodePanelController::report(const std::expected<void, Core::Error>& result) {
@@ -302,10 +299,9 @@ void NodePanelController::pick(const std::uint32_t socket) {
     panel.pickerColor = found->swatch;
 }
 
-void NodePanelController::onName(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onName(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodePanelName");
     const NodeTree* tree = editor.findShown();
     const Node* shown = findNode();
     const std::string name = app.nodeGraph.panel.name;
@@ -321,10 +317,9 @@ void NodePanelController::onName(Rml::DataModelHandle, Rml::Event& event, const 
     report(editor.edit([&](NodeTree& changed) { return Materials::NodeCatalog::renameNode(changed, edited, name); }, NodeEdit::Layout));
 }
 
-void NodePanelController::onLabel(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onLabel(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodePanelLabel");
     const Node* shown = findNode();
     const std::string label = app.nodeGraph.panel.label;
     if (!shown || label == shown->label)
@@ -338,10 +333,10 @@ void NodePanelController::onLabel(Rml::DataModelHandle, Rml::Event& event, const
         NodeEdit::Layout));
 }
 
-void NodePanelController::onValue(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onValue(Rml::Event& event, const int rowNumber) {
     if (!FieldCommit::isCommit(event))
         return;
-    const std::size_t input = RmlKit::UI::Model::indexArgument(arguments, "nodePanelValue", app.nodeGraph.panel.inputs.size());
+    const std::size_t input = rowIndex(rowNumber, app.nodeGraph.panel.inputs.size(), "nodePanelValue");
     const Node* shown = findNode();
     const NodeGraphSocketRow& row = app.nodeGraph.panel.inputs[input];
     if (!shown || !isEditorEvent(row, event))
@@ -353,15 +348,15 @@ void NodePanelController::onValue(Rml::DataModelHandle, Rml::Event& event, const
     setInput(row.socket, value, std::format("input {} {}", node, row.socket));
 }
 
-void NodePanelController::onPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t input = RmlKit::UI::Model::indexArgument(arguments, "nodePanelPick", app.nodeGraph.panel.inputs.size());
+void NodePanelController::onPick(const int rowNumber) {
+    const std::size_t input = rowIndex(rowNumber, app.nodeGraph.panel.inputs.size(), "nodePanelPick");
     pick(app.nodeGraph.panel.inputs[input].socket);
     model.dirty("nodeGraph");
 }
 
-void NodePanelController::onStopPick(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
+void NodePanelController::onStopPick(const int rowNumber, const int item) {
     NodePanelModel& panel = app.nodeGraph.panel;
-    const auto [setting, stop] = pairArguments(arguments, "nodePanelStopPick", panel.settings.size());
+    const auto [setting, stop] = pairArguments(rowNumber, item, "nodePanelStopPick", panel.settings.size());
     if (stop >= panel.settings[setting].stops.size())
         return;
     const bool open = panel.pickerSetting == static_cast<int>(setting) && panel.pickerStop == static_cast<int>(stop);
@@ -372,8 +367,7 @@ void NodePanelController::onStopPick(Rml::DataModelHandle, Rml::Event&, const Rm
     model.dirty("nodeGraph");
 }
 
-void NodePanelController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    RmlKit::UI::Model::requireNoArguments(arguments, "nodePanelColor");
+void NodePanelController::onColor() {
     const NodePanelModel& panel = app.nodeGraph.panel;
     const std::optional<Core::float3> picked = linearOfSwatch(panel.pickerColor);
     const Node* shown = findNode();
@@ -398,10 +392,10 @@ void NodePanelController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::
     setNumbers(setting, std::move(elements), std::format("stop {} {} {}", node, setting, panel.pickerStop));
 }
 
-void NodePanelController::onSetting(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onSetting(Rml::Event& event, const int rowNumber) {
     if (!FieldCommit::isCommit(event))
         return;
-    const std::size_t setting = settingArgument(arguments, "nodePanelSetting");
+    const std::size_t setting = settingArgument(rowNumber, "nodePanelSetting");
     const NodeSettingRow& row = app.nodeGraph.panel.settings[setting];
     if (!isSettingEvent(row, event))
         return;
@@ -431,10 +425,10 @@ void NodePanelController::onSetting(Rml::DataModelHandle, Rml::Event& event, con
     setProperty(std::move(property), std::format("setting {} {}", node, setting));
 }
 
-void NodePanelController::onStop(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onStop(Rml::Event& event, const int rowNumber, const int item) {
     if (!FieldCommit::isCommit(event))
         return;
-    const auto [setting, stop] = pairArguments(arguments, "nodePanelStop", settingNames.size());
+    const auto [setting, stop] = pairArguments(rowNumber, item, "nodePanelStop", settingNames.size());
     const NodeSettingRow& row = app.nodeGraph.panel.settings[setting];
     std::vector<float> elements = findProperty(setting).numbers;
     const std::size_t first = stop * rampStride;
@@ -445,16 +439,16 @@ void NodePanelController::onStop(Rml::DataModelHandle, Rml::Event& event, const 
     setNumbers(setting, sortedBy(elements, rampStride), std::format("stop {} {} {}", node, setting, stop));
 }
 
-void NodePanelController::onStopAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t setting = settingArgument(arguments, "nodePanelStopAdd");
+void NodePanelController::onStopAdd(const int rowNumber) {
+    const std::size_t setting = settingArgument(rowNumber, "nodePanelStopAdd");
     const std::vector<float> elements = findProperty(setting).numbers;
     if (elements.size() / rampStride >= maxRampStops)
         return;
     setNumbers(setting, withMiddle(elements, rampStride), {});
 }
 
-void NodePanelController::onStopRemove(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const auto [setting, stop] = pairArguments(arguments, "nodePanelStopRemove", settingNames.size());
+void NodePanelController::onStopRemove(const int rowNumber, const int item) {
+    const auto [setting, stop] = pairArguments(rowNumber, item, "nodePanelStopRemove", settingNames.size());
     std::vector<float> elements = findProperty(setting).numbers;
     if (elements.size() <= rampStride || (stop + 1) * rampStride > elements.size())
         return;
@@ -463,10 +457,10 @@ void NodePanelController::onStopRemove(Rml::DataModelHandle, Rml::Event&, const 
     setNumbers(setting, std::move(elements), {});
 }
 
-void NodePanelController::onPoint(Rml::DataModelHandle, Rml::Event& event, const Rml::VariantList& arguments) {
+void NodePanelController::onPoint(Rml::Event& event, const int rowNumber, const int item) {
     if (!FieldCommit::isCommit(event))
         return;
-    const auto [setting, point] = pairArguments(arguments, "nodePanelPoint", settingNames.size());
+    const auto [setting, point] = pairArguments(rowNumber, item, "nodePanelPoint", settingNames.size());
     const NodeSettingRow& row = app.nodeGraph.panel.settings[setting];
     std::vector<float> points = findProperty(setting).numbers;
     const std::size_t first = point * pointStride;
@@ -477,16 +471,16 @@ void NodePanelController::onPoint(Rml::DataModelHandle, Rml::Event& event, const
     setNumbers(setting, sortedBy(points, pointStride), std::format("point {} {} {}", node, setting, point));
 }
 
-void NodePanelController::onPointAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const std::size_t setting = settingArgument(arguments, "nodePanelPointAdd");
+void NodePanelController::onPointAdd(const int rowNumber) {
+    const std::size_t setting = settingArgument(rowNumber, "nodePanelPointAdd");
     const std::vector<float> points = findProperty(setting).numbers;
     if (points.size() / pointStride >= maxCurvePoints)
         return;
     setNumbers(setting, withMiddle(points, pointStride), {});
 }
 
-void NodePanelController::onPointRemove(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-    const auto [setting, point] = pairArguments(arguments, "nodePanelPointRemove", settingNames.size());
+void NodePanelController::onPointRemove(const int rowNumber, const int item) {
+    const auto [setting, point] = pairArguments(rowNumber, item, "nodePanelPointRemove", settingNames.size());
     std::vector<float> points = findProperty(setting).numbers;
     if (points.size() <= 2 * pointStride || (point + 1) * pointStride > points.size())
         return;

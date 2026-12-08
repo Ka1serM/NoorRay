@@ -13,6 +13,7 @@
 #include <RmlUi/Core/ElementDocument.h>
 #include <SDL3/SDL_video.h>
 
+#include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.Reconstruction/Alignment.h"
 #include "NoorRay.Reconstruction/Datasets.h"
 #include "NoorRay.Reconstruction/Source.h"
@@ -237,18 +238,18 @@ private:
             }
             constructor.Bind("recon", &state);
         });
-        model.bindEvent("reconDatasetsRoot", &ReconstructionPlugin::onDatasetsRoot, this);
-        model.bindEvent("reconRescan", &ReconstructionPlugin::onRescan, this);
-        model.bindEvent("reconDataset", &ReconstructionPlugin::onDataset, this);
-        model.bindEvent("reconOpen", &ReconstructionPlugin::onOpen, this);
-        model.bindEvent("reconLoad", &ReconstructionPlugin::onLoad, this);
-        model.bindEvent("reconMethod", &ReconstructionPlugin::onMethod, this);
-        model.bindEvent("reconTrain", &ReconstructionPlugin::onTrain, this);
-        model.bindEvent("reconRestart", &ReconstructionPlugin::onRestart, this);
-        model.bindEvent("reconView", &ReconstructionPlugin::onView, this);
-        model.bindEvent("reconAdd", &ReconstructionPlugin::onAdd, this);
-        model.bindEvent("reconLive", &ReconstructionPlugin::onLive, this);
-        model.bindEvent("reconPathTracer", &ReconstructionPlugin::onPathTracer, this);
+        model.on("reconDatasetsRoot", [this] { onDatasetsRoot(); });
+        model.on("reconRescan", [this] { onRescan(); });
+        model.on("reconDataset", [this](const int row) { onDataset(row); });
+        model.on("reconOpen", [this] { onOpen(); });
+        model.on("reconLoad", [this] { onLoad(); });
+        model.on("reconMethod", [this](const int row) { onMethod(row); });
+        model.on("reconTrain", [this] { onTrain(); });
+        model.on("reconRestart", [this] { onRestart(); });
+        model.on("reconView", [this](const int step) { onView(step); });
+        model.on("reconAdd", [this] { onAdd(); });
+        model.on("reconLive", [this] { onLive(); });
+        model.on("reconPathTracer", [this] { onPathTracer(); });
     }
 
     void scan() {
@@ -367,8 +368,8 @@ private:
         placedMesh.material = scene.addMaterial(std::move(material));
         taken.mesh.name = name;
         placedMesh.mesh = scene.addMesh(std::move(taken.mesh));
-        placedMesh.instance = scene.addInstance(
-            {.transform = transform, .mesh = placedMesh.mesh, .flags = Scene::InstanceFlags::DoubleSided, .material = placedMesh.material});
+        placedMesh.instance =
+            scene.addInstance({.transform = transform, .mesh = placedMesh.mesh, .flags = Scene::InstanceFlags::DoubleSided, .material = placedMesh.material});
         placedMesh.node = scene.addNode({std::move(name), transform, {}, placedMesh.instance});
         state.added = true;
         host->sceneChanged();
@@ -455,8 +456,7 @@ private:
         host->moveCamera(alignment.toScene(camera), Alignment::getVerticalFov(camera));
     }
 
-    void onDatasetsRoot(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconDatasetsRoot");
+    void onDatasetsRoot() {
         RmlKit::UI::FileDialog::openFolder(window ? window->getNative() : host->getWindow(), RmlKit::UI::FolderKind::Export, state.datasetsRoot,
                                            [this](const std::filesystem::path& folder) {
                                                state.datasetsRoot = folder.string();
@@ -465,31 +465,29 @@ private:
                                            });
     }
 
-    void onRescan(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconRescan");
+    void onRescan() {
         scan();
         host->redraw();
     }
 
-    void onDataset(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "reconDataset", state.datasets.size());
+    void onDataset(const int row) {
+        const std::size_t index = App::rowIndex(row, state.datasets.size(), "reconDataset");
         openFolder(std::filesystem::path(state.datasets[index].folder));
     }
 
-    void onOpen(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconOpen");
+    void onOpen() {
         RmlKit::UI::FileDialog::openFolder(window ? window->getNative() : host->getWindow(), RmlKit::UI::FolderKind::Export, state.folder,
                                            [this](const std::filesystem::path& folder) { openFolder(folder); });
     }
 
-    void onLoad(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+    void onLoad() {
         if (state.folder.empty())
             return;
         openFolder(std::filesystem::path(state.folder));
     }
 
-    void onMethod(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        const std::size_t index = RmlKit::UI::Model::indexArgument(arguments, "reconMethod", state.methods.size());
+    void onMethod(const int row) {
+        const std::size_t index = App::rowIndex(row, state.methods.size(), "reconMethod");
         state.method = state.methods[index].id;
         trainer.setMethod(state.method, std::max(state.iterations, 1));
         history.clear();
@@ -504,38 +502,27 @@ private:
             history.show(*shownDocument);
     }
 
-    void onTrain(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconTrain");
+    void onTrain() {
         trainer.setTraining(!state.training);
         host->redraw();
     }
 
-    void onRestart(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconRestart");
+    void onRestart() {
         trainer.setMethod(state.method, std::max(state.iterations, 1));
         host->redraw();
     }
 
-    void onView(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        if (arguments.size() != 1)
-            return;
+    void onView(const int step) {
         if (shown && !viewing)
             showPreview();
-        moveToView(state.view + arguments[0].Get<int>());
+        moveToView(state.view + step);
     }
 
-    void onAdd(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconAdd");
-        requestAdd();
-    }
+    void onAdd() { requestAdd(); }
 
-    void onLive(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconLive");
-        host->redraw();
-    }
+    void onLive() { host->redraw(); }
 
-    void onPathTracer(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
-        RmlKit::UI::Model::requireNoArguments(arguments, "reconPathTracer");
+    void onPathTracer() {
         if (!shown)
             return;
         if (viewing)

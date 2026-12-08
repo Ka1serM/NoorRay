@@ -21,7 +21,7 @@
                 <button class="button ghost small node-tool" data-class-disabled="!nodeGraph.canUndo" tooltip="Undo" hotkey="Ctrl+Z" data-event-click="nodeGraphUndo()"><svg src="/UI/Icons/undo.svg"/></button>
                 <button class="button ghost small node-tool" data-class-disabled="!nodeGraph.canRedo" tooltip="Redo" hotkey="Ctrl+Shift+Z" data-event-click="nodeGraphRedo()"><svg src="/UI/Icons/redo.svg"/></button>
                 <button class="button ghost small node-tool" tooltip="Frame all nodes" hotkey="Home" data-event-click="nodeGraphFrame()"><svg src="/UI/Icons/frame.svg"/></button>
-                <button class="button ghost small node-tool" tooltip="Show the node tree of the world" data-event-click="nodeGraphWorld()"><svg src="/UI/RmlKit/Icons/icon-globe.svg"/><span>World</span></button>
+                <btn variant="ghost" size="small" class="node-tool" icon="globe" tooltip="Show the node tree of the world" data-event-click="nodeGraphWorld()">World</btn>
             </div>
             <template src="rmlkit-window-buttons-end"/>
         </div>
@@ -54,7 +54,7 @@
                     <div class="popover menu open node-menu" data-if="nodeGraph.menu.open" data-style-left="nodeGraph.menu.x + 'dp'" data-style-top="nodeGraph.menu.y + 'dp'">
                         <div class="node-menu-head">
                             <button class="icon-button node-menu-back" data-if="nodeGraph.menu.category != '' &amp;&amp; nodeGraph.menu.search == ''" tooltip="Show all categories" data-event-click="nodeMenuBack()"><svg src="/UI/Icons/back-small.svg"/></button>
-                            <div class="input node-menu-field"><svg class="node-menu-icon" src="/UI/RmlKit/Icons/icon-search.svg"/><input class="input-field node-menu-search" type="text" placeholder="Search nodes" data-value="nodeGraph.menu.search" data-event-change="nodeMenuSearch()"/></div>
+                            <div class="input node-menu-field"><icon class="node-menu-icon" name="search"/><input class="input-field node-menu-search" type="text" placeholder="Search nodes" data-value="nodeGraph.menu.search" data-event-change="nodeMenuSearch()"/></div>
                         </div>
                         <p class="node-menu-title small text-muted" data-if="nodeGraph.menu.category != '' &amp;&amp; nodeGraph.menu.search == ''">{{ nodeGraph.menu.category }}</p>
                         <div class="node-menu-list">
@@ -64,7 +64,7 @@
                     </div>
                 </nodegraph>
                 <p class="node-empty small text-muted" data-if="!nodeGraph.hasOwner">Select a material or a light, or show the world.</p>
-                <div class="node-empty use-nodes small text-muted" data-if="nodeGraph.hasOwner &amp;&amp; !nodeGraph.hasTree"><p>{{ nodeGraph.owner }} has no node tree.</p><button class="button small" tooltip="Give it the default node tree" data-event-click="nodeGraphUseNodes()"><span>Use Nodes</span></button></div>
+                <div class="node-empty use-nodes small text-muted" data-if="nodeGraph.hasOwner &amp;&amp; !nodeGraph.hasTree"><p>{{ nodeGraph.owner }} has no node tree.</p><btn size="small" tooltip="Give it the default node tree" data-event-click="nodeGraphUseNodes()">Use Nodes</btn></div>
                 <div class="node-status" data-class-error="nodeGraph.error != ''" data-class-warning="nodeGraph.error == '' &amp;&amp; nodeGraph.warnings.size &gt; 0">
                     <span class="node-status-text clip" data-if="nodeGraph.error != ''">{{ nodeGraph.error }}</span>
                     <span class="node-status-text clip" data-if="nodeGraph.error == '' &amp;&amp; nodeGraph.warnings.size &gt; 0">{{ nodeGraph.warnings.size == 1 ? nodeGraph.warnings[0] : nodeGraph.warnings[0] + ' (' + nodeGraph.warnings.size + ' warnings)' }}</span>
@@ -86,8 +86,8 @@
                         <p class="type-label small" data-if="setting.editor != 'toggle'">{{ setting.label }}</p>
                         <select class="input" data-if="setting.editor == 'enum' || setting.editor == 'image'" data-value="setting.text" data-event-change="nodePanelSetting(p)"><option data-for="option : setting.options" data-attr-value="option.value">{{ option.name }}</option></select>
                         <div class="input" data-if="setting.editor == 'text'"><input class="input-field" type="text" data-value="setting.text" data-event-change="nodePanelSetting(p)"/></div>
-                        <div class="input num" data-if="setting.editor == 'number'" step="0.01" speed="0.005"><input class="input-field" type="text" data-value="setting.number" data-event-change="nodePanelSetting(p)"/><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div>
-                        <div class="input num" data-if="setting.editor == 'integer'" step="1" speed="0.1" integer><input class="input-field" type="text" data-value="setting.number" data-event-change="nodePanelSetting(p)"/><div class="num-spin"><div class="num-up"><svg src="/UI/RmlKit/Icons/icon-chevron-up.svg"/></div><div class="num-down"><svg src="/UI/RmlKit/Icons/icon-chevron-down.svg"/></div></div></div>
+                        <div class="input num" data-if="setting.editor == 'number'" step="0.01" speed="0.005"><input class="input-field" type="text" data-value="setting.number" data-event-change="nodePanelSetting(p)"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div>
+                        <div class="input num" data-if="setting.editor == 'integer'" step="1" speed="0.1" integer><input class="input-field" type="text" data-value="setting.number" data-event-change="nodePanelSetting(p)"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div>
                         <label class="toggle" data-if="setting.editor == 'toggle'"><input type="checkbox" data-checked="setting.checked" data-event-change="nodePanelSetting(p)"/><span class="toggle-knob"></span><span class="clip">{{ setting.label }}</span></label>
                         <div class="node-ramp" data-if="setting.editor == 'ramp'">
                             <div class="node-ramp-bar" data-style-decorator="setting.gradient"></div>
@@ -95,18 +95,18 @@
                                 <div class="node-swatch" data-class-open="nodeGraph.panel.pickerSetting == p &amp;&amp; nodeGraph.panel.pickerStop == k" data-style-background-color="stop.swatch" tooltip="Pick the colour of the stop" data-event-click="nodePanelStopPick(p, k)"></div>
                                 <div class="input num" step="0.01" speed="0.002" min="0" max="1" tooltip="Position"><span class="node-num-label">Pos</span><input class="input-field" type="text" data-value="stop.position" data-event-change="nodePanelStop(p, k)"/></div>
                                 <div class="input num" step="0.01" speed="0.005" min="0" max="1" tooltip="Alpha"><span class="node-num-label">A</span><input class="input-field" type="text" data-value="stop.alpha" data-event-change="nodePanelStop(p, k)"/></div>
-                                <button class="icon-button node-row-remove" data-if="setting.stops.size &gt; 1" tooltip="Remove the stop" data-event-click="nodePanelStopRemove(p, k)"><svg src="/UI/RmlKit/Icons/icon-x.svg"/></button>
+                                <icon-btn class="node-row-remove" icon="x" data-if="setting.stops.size &gt; 1" tooltip="Remove the stop" data-event-click="nodePanelStopRemove(p, k)"/>
                             </div>
                             <color-picker data-if="nodeGraph.panel.pickerSetting == p" data-value="nodeGraph.panel.pickerColor" data-event-change="nodePanelColor()"></color-picker>
-                            <button class="button small node-row-add" tooltip="Add a stop in the widest gap" data-event-click="nodePanelStopAdd(p)"><svg src="/UI/RmlKit/Icons/icon-plus.svg"/><span>Add stop</span></button>
+                            <btn size="small" class="node-row-add" icon="plus" tooltip="Add a stop in the widest gap" data-event-click="nodePanelStopAdd(p)">Add stop</btn>
                         </div>
                         <div class="node-curve" data-if="setting.editor == 'curve'">
                             <div class="node-curve-point" data-for="point, k : setting.points">
                                 <div class="input num" step="0.01" speed="0.005"><span class="node-num-label">X</span><input class="input-field" type="text" data-value="point.x" data-event-change="nodePanelPoint(p, k)"/></div>
                                 <div class="input num" step="0.01" speed="0.005"><span class="node-num-label">Y</span><input class="input-field" type="text" data-value="point.y" data-event-change="nodePanelPoint(p, k)"/></div>
-                                <button class="icon-button node-row-remove" data-if="setting.points.size &gt; 2" tooltip="Remove the point" data-event-click="nodePanelPointRemove(p, k)"><svg src="/UI/RmlKit/Icons/icon-x.svg"/></button>
+                                <icon-btn class="node-row-remove" icon="x" data-if="setting.points.size &gt; 2" tooltip="Remove the point" data-event-click="nodePanelPointRemove(p, k)"/>
                             </div>
-                            <button class="button small node-row-add" tooltip="Add a point in the widest gap" data-event-click="nodePanelPointAdd(p)"><svg src="/UI/RmlKit/Icons/icon-plus.svg"/><span>Add point</span></button>
+                            <btn size="small" class="node-row-add" icon="plus" tooltip="Add a point in the widest gap" data-event-click="nodePanelPointAdd(p)">Add point</btn>
                         </div>
                     </div>
                     <p class="node-pane-section body-strong" data-if="nodeGraph.panel.inputs.size &gt; 0">Inputs</p>
@@ -116,7 +116,7 @@
                             <span class="node-pane-name clip">{{ socket.name }}</span>
                             <div class="input num" data-if="socket.editor == 'number'" step="0.01" speed="0.005"><input class="input-field" type="text" data-value="socket.x" data-event-change="nodePanelValue(s)"/></div>
                             <div class="input num" data-if="socket.editor == 'integer'" step="1" speed="0.1" integer><input class="input-field" type="text" data-value="socket.x" data-event-change="nodePanelValue(s)"/></div>
-                            <label class="toggle" data-if="socket.editor == 'toggle'"><input type="checkbox" data-checked="socket.checked" data-event-change="nodePanelValue(s)"/><span class="toggle-knob"></span></label>
+                            <switch data-if="socket.editor == 'toggle'" data-checked="socket.checked" data-event-change="nodePanelValue(s)"/>
                             <div class="node-swatch wide" data-if="socket.editor == 'color'" data-class-open="nodeGraph.panel.pickerInput == s" data-style-background-color="socket.editor == 'color' ? socket.swatch : 'transparent'" tooltip="Pick a colour" data-event-click="nodePanelPick(s)"></div>
                             <span class="node-text clip" data-if="socket.editor == 'text'">{{ socket.text }}</span>
                         </div>

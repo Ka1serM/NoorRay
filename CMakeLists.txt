@@ -18,15 +18,15 @@ foreach(platform Windows Linux Web)
         set(PLATFORM_${platform_name} OFF)
     endif()
 endforeach()
+option(NOORRAY_BUILD_APP "Build NoorRay.App" ON)
 option(NOORRAY_BUILD_PYTHON "Build NoorRay.Python and the Blender addon" ON)
 if(PLATFORM_WEB)
     set(NOORRAY_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
 endif()
-#! The Python module is a shared object, so every static library that it links must be position-independent, the NoorRHI of RmlKit too.
+#! The Python module is a shared object, so every static library that it links, RmlKit's NoorRHI too, must be position-independent.
 if(NOORRAY_BUILD_PYTHON)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
-option(NOORRAY_BUILD_APP "Build NoorRay.App" ON)
 #! RmlKit installs the Emscripten of a web build before project(), and project() adds RmlKit with its NoorRHI.
 if(NOORRAY_BUILD_APP)
     include(external/RmlKit/cmake/RmlKit.cmake)

@@ -2,18 +2,18 @@
 
 typealias Arguments = Rasterizing::Arguments;
 
-struct Texture {
+struct TexelBuffer {
     Ptr<float> texels;
     int2 size;
 };
 
-float3 fetch(Texture texture, int2 texel) {
+float3 fetch(TexelBuffer texture, int2 texel) {
     const uint index = (texel.y * texture.size.x + texel.x) * 3;
     return float3(texture.texels[index], texture.texels[index + 1], texture.texels[index + 2]);
 }
 
 [Differentiable]
-float3 sampleBilinear(no_diff Texture texture, float2 uv) {
+float3 sampleBilinear(no_diff TexelBuffer texture, float2 uv) {
     const float2 texel = (uv - no_diff floor(uv)) * float2(texture.size) - 0.5;
     const float2 base = no_diff floor(texel);
     const float2 weight = texel - base;
@@ -45,7 +45,7 @@ float2 getBarycentrics(float4 p0, float4 p1, float4 p2, no_diff float2 pixel) {
 }
 
 [Differentiable]
-float3 shade(float2 barycentrics, no_diff float2 uv0, no_diff float2 uv1, no_diff float2 uv2, no_diff Texture texture) {
+float3 shade(float2 barycentrics, no_diff float2 uv0, no_diff float2 uv1, no_diff float2 uv2, no_diff TexelBuffer texture) {
     const float2 uv = barycentrics.x * uv0 + barycentrics.y * uv1 + (1.0 - barycentrics.x - barycentrics.y) * uv2;
     return sampleBilinear(texture, uv);
 }
@@ -72,7 +72,7 @@ uint3 getTriangle(Arguments arguments, uint triangle) {
     return uint3(arguments.triangles[triangle * 3], arguments.triangles[triangle * 3 + 1], arguments.triangles[triangle * 3 + 2]);
 }
 
-Texture getTexture(Arguments arguments) {
+TexelBuffer getTexture(Arguments arguments) {
     return {arguments.texture, int2(arguments.textureWidth, arguments.textureHeight)};
 }
 

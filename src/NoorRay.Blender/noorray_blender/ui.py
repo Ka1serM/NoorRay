@@ -411,7 +411,8 @@ replaced_panels = {"DATA_PT_light", "DATA_PT_spot", "OBJECT_PT_visibility"}
 
 
 #! Built-in panels that Blender shows only for EEVEE, but whose settings NoorRay renders.
-added_panels = {"DATA_PT_camera_dof", "DATA_PT_camera_dof_aperture", "MATERIAL_PT_preview"}
+added_panels = {"DATA_PT_camera_dof", "DATA_PT_camera_dof_aperture", "MATERIAL_PT_preview", "EEVEE_MATERIAL_PT_context_material", "EEVEE_MATERIAL_PT_surface",
+                "EEVEE_MATERIAL_PT_volume", "EEVEE_MATERIAL_PT_displacement"}
 
 
 #! The built-in panels that list BLENDER_RENDER work for every engine; NODE_DATA_PT_light shares the engine set of DATA_PT_light, so sets are compared.

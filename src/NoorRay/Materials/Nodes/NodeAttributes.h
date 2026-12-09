@@ -31,12 +31,12 @@ struct UvStream {
 //! The named stream of each UV set; set 0 is always the render UV map.
 using UvStreams = std::array<std::optional<UvStream>, Scene::maxUvSets>;
 
-//! Gives each stream the same UV set in every material where that is free, so that the materials of one mesh agree.
+//! Gives each stream its own UV set across the scene, so that the materials of one mesh agree.
 class UvStreamTable {
 public:
     //! The set of the stream in streams, or none when all sets hold other streams; the shaded sets come first, because a graph reads the others slower.
     std::optional<std::size_t> assign(UvStreams& streams, const UvStream& stream) {
-        const std::size_t preferred = preferences.try_emplace(stream, 1 + preferences.size() % (Scene::shadedUvSets - 1)).first->second;
+        const std::size_t preferred = preference(stream);
         const auto take = [&](const std::size_t set) {
             if (streams[set] && streams[set] != stream)
                 return false;
@@ -45,18 +45,37 @@ public:
         };
         if (take(preferred))
             return preferred;
-        for (std::size_t offset = 0; offset < Scene::maxUvSets - 1; ++offset) {
-            const std::size_t set = offset < Scene::shadedUvSets - 1 ? 1 + (preferred - 1 + offset) % (Scene::shadedUvSets - 1) : offset + 1;
+        for (std::size_t set = 1; set < Scene::maxUvSets; ++set)
             if (take(set))
                 return set;
-        }
         return std::nullopt;
     }
-    //! Makes set the first choice of the stream, as an earlier compile chose it.
-    void prefer(const UvStream& stream, const std::size_t set) { preferences.insert_or_assign(stream, set); }
+    //! Makes set the first choice of the stream, as an earlier compile chose it, unless another stream has it.
+    void prefer(const UvStream& stream, const std::size_t set) {
+        if (set == 0 || set >= Scene::maxUvSets || claimed[set] || preferences.contains(stream))
+            return;
+        preferences.emplace(stream, set);
+        claimed[set] = true;
+    }
 
 private:
+    //! The first set that no other stream prefers, so that the materials of one mesh never share a set while the scene has fewer streams than sets.
+    std::size_t preference(const UvStream& stream) {
+        if (const auto found = preferences.find(stream); found != preferences.end())
+            return found->second;
+        std::size_t set = 1;
+        while (set < Scene::maxUvSets && claimed[set])
+            ++set;
+        if (set == Scene::maxUvSets)
+            set = 1 + preferences.size() % (Scene::maxUvSets - 1);
+        else
+            claimed[set] = true;
+        preferences.emplace(stream, set);
+        return set;
+    }
+
     std::map<UvStream, std::size_t> preferences;
+    std::array<bool, Scene::maxUvSets> claimed{};
 };
 
 enum class AttributeScope : std::uint8_t { Object, Instancer, ViewLayer };

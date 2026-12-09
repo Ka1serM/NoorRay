@@ -77,7 +77,9 @@ struct PrincipledBsdf {
     float baseRoughness;
     float coatRoughness;
     float sheenRoughness;
-    float sheenNormalization;
+    //! The LTC of the sheen lobe at the view.
+    float sheenA;
+    float sheenB;
     float coatEta;
     float specularEta;
     float specularF0;
@@ -102,7 +104,7 @@ struct PrincipledBsdf {
 
     Frame coatFrame() { return makeFrame(coatNormal); }
     Frame diffuseFrame() { return diffuseInFrame ? frame : makeFrame(diffuseNormal); }
-    Frame sheenFrame() { return makeFrame(sheenNormal); }
+    Frame sheenFrame() { return makeSheenFrame(sheenNormal, o); }
 
     float4 specularFresnel(float cosine) {
         float4 result;
@@ -237,8 +239,8 @@ struct PrincipledBsdf {
             const float3 si = sheenFrame().toLocal(wi);
             if (si.z <= 0.0)
                 return float4(0.0, 0.0, 0.0, 0.0);
-            pdf = cosineHemispherePdf(si.z);
-            return float4(1.0, 1.0, 1.0, 1.0) * charlieSheen(sheenFrame().toLocal(o), si, sheenRoughness) * sheenNormalization;
+            pdf = sheenDensity(sheenA, sheenB, si);
+            return float4(pdf, pdf, pdf, pdf);
         }
         case lobeCoat: {
             const float3 ci = coatFrame().toLocal(wi);
@@ -396,7 +398,7 @@ struct PrincipledBsdf {
         switch (lobe) {
         case lobeSheen: {
             //! Cycles' diffuse and sheen sampling drops a direction on the wrong side of Ng, though their evaluation takes it.
-            const float3 direction = sheenFrame().toWorld(sampleCosineHemisphere(u.xy));
+            const float3 direction = sheenFrame().toWorld(sampleSheen(sheenA, sheenB, u.xy));
             return dot(geometricNormal, direction) > 0.0 ? unevaluatedSample(direction, bsdfFlagGlossy) : invalidSample();
         }
         case lobeDiffuse: {
@@ -575,10 +577,13 @@ PrincipledBsdf makePrincipled(BsdfInputs inputs, float3 view, float3 geometricNo
 
     const float3 lo = bsdf.frame.toLocal(view);
     const float cosO = max(lo.z, 1e-4);
-    const float sheenAlbedoValue = sheenAlbedo(max(bsdf.sheenFrame().toLocal(view).z, 1e-4), bsdf.sheenRoughness);
-    bsdf.sheenNormalization = 1.0 / max(sheenAlbedoValue, 1.0);
-    const float sheenEnergy = sheenWeight * min(sheenAlbedoValue, 1.0);
-    float4 sheenColor = saturate(wavelengths.upsample(saturate(inputs.sheenTint.xyz))) * sheenWeight;
+    //! As Cycles, the lobe has the albedo of the LTC at the view, and an invalid LTC skips it.
+    const SheenLtc ltc = lut.sheen(clamp(bsdf.sheenRoughness, 1e-3, 1.0), dot(bsdf.sheenNormal, view));
+    bsdf.sheenA = ltc.a;
+    bsdf.sheenB = ltc.b;
+    const float sheenAlbedoValue = abs(ltc.a) < 1e-5 || ltc.albedo < 1e-5 ? 0.0 : ltc.albedo;
+    const float sheenEnergy = sheenWeight * sheenAlbedoValue;
+    float4 sheenColor = saturate(wavelengths.upsample(saturate(inputs.sheenTint.xyz))) * sheenEnergy;
     float4 below = float4(1.0, 1.0, 1.0, 1.0) * saturate(1.0 - sheenEnergy * maxComponent(saturate(inputs.sheenTint.xyz)));
 
     const float coatCos = max(bsdf.coatO.z, 1e-4);
@@ -624,11 +629,11 @@ PrincipledBsdf makePrincipled(BsdfInputs inputs, float3 view, float3 geometricNo
     bsdf.lobeWeights[lobeDiffuse] = diffuseWeights;
 
     const float4 metalEstimate = bsdf.metalFresnel(cosO);
-    bsdf.diffuseAlbedoEstimate = sheenColor * min(sheenAlbedoValue, 1.0) + diffuseWeights;
-    bsdf.albedoEstimate = sheenColor * min(sheenAlbedoValue, 1.0) + coatWeights * coatEnergy + metalWeights * metalEstimate + glassWeights * bsdf.baseColor +
+    bsdf.diffuseAlbedoEstimate = sheenColor + diffuseWeights;
+    bsdf.albedoEstimate = sheenColor + coatWeights * coatEnergy + metalWeights * metalEstimate + glassWeights * bsdf.baseColor +
                           specularWeights * specularEnergy + diffuseWeights;
     float estimates[lobeCount];
-    estimates[lobeSheen] = dot(sheenColor, float4(0.25)) * min(sheenAlbedoValue, 1.0);
+    estimates[lobeSheen] = dot(sheenColor, float4(0.25));
     estimates[lobeCoat] = dot(coatWeights, float4(0.25)) * coatEnergy;
     estimates[lobeMetal] = dot(metalWeights * metalEstimate, float4(0.25));
     estimates[lobeGlass] = dot(glassWeights, float4(0.25));

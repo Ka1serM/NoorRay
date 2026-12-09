@@ -46,7 +46,8 @@ void shadeRasterPath(WavefrontFrame frame, uint parity, uint slot) {
 
     const PackedClosure closure = frame.pool.closures[slot];
     if (hasAlphaTest && path.hasFlag(pathFlagAlphaCandidate) && !passesOpacity(frame, path, closureOpacity(closure), 2)) {
-        addRadiance(frame, path, wavelengths, path.throughput * wavelengths.upsample(backgroundRadiance(scene, path.direction)));
+        const float4 background = wavelengths.upsample(backgroundRadiance(scene, path.direction));
+        addRadiance(frame, path, wavelengths, path.throughput * (background + emittedRadiance(unpackClosure(closure), wavelengths)));
         endRasterPath(frame, slot, path);
         return;
     }

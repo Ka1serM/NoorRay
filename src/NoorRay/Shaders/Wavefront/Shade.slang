@@ -145,25 +145,25 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     const PackedClosure closure = frame.pool.closures[slot];
     const float3 view = -path.direction;
 
+    //! A partly transparent hit adds its emission every time; a closure without a BSDF lets the rest through, the others pass by a random choice.
+    bool passes = false;
+    float transmitted = 1.0;
     if (hasAlphaTest && path.hasFlag(pathFlagAlphaCandidate)) {
         path.setFlag(pathFlagAlphaCandidate, false);
-        if (!passesOpacity(frame, path, closureOpacity(closure), opacitySalt(frame.pool, slot))) {
-            recordTransparentBounce(frame.pool, slot);
-            path.origin = offsetAlong(position, surface.worldNormal, path.direction);
-            path.cone = cone;
-            storePath(frame.pool, slot, path);
-            pushActive(frame, parity, slot);
-            return;
-        }
-        if (E.film())
+        const float opacity = closureOpacity(closure);
+        const bool scatters = any(unpackRgb9e5(closure.film.z) > 0.0);
+        passes = scatters ? !passesOpacity(frame, path, opacity, opacitySalt(frame.pool, slot)) : true;
+        if (E.film() && !passes)
             writeFogOpacity(frame, scene, path, slot, hit.t);
+        if (!scatters)
+            transmitted = 1.0 - opacity;
     }
 
     const bool updates = path.hasFlag(pathFlagCacheUpdate);
-    if (updates)
+    if (updates && !passes)
         applyRadianceCachePending(frame.cache, slot);
     //! Events without a film hold out the camera hits only.
-    if (isHoldout(closure, surface.instanceFlags) && (E.film() || path.depth() == 0)) {
+    if (!passes && isHoldout(closure, surface.instanceFlags) && (E.film() || path.depth() == 0)) {
         E.holdout(frame, slot, path, view, cameraRayDistance(frame, path, slot, hit.t), hit.instance);
         if (updates)
             stopRadianceCacheUpdate(frame.cache, slot);
@@ -171,7 +171,8 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
         pushFree(frame, slot);
         return;
     }
-    E.reach(frame, slot, path, surface, hit);
+    if (!passes)
+        E.reach(frame, slot, path, surface, hit);
     const BsdfInputs inputs = blurGlossy(frame, unpackClosure(closure), frame.pool.minRayPdf[slot]);
     float4 emission = emittedRadiance(inputs, wavelengths);
     float emissionWeight = 1.0;
@@ -185,6 +186,17 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
         }
     } else
         emission = float4(0.0, 0.0, 0.0, 0.0);
+    if (passes) {
+        if (any(emission > 0.0))
+            E.vertex(frame, slot, path, surface, hit, closure, wavelengths, emission, emissionWeight, emissionPdf, float4(0.0, 0.0, 0.0, 0.0), true);
+        path.throughput *= transmitted;
+        recordTransparentBounce(frame.pool, slot);
+        path.origin = offsetAlong(position, surface.worldNormal, path.direction);
+        path.cone = cone;
+        storePath(frame.pool, slot, path);
+        pushActive(frame, parity, slot);
+        return;
+    }
     const float4 emitted = emission * emissionWeight;
     bool ends = path.hasFlag(pathFlagFinalRay) || reachedKindBounces(frame, loadLightPath(frame.pool, slot));
     //! The cache holds the light that leaves the vertex without its emission, so the path ends there.

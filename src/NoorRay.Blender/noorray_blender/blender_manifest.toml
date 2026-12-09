@@ -1,12 +1,12 @@
 schema_version = "1.0.0"
 
 id = "noorray_blender"
-version = "0.1.3"
+version = "0.1.4"
 name = "NoorRay"
 tagline = "The NoorRay spectral path tracer as a render engine"
 maintainer = "Marcel K."
 type = "add-on"
-website = "https://noorray.marcelk.dev/blender/"
+website = "https://noorray.marcelk.dev/"
 tags = ["Render"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]

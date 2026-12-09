@@ -99,6 +99,10 @@ struct PackedClosure {
 static const uint textureChannelAssociated = 4u;
 //! The bit of MaterialTextureRecord::channel that marks sRGB-encoded texels of a UNORM image, which a lookup decodes after the filter.
 static const uint textureChannelSrgb = 8u;
+//! The bit of MaterialTextureRecord::channel that marks a one-channel image, whose lookup repeats red in green and blue, as Blender loads BC4.
+static const uint textureChannelGray = 16u;
+//! The bit of MaterialTextureRecord::channel that marks a two-channel image, whose lookup puts the normal z in blue, as Blender loads BC5.
+static const uint textureChannelNormalZ = 32u;
 
 //! One texture of a material slot: texture and sampler handle, UV set, channel of a scalar slot, and the UV transform rows (xyz).
 struct MaterialTextureRecord {

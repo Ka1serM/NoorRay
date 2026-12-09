@@ -199,13 +199,34 @@ def view_layer_attribute(depsgraph, name):
     return lookup(layer, name) or lookup(depsgraph.scene_eval, name) or lookup(depsgraph.scene_eval.world, name) or (0.0,) * 4
 
 
+#! The field and width of each attribute type an instance can carry.
+INSTANCE_FIELDS = {"FLOAT": ("value", 1), "INT": ("value", 1), "INT8": ("value", 1), "BOOLEAN": ("value", 1),
+                   "FLOAT2": ("vector", 2), "INT32_2D": ("value", 2), "FLOAT_VECTOR": ("vector", 3),
+                   "FLOAT_COLOR": ("color", 4), "BYTE_COLOR": ("color", 4), "QUATERNION": ("value", 4)}
+GEOMETRY_TYPES = {"MESH", "CURVES", "POINTCLOUD", "VOLUME", "GREASEPENCIL", "CURVE", "SURFACE", "FONT"}
+
+
 #! The values of an attribute of each instance that geometry nodes make, or None.
 def instance_attribute(parent, name):
-    #! The geometry set owns the point cloud, so it must live until the values are read.
-    geometry = parent.evaluated_geometry() if hasattr(parent, "evaluated_geometry") else None
-    points = geometry.instances_pointcloud() if geometry else None
-    attribute = points.attributes.get(name) if points else None
-    if attribute is None:
+    if parent.type not in GEOMETRY_TYPES or not hasattr(parent, "evaluated_geometry"):
         return None
-    field = "color" if "COLOR" in attribute.data_type else "vector" if "VECTOR" in attribute.data_type or attribute.data_type == "FLOAT2" else "value"
-    return [rgba(getattr(item, field)) or (0.0,) * 4 for item in attribute.data]
+    try:
+        #! The geometry set owns the point cloud, so it must live until the values are read.
+        geometry = parent.evaluated_geometry()
+        points = geometry.instances_pointcloud() if geometry else None
+        attribute = points.attributes.get(name) if points else None
+        field, width = INSTANCE_FIELDS.get(attribute.data_type, (None, 0)) if attribute else (None, 0)
+        if not field:
+            return None
+        values = np.empty(len(attribute.data) * width, dtype=np.float32)
+        attribute.data.foreach_get(field, values)
+    except (TypeError, ReferenceError, RuntimeError):
+        return None
+    values = values.reshape(-1, width)
+    if width == 1:
+        return np.concatenate((np.repeat(values, 3, axis=1), np.ones_like(values)), axis=1).tolist()
+    padded = np.zeros((len(values), 4), dtype=np.float32)
+    padded[:, :width] = values
+    if width < 4:
+        padded[:, 3] = 1.0
+    return padded.tolist()

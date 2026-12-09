@@ -8,6 +8,7 @@
 #include "NoorRHI/Commands/CommandList.h"
 #include "NoorRHI/Device/Device.h"
 #include "NoorRHI/Resources/Buffer.h"
+#include "NoorRay/Shaders/Materials/MaterialRecords.h"
 #include "NoorRay/Shaders/Materials/TextureRecords.h"
 #include "NoorRayShadersVariants.h"
 
@@ -71,6 +72,12 @@ static_assert(Shaders::texelCurveSize == Scene::conversionCurveSize && Shaders::
 bool hasNoAlpha(const NoorRHI::ImageFormat format) {
     using enum NoorRHI::ImageFormat;
     return format == Bc4Unorm || format == Bc5Unorm || format == Bc6hUfloat || format == Bc6hSfloat;
+}
+
+std::uint32_t channelFillOf(const NoorRHI::ImageFormat format) {
+    if (format == NoorRHI::ImageFormat::Bc4Unorm)
+        return Shaders::textureChannelGray;
+    return format == NoorRHI::ImageFormat::Bc5Unorm ? Shaders::textureChannelNormalZ : 0u;
 }
 
 std::size_t getSamplerIndex(const Scene::TextureWrap wrap, const Scene::TextureFilter filter) {
@@ -240,6 +247,10 @@ std::expected<void, Core::Error> TextureTable::update(NoorRHI::Device& device, c
             srgb.insert(key);
         else
             srgb.erase(key);
+        if (const std::uint32_t fill = channelFillOf(texture.format); fill != 0)
+            channelFills.insert_or_assign(key, fill);
+        else
+            channelFills.erase(key);
         const std::byte* bytes = texture.data.empty() ? nullptr : texture.data.data();
         if (const auto found = images.find(key); found != images.end()) {
             if (bytes)
@@ -279,6 +290,7 @@ std::expected<void, Core::Error> TextureTable::update(NoorRHI::Device& device, c
     std::erase_if(sources, [&](const auto& entry) { return !live.contains(entry.first); });
     std::erase_if(opaque, [&](const std::uint64_t key) { return !live.contains(key); });
     std::erase_if(srgb, [&](const std::uint64_t key) { return !live.contains(key); });
+    std::erase_if(channelFills, [&](const auto& entry) { return !live.contains(entry.first); });
     return {};
 }
 
@@ -327,6 +339,11 @@ std::expected<NoorRHI::Image, Core::Error> TextureTable::makeImage(NoorRHI::Devi
     if (auto waited = Core::check(device.wait(*token)); !waited)
         return std::unexpected(std::move(waited.error()));
     return kept;
+}
+
+std::uint32_t TextureTable::getChannelFill(const Scene::TextureHandle handle) const {
+    const auto found = channelFills.find(getKey(handle));
+    return found != channelFills.end() ? found->second : 0u;
 }
 
 NoorRHI::TextureHandle TextureTable::getTexture(const Scene::TextureHandle handle) const {

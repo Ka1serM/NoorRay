@@ -159,7 +159,11 @@ ShadingContext alphaTestContext(ShadingContext context) {
 //! The material of a hit without a graph for its material kernel; the opacity is 1 without alpha test.
 PackedClosure fixedClosure(SceneRecord scene, ShadingContext context, uint materialIndex) {
     const MaterialRecord material = scene.materials[materialIndex];
-    return packClosure(fixedMaterial(material, context), (material.flags & materialFlagAlphaTest) != 0 ? fixedOpacity(material, alphaTestContext(context)) : 1.0);
+    const float opacity = (material.flags & materialFlagAlphaTest) != 0 ? fixedOpacity(material, alphaTestContext(context)) : 1.0;
+    //! Shade adds the emission of a partly transparent hit every time, so the alpha scales it here.
+    BsdfInputs inputs = fixedMaterial(material, context);
+    inputs.emission.xyz *= opacity;
+    return packClosure(inputs, opacity);
 }
 
 //! The material of a hit with a graph for the material kernel of the graph; its transparency comes from the same run, so an alpha-tested graph is unfiltered.

@@ -24,20 +24,31 @@ import Materials.Graph;
 import Common.RayCone;
 import Wavefront.PathEvents;
 
-//! Accepts opaque-material triangles of non-opaque meshes, and alpha-tested ones that the random choice of the hit finds opaque.
+//! Accepts opaque-material triangles of non-opaque meshes, and alpha-tested ones that are not clear: Shade decides a partly transparent hit, so its
+//! emission adds every time instead of by chance. Opacity is that of the nearest accepted hit, which traversal commits.
 struct SurfaceFilter : IHitFilter {
     WavefrontFrame frame;
     SceneRecord scene;
     float3 direction;
     float4 rayType;
     uint seed;
+    float t;
+    float opacity;
 
     [mutating]
     HitVerdict filter(RayCandidate candidate) {
         const MaterialRecord material = scene.materials[triangleMaterial(scene, candidate.instanceId, candidate.primitiveIndex)];
-        if (!hasAlphaTest || (material.flags & materialFlagAlphaTest) == 0)
-            return HitVerdict.Accept;
-        return stopsAtAlphaHit(frame, scene, material, candidate, direction, rayType, seed) ? HitVerdict.Accept : HitVerdict.Ignore;
+        float hitOpacity = 1.0;
+        if (hasAlphaTest && (material.flags & materialFlagAlphaTest) != 0) {
+            hitOpacity = alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed);
+            if (hitOpacity <= 0.0 && (material.flags & materialFlagEmissive) == 0)
+                return HitVerdict.Ignore;
+        }
+        if (candidate.t < t) {
+            t = candidate.t;
+            opacity = hitOpacity;
+        }
+        return HitVerdict.Accept;
     }
 };
 
@@ -380,6 +391,8 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
     filter.direction = path.direction;
     filter.rayType = graphRayType(path.depth() == 0, false, lightPath);
     filter.seed = raySeed(frame, path, opacitySalt(frame.pool, slot));
+    filter.t = floatMax;
+    filter.opacity = 1.0;
     RayHit meshHit = (RayHit)0;
     RasterCoverage coverage = RasterCoverage.NeedsTrace;
     if (path.hasFlag(pathFlagRasterPrimary)) {
@@ -418,6 +431,8 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
     hit.barycentrics = found ? meshHit.barycentrics : float2(0.0, 0.0);
     path.setFlag(pathFlagAlphaCandidate, false);
     if (hasAlphaTest && coverage == RasterCoverage.Mesh && isAlphaTested(scene, hit.instance, hit.primitive))
+        path.setFlag(pathFlagAlphaCandidate, true);
+    if (hasAlphaTest && coverage == RasterCoverage.NeedsTrace && found && filter.opacity < 1.0)
         path.setFlag(pathFlagAlphaCandidate, true);
     if (hasGaussians && gaussians.cloud != invalidIndex) {
         hit.t = gaussians.t;

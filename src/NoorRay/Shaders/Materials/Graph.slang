@@ -40,6 +40,12 @@ float4 graphParameter(uint4 material, float index) {
 //! The texel of a lookup, linear and straight. All uses of an image share its texels, the stored colours scaled by alpha: a lookup divides the
 //! filtered colour by alpha where it wants the straight colour, as Cycles does, and then decodes sRGB.
 float4 decodeTexel(MaterialTextureRecord record, float4 texel) {
+    if ((record.channel & textureChannelGray) != 0)
+        texel.yz = texel.xx;
+    if ((record.channel & textureChannelNormalZ) != 0) {
+        const float2 xy = texel.xy * 2.0 - 1.0;
+        texel.z = sqrt(saturate(1.0 - dot(xy, xy))) * 0.5 + 0.5;
+    }
     if ((record.channel & textureChannelAssociated) != 0 && texel.w > 0.0)
         texel.xyz /= texel.w;
     if ((record.channel & textureChannelSrgb) == 0)
@@ -423,7 +429,7 @@ float4 maskDimensions(float4 p, uint dimensions) {
     return float4(p.x, dimensions > 1 ? p.y : 0.0, dimensions > 2 ? p.z : 0.0, dimensions > 3 ? p.w : 0.0);
 }
 
-//! Blender's Noise: coordinate vector and w; settings scale, detail, roughness, lacunarity; options distortion, normalize, dimensions, type, offset, gain.
+//! Blender's Noise: coordinate vector and w; settings scale, detail, roughness, lacunarity; options distortion, normalize, dimensions, type; shape offset, gain, 0, colors.
 [noinline]
 float4 graphNoise(float4 coordinate, float4 settings, float4 options, float4 shape) {
     const uint dimensions = uint(options.z);
@@ -441,6 +447,8 @@ float4 graphNoise(float4 coordinate, float4 settings, float4 options, float4 sha
     const float3 kind = float3(options.w, shape.x, shape.y);
     const float4 parameters = float4(settings.y, settings.z, settings.w, options.y);
     const float value = fractalNoise(p, dimensions, parameters, kind);
+    if (shape.w < 0.5)
+        return float4(value, value, value, value);
     const float green = fractalNoise(p + maskDimensions(noiseOffset(float(dimensions), dimensions), dimensions), dimensions, parameters, kind);
     const float blue = fractalNoise(p + maskDimensions(noiseOffset(float(dimensions + 1), dimensions), dimensions), dimensions, parameters, kind);
     return float4(value, green, blue, value);

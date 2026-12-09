@@ -42,6 +42,8 @@ public:
     bool isOpaque(const Scene::TextureHandle handle) const { return opaque.contains(getKey(handle)); }
     //! True when a lookup of the texture decodes sRGB-encoded texels after the filter.
     bool isSrgb(const Scene::TextureHandle handle) const { return srgb.contains(getKey(handle)); }
+    //! The textureChannel bits that fill the channels a one- or two-channel format lacks, as Blender loads it.
+    std::uint32_t getChannelFill(Scene::TextureHandle handle) const;
     NoorRHI::SamplerHandle getSampler(Scene::TextureWrap wrap, Scene::TextureFilter filter) const;
     std::size_t getByteSize() const;
 
@@ -60,6 +62,7 @@ private:
     std::shared_ptr<KeptImages> kept;
     std::unordered_set<std::uint64_t> opaque;
     std::unordered_set<std::uint64_t> srgb;
+    std::unordered_map<std::uint64_t, std::uint32_t> channelFills;
     std::array<NoorRHI::Sampler, 8> samplers;
     NoorRHI::ComputePipeline encoder;
     NoorRHI::ComputePipeline preparer;

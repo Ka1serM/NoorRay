@@ -1652,7 +1652,9 @@ GraphCompiler::Value GraphCompiler::noise(const Context& context, NodeRef node, 
     const Value settings = o.combine({in("Scale"), in("Detail"), in("Roughness"), in("Lacunarity")});
     const Value options =
         o.combine({in("Distortion"), o.c(flag(node, "normalize") ? 1.0f : 0.0f), o.c(static_cast<float>(dimensions[0] - '0')), o.c(indexOf(types, type))});
-    const Value shape = o.combine({offset ? in("Offset") : o.c(0.0f), gain ? in("Gain") : o.c(1.0f), o.c(0.0f), o.c(0.0f)});
+    //! NVIDIA inlines every call, so the two color loops go only where the color output is read.
+    const bool colors = links.isLinked(outputNamed(node, "Color"));
+    const Value shape = o.combine({offset ? in("Offset") : o.c(0.0f), gain ? in("Gain") : o.c(1.0f), o.c(0.0f), o.c(colors ? 1.0f : 0.0f)});
     const Value result = o.call(GraphFunction::Noise, {coordinate(context, node, dimensions), settings, options, shape});
     return identifier == "Fac" ? o.x(result, 3) : o.rgb(result);
 }
@@ -2099,10 +2101,11 @@ void GraphCompiler::finish(Shader shader) {
     }
     for (std::size_t field = 0; field < 12; ++field)
         builder.setOutput(static_cast<GraphOutput>(field), chosen[field]);
-    builder.setOutput(GraphOutput::Closure, o.combine({o.div(chosen[12], opacity), chosen[13]}));
+    //! Shade picks the BSDF of a partly transparent hit with the chance of its opacity; the emission is not picked, so it adds every time.
+    builder.setOutput(GraphOutput::Closure, o.combine({o.div(chosen[12], o.max(opacity, o.c(1e-6f))), chosen[13]}));
     builder.setOutput(GraphOutput::Subsurface, chosen[14]);
     builder.setOutput(GraphOutput::DiffuseColor, chosen[15]);
-    builder.setOutput(GraphOutput::Emission, shader.emission ? o.combine({o.div(*shader.emission, opacity), one}) : builder.constant(Core::float4{}));
+    builder.setOutput(GraphOutput::Emission, shader.emission ? o.combine({*shader.emission, one}) : builder.constant(Core::float4{}));
     builder.setOutput(GraphOutput::Transparency, transparency);
 }
 

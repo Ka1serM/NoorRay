@@ -20,6 +20,15 @@ static const uint dielectricDirectionalOffset = ggxAverageOffset + ggxRoughnessS
 static const uint dielectricAverageOffset = dielectricDirectionalOffset + dielectricCosineSize * dielectricRoughnessSize * dielectricF0Size;
 static const uint glassDirectionalOffset = dielectricAverageOffset + dielectricRoughnessSize * dielectricF0Size;
 static const uint glassAverageOffset = glassDirectionalOffset + glassCosineSize * glassRoughnessSize * glassIorSize;
+static const uint sheenSize = 32;
+static const uint sheenOffset = glassAverageOffset + glassRoughnessSize * glassIorSize;
+
+//! The LTC of Cycles' sheen at a view cosine: the transform a and b and the directional albedo.
+struct SheenLtc {
+    float a;
+    float b;
+    float albedo;
+};
 
 struct EnergyLut {
     Ptr<uint> tables;
@@ -79,6 +88,14 @@ struct EnergyLut {
         if (abs(eta - 1.0) < 1e-4)
             return 1.0;
         return sample2d(glassAverageOffset, glassRoughnessSize, glassIorSize, roughness, glassCoordinate(eta));
+    }
+
+    SheenLtc sheen(float roughness, float cosine) {
+        SheenLtc ltc;
+        ltc.a = sample2d(sheenOffset, sheenSize, sheenSize, cosine, roughness);
+        ltc.b = sample2d(sheenOffset + sheenSize * sheenSize, sheenSize, sheenSize, cosine, roughness) * 0.5 - 0.25;
+        ltc.albedo = sample2d(sheenOffset + 2 * sheenSize * sheenSize, sheenSize, sheenSize, cosine, roughness);
+        return ltc;
     }
 };
 

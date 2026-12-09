@@ -552,6 +552,9 @@ std::expected<bool, Core::Error> WavefrontPathTracer::prepare(const Gpu::GpuScen
     return true;
 }
 
+//! The partly transparent surfaces that a path can pass beyond its bounces.
+constexpr std::uint32_t transparentLayers = 8;
+
 std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const WavefrontSettings& settings,
                                                                       const Shaders::RasterRecord& raster, const FilmHooks& hooks) {
     const std::uint32_t pixels = targets.getPixelCount();
@@ -571,8 +574,8 @@ std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::C
     const bool regenerates = samples > capacity.paths;
     const std::uint32_t maxDepth = rasterShading ? 1u : std::max(settings.maxDepth, 1u) + (tracesFinalRay(settings) ? 1u : 0u);
     const bool tracesAlpha = key.has(LinkConstant::HasAlphaTest) && !rasterShading;
-    //! Traversal resolves the alpha-tested surfaces, so only a raster primary hit on one passes it in an iteration of its own.
-    const std::uint32_t iterations = (maxDepth + (tracesAlpha ? 1u : 0u)) * rounds;
+    //! Shade lets a path through a partly transparent surface in an iteration of its own, as many as Cycles' default transparent bounces.
+    const std::uint32_t iterations = (maxDepth + (tracesAlpha ? transparentLayers : 0u)) * rounds;
     const KernelVariants& shadeVariants = rasterShading ? Shaders::shadeRaster : Shaders::shadeSurface;
     const std::uint32_t gridThreads =
         std::min(std::max(settings.gridGroups, 1u), divideUp(capacity.paths, Shaders::wavefrontGroupSize)) * Shaders::wavefrontGroupSize;

@@ -25,17 +25,22 @@ constexpr std::uint16_t glassDirectional[] = {
 constexpr std::uint16_t glassAverage[] = {
 #include "NoorRay/Gpu/EnergyLut/GlassAverageAlbedo.inc"
 };
+//! Cycles' table_sheen_ltc (Apache-2.0): the LTC a, (b + 0.25) * 2 and the albedo, each by roughness then cosine.
+constexpr std::uint16_t sheenLtc[] = {
+#include "NoorRay/Gpu/EnergyLut/SheenLtc.inc"
+};
 
 static_assert(std::size(ggxDirectional) == 32 * 32 && std::size(ggxAverage) == 32);
 static_assert(std::size(dielectricDirectional) == 16 * 16 * 16 && std::size(dielectricAverage) == 16 * 16);
 static_assert(std::size(glassDirectional) == 16 * 16 * 32 && std::size(glassAverage) == 16 * 32);
+static_assert(std::size(sheenLtc) == 3 * 32 * 32);
 
 }
 
 std::vector<std::uint16_t> EnergyTables::buildValues() {
     std::vector<std::uint16_t> packed;
-    for (const std::span<const std::uint16_t> table :
-         std::array<std::span<const std::uint16_t>, 6>{ggxDirectional, ggxAverage, dielectricDirectional, dielectricAverage, glassDirectional, glassAverage})
+    for (const std::span<const std::uint16_t> table : std::array<std::span<const std::uint16_t>, 7>{
+             ggxDirectional, ggxAverage, dielectricDirectional, dielectricAverage, glassDirectional, glassAverage, sheenLtc})
         packed.insert(packed.end(), table.begin(), table.end());
     return packed;
 }

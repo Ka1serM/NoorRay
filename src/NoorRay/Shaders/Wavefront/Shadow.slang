@@ -25,15 +25,12 @@ uint alphaHitSeed(uint seed, uint instance, uint primitive, float2 barycentrics)
     return hashCombine(hashCombine(hashCombine(seed, instance), primitive), asuint(barycentrics.x) ^ (asuint(barycentrics.y) * 0x9e3779b9u));
 }
 
-//! Whether a ray stops at an alpha-tested hit, from the unfiltered opacity at the hit; a graph material runs its alpha graph, which the pipeline cache
-//! links into the kernel, so the layers resolve in one traversal.
-bool stopsAtAlphaHit(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed) {
-    Random random = makeRandom(alphaHitSeed(seed, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics));
-    const float choice = random.next();
+//! The unfiltered opacity of an alpha-tested hit; a graph material runs its alpha graph, which the pipeline cache links into the kernel.
+float alphaHitOpacity(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed) {
     const Surface surface =
         loadSurface(scene, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics, direction, candidate.t, makeRayCone(0.0, 0.0));
     if ((material.flags & materialFlagGraph) == 0)
-        return choice < fixedOpacity(material, alphaTestContext(surface.context));
+        return fixedOpacity(material, alphaTestContext(surface.context));
     MaterialGraphCall call;
     call.context = alphaTestContext(surface.context);
     setCamera(call.context, frame.camera[0]);
@@ -44,7 +41,13 @@ bool stopsAtAlphaHit(WavefrontFrame frame, SceneRecord scene, MaterialRecord mat
     call.primitive = candidate.primitiveIndex;
     call.seed = alphaHitSeed(seed, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics);
     call.output = neutralGraphOutput(call.context);
-    return choice < saturate(1.0 - runAlphaGraph(material.graph.z, call).output.transparency);
+    return saturate(1.0 - runAlphaGraph(material.graph.z, call).output.transparency);
+}
+
+//! Whether a ray stops at an alpha-tested hit, by a random choice against its opacity, so the layers resolve in one traversal.
+bool stopsAtAlphaHit(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed) {
+    Random random = makeRandom(alphaHitSeed(seed, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics));
+    return random.next() < alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed);
 }
 
 //! Opaque surfaces end the search, and so does an alpha-tested surface that the random choice of the hit finds opaque.

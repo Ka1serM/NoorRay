@@ -25,7 +25,7 @@ float3 emitterSide(WavefrontFrame frame, LightRecord record, uint index, float3 
         setGraphTrace(frame.scene, record.meta.y, record.meta.z, hashCombine(index, sample));
         const MaterialRecord material = scene.materials[surface.material];
         const MaterialGraphOutput output = evaluateMaterialGraph(context, graphMaterial(scene.graphParameters + material.graph.y, material.textures));
-        sum += max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0) * saturate(1.0 - output.transparency);
+        sum += max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0);
     }
     return sum * 0.25;
 }
@@ -63,7 +63,7 @@ void evaluateEmissionLight(WavefrontFrame frame, uint bin, uint index) {
     setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(slot, frame.settings.z));
     const MaterialRecord material = scene.materials[surface.material];
     const MaterialGraphOutput output = evaluateMaterialGraph(context, graphMaterial(scene.graphParameters + material.graph.y, material.textures));
-    const float3 emission = max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0) * saturate(1.0 - output.transparency);
+    const float3 emission = max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0);
     frame.pool.shadowRadiance[slot] *= pathWavelengths(scene, loadPath(frame.pool, slot)).upsample(emission);
 }
 

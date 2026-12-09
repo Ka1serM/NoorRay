@@ -26,6 +26,7 @@ private:
     PathParameters gradients;
     Core::Adam albedoOptimizer;
     Core::Adam translationOptimizer;
+    Core::Adam specularOptimizer;
     Core::Image target;
     Core::Image current;
     std::vector<float> imageGradient;

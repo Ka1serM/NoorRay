@@ -7,10 +7,38 @@
 
 #include "NoorRay/Core/Math.h"
 #include "NoorRay/Scene/Material.h"
+#include "NoorRay/Scene/SparseGrid.h"
 
 namespace NoorRay::Scene {
 
-enum class VolumeKind : std::uint8_t { Homogeneous, Grid };
+//! Sparse is a volume of grids that the device builds into bricks of a 3D atlas.
+enum class VolumeKind : std::uint8_t { Homogeneous, Grid, Sparse };
+
+inline constexpr std::uint32_t noVolumeGrid = UINT32_MAX;
+
+//! The ramp spans 0 to the grid's largest value; with perChannel each vector channel goes through its ramp channel, as a colour grid through a tint.
+struct VolumeField {
+    Core::float3 value{1.0f, 1.0f, 1.0f};
+    std::uint32_t grid = noVolumeGrid;
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    Core::float3 weights{1.0f, 0.0f, 0.0f};
+    std::uint32_t perChannel = 0;
+
+    bool isConstant() const { return count == 0; }
+    bool operator==(const VolumeField&) const = default;
+};
+
+//! The blackbody colour and Stefan-Boltzmann power are at temperature times temperatureGrid; blackbody is below zero without one.
+struct VolumeEmission {
+    VolumeField color;
+    VolumeField strength;
+    VolumeField temperature;
+    VolumeField temperatureGrid;
+    float blackbody = -1.0f;
+
+    bool operator==(const VolumeEmission&) const = default;
+};
 
 //! Coefficients are per metre in linear RGB. A grid stores half densities in x-fastest order inside the bounds.
 struct Volume {
@@ -38,6 +66,16 @@ struct Volume {
     std::shared_ptr<const Materials::Graph> densityGraph;
     std::vector<Core::float4> densityParameters;
     std::vector<MaterialTexture> densityTextures;
+    //! The transform and bounds are in the index space of the first grid; a cell below clipping without emission is empty.
+    std::vector<std::shared_ptr<const SparseGrid>> grids;
+    std::vector<Core::float3> fieldValues;
+    VolumeField densityField;
+    VolumeField densityFactor;
+    //! Scattering is per metre at colour 1 and absorption at colour 0, as Cycles; a constant colour is in the coefficients already and ignored here.
+    VolumeField albedo;
+    std::vector<VolumeEmission> emissionFields;
+    float clipping = 0.0f;
+    bool fullPrecision = false;
     //! The light set whose lights scatter in the volume.
     std::uint32_t lightSet = 0;
 };

@@ -206,7 +206,8 @@ std::uint32_t GraphCompiler::frameOf(const std::uint32_t parent, NodeRef group) 
 std::uint32_t GraphCompiler::textureSlot(const Scene::MaterialTexture& texture) {
     for (std::size_t slot = 0; slot < result.textures.size(); ++slot) {
         const Scene::MaterialTexture& existing = result.textures[slot];
-        if (existing.texture == texture.texture && existing.wrap == texture.wrap && existing.filter == texture.filter)
+        if (existing.texture == texture.texture && existing.wrap == texture.wrap && existing.filter == texture.filter
+            && existing.associated == texture.associated)
             return static_cast<std::uint32_t>(slot);
     }
     result.textures.push_back(texture);
@@ -1512,10 +1513,10 @@ GraphCompiler::Value GraphCompiler::coordinate(const Context& context, NodeRef n
     return o.combine({vector, w});
 }
 
-std::optional<GraphCompiler::ImageSlot> GraphCompiler::imageSlot(NodeRef node, const Scene::TextureWrap wrap) {
+std::optional<GraphCompiler::ImageSlot> GraphCompiler::imageSlot(NodeRef node, const Scene::TextureWrap wrap, const bool unassociates) {
     if (text(node, "image").empty())
         return std::nullopt;
-    const bool readsAlpha = links.isLinked(outputNamed(node, "Alpha"));
+    const bool readsAlpha = unassociates && links.isLinked(outputNamed(node, "Alpha"));
     const std::expected<NodeTexture, std::string> image =
         textures.load(*node.tree, node.index, readsAlpha ? NodeTextureUse::Straight : NodeTextureUse::Premultiplied);
     if (!image)
@@ -1524,14 +1525,8 @@ std::optional<GraphCompiler::ImageSlot> GraphCompiler::imageSlot(NodeRef node, c
     texture.texture = image->texture;
     texture.wrap = text(node, "image_source") == "TILED" ? Scene::TextureWrap::Clip : wrap;
     texture.filter = toFilter(text(node, "interpolation"));
-    return ImageSlot{textureSlot(texture), image->columns, image->rows, readsAlpha && image->associated};
-}
-
-GraphCompiler::Value GraphCompiler::unassociate(const Value texel) {
-    Ops o{builder};
-    const Value alpha = o.x(texel, 3);
-    const Value color = o.select(o.greater(alpha, o.c(0.0f)), o.div(o.rgb(texel), o.max(alpha, o.c(1e-20f))), o.rgb(texel));
-    return o.combine({color, alpha});
+    texture.associated = image->associated;
+    return ImageSlot{textureSlot(texture), image->columns, image->rows};
 }
 
 //! Cycles shows a texture node without an image in magenta.
@@ -1543,7 +1538,8 @@ GraphCompiler::Value GraphCompiler::missingImage(const std::string& identifier) 
 //! Cycles looks the image up in the direction of the vector, which is the hit position when the socket has no link.
 GraphCompiler::Value GraphCompiler::environment(const Context& context, NodeRef node, const std::string& identifier) {
     Ops o{builder};
-    const std::optional<ImageSlot> slot = imageSlot(node, Scene::TextureWrap::Repeat);
+    //! Cycles' environment texture never divides by alpha.
+    const std::optional<ImageSlot> slot = imageSlot(node, Scene::TextureWrap::Repeat, false);
     if (!slot)
         return missingImage(identifier);
     const SocketRef socket = input(node, "Vector");
@@ -1565,14 +1561,13 @@ GraphCompiler::Value GraphCompiler::environment(const Context& context, NodeRef 
             o.sub(o.c(1.0f), o.div(builder.op(GraphOp::Acos, builder.op(GraphOp::Clamp, dz, o.c(-1.0f), o.c(1.0f))), o.c(std::numbers::pi_v<float>)));
         return o.combine({u, v});
     };
-    const Value sampled = sample(context, slot->slot, coordinate, !mirrorBall);
-    const Value texel = slot->associated ? unassociate(sampled) : sampled;
+    const Value texel = sample(context, slot->slot, coordinate, !mirrorBall);
     return identifier == "Alpha" ? o.x(texel, 3) : o.rgb(texel);
 }
 
 GraphCompiler::Value GraphCompiler::image(const Context& context, NodeRef node, const std::string& identifier) {
     Ops o{builder};
-    const std::optional<ImageSlot> found = imageSlot(node, toWrap(text(node, "extension")).value_or(Scene::TextureWrap::Repeat));
+    const std::optional<ImageSlot> found = imageSlot(node, toWrap(text(node, "extension")).value_or(Scene::TextureWrap::Repeat), true);
     if (!found)
         return missingImage(identifier);
     const std::uint32_t slot = found->slot;
@@ -1606,8 +1601,6 @@ GraphCompiler::Value GraphCompiler::image(const Context& context, NodeRef node, 
             },
             false);
     }
-    if (found->associated)
-        texel = unassociate(texel);
     return identifier == "Alpha" ? o.x(texel, 3) : o.rgb(texel);
 }
 

@@ -7,7 +7,7 @@ function(add_external_subdirectory source)
     set_directory_properties(PROPERTIES COMPILE_OPTIONS "${options}")
 endfunction()
 
-set(submodules NoorRHI stb tinyexr tinygltf tinyobjloader wuffs xatlas)
+set(submodules NoorRHI stb tinyexr tinygltf tinyobjloader tinyvdbio wuffs xatlas)
 if(NOORRAY_BUILD_APP)
     list(APPEND submodules RmlKit)
 endif()
@@ -56,6 +56,13 @@ add_library(tinyexr STATIC tinyexr/tinyexr.cc tinyexr/deps/miniz/miniz.c)
 target_include_directories(tinyexr SYSTEM PUBLIC tinyexr tinyexr/deps/miniz)
 target_compile_definitions(tinyexr PUBLIC TINYEXR_USE_MINIZ=1 TINYEXR_USE_THREAD=1)
 target_compile_options(tinyexr PRIVATE ${no_warnings})
+
+#! TinyVDB reads OpenVDB files with its own LZ4 for Blosc; its zip goes through the miniz that tinyexr compiles.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tinyvdb_io.c" "#define TINYVDB_IO_IMPLEMENTATION\n#include \"tinyvdb_io.h\"\n")
+add_library(tinyvdbio STATIC "${CMAKE_CURRENT_BINARY_DIR}/tinyvdb_io.c" tinyvdbio/src/lz4.c)
+target_include_directories(tinyvdbio SYSTEM PUBLIC tinyvdbio/src)
+target_link_libraries(tinyvdbio PRIVATE tinyexr)
+target_compile_options(tinyvdbio PRIVATE ${no_warnings})
 
 add_library(xatlas STATIC xatlas/source/xatlas/xatlas.cpp)
 target_include_directories(xatlas SYSTEM PUBLIC xatlas/source/xatlas)

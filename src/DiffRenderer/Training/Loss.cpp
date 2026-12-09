@@ -49,9 +49,9 @@ std::expected<void, Error> Loss::open(Device& target, const std::uint32_t width,
         if (std::expected<void, Error> opened = pipeline->open(target, *shader); !opened)
             return opened;
     const std::size_t planes = std::size_t{width} * height * 3;
-    for (std::expected<void, Error> step :
-         {rows.open(target, planes * momentCount), partials.open(target, planes * partialCount),
-          groupLosses.open(target, std::size_t{getGroups(width)} * getGroups(height)), value.open(target, 1), readback.open(target, 1)})
+    for (std::expected<void, Error> step : {rows.open(target, planes * momentCount), partials.open(target, planes * partialCount),
+                                            groupLosses.open(target, std::size_t{getGroups(width)} * getGroups(height)), value.open(target, 1),
+                                            readbacks[0].open(target, 1), readbacks[1].open(target, 1)})
         if (!step)
             return step;
     return {};
@@ -100,14 +100,23 @@ void Loss::record(CommandList& list, const Ptr<float> image, const Ptr<uint> tar
 }
 
 void Loss::recordReadback(CommandList& list) {
-    list.download(value, readback);
+    list.download(value, readbacks[readbackCount % 2]);
+    ++readbackCount;
     accumulating = false;
 }
 
 std::expected<double, Error> Loss::read() {
+    return readSlot((readbackCount + 1) % 2);
+}
+
+std::expected<double, Error> Loss::readEarlier() {
+    return readSlot(readbackCount % 2);
+}
+
+std::expected<double, Error> Loss::readSlot(const std::uint32_t slot) {
     if (std::exchange(oversized, false))
         return fail(ErrorCode::InvalidArgument, "an image of the loss is larger than the size that the loss opened with");
-    std::expected<std::span<const float>, Error> values = readback.read();
+    std::expected<std::span<const float>, Error> values = readbacks[slot].read();
     if (!values)
         return std::unexpected(std::move(values.error()));
     return double{values->front()};

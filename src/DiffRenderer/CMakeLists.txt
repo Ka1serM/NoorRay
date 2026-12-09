@@ -15,7 +15,7 @@ target_link_libraries(DiffRenderer PUBLIC NoorRHI::NoorRHI PRIVATE stb xatlas ZL
 
 #! Every .slang file directly in <Group>/<Name>/Shaders is an entry file; the modules that they import are in Shaders/Modules, and the modules that every group shares are in Shaders.
 set(XrayProjectionShaderIncludes "${CMAKE_CURRENT_SOURCE_DIR}/Algorithms/VolumeRendering/Shaders/Modules")
-set(noorray_shader_includes "${PROJECT_SOURCE_DIR}/src/NoorRay/Shaders" "${PROJECT_SOURCE_DIR}/src")
+set(noorray_shader_includes "${PROJECT_SOURCE_DIR}/src/NoorRay/Shaders" "${PROJECT_SOURCE_DIR}/src" "${NOORRAY_SHADER_CONFIG_DIR}")
 set(GaussianTracingShaderIncludes ${noorray_shader_includes})
 set(TrainingShaderIncludes ${noorray_shader_includes})
 #! The entry files of Gaussian tracing only import the modules that trace.

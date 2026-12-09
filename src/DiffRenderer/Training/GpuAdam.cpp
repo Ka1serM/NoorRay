@@ -25,6 +25,8 @@ std::expected<void, Error> GpuAdam::open(Device& device, const AdamSettings& cho
     settings = chosen;
     if (std::expected<void, Error> opened = adam.open(device, Optimizing::adam); !opened)
         return opened;
+    if (std::expected<void, Error> opened = adamPacked.open(device, Optimizing::adamPacked); !opened)
+        return opened;
     return gather.open(device, Optimizing::gather);
 }
 
@@ -41,7 +43,21 @@ void GpuAdam::recordCorrected(CommandList& list, const AdamGroup& group, const f
                                             settings.beta2, settings.epsilon, secondCorrection});
 }
 
+void GpuAdam::recordPacked(CommandList& list, const PackedAdamGroup& group, const float stepSize, const float secondCorrection,
+                           const std::uint32_t seed) const {
+    const std::uint32_t count = group.entries * group.active;
+    const std::uint32_t threads = getThreads(count);
+    list.dispatch(adamPacked, {threads},
+                  Optimizing::PackedAdamArguments{group.parameters, group.gradients, group.moments, count, threads, group.stride, group.active, stepSize,
+                                                  settings.beta1, settings.beta2, settings.epsilon, secondCorrection, seed});
+}
+
 void GpuAdam::recordGather(CommandList& list, const Ptr<float> source, const Ptr<float> destination, const Ptr<uint> indices, const std::uint32_t count,
+                           const std::uint32_t stride) const {
+    recordGather(list, source.as<uint>(), destination.as<uint>(), indices, count, stride);
+}
+
+void GpuAdam::recordGather(CommandList& list, const Ptr<uint> source, const Ptr<uint> destination, const Ptr<uint> indices, const std::uint32_t count,
                            const std::uint32_t stride) const {
     const std::uint32_t threads = getThreads(std::uint64_t{count} * stride);
     list.dispatch(gather, {threads}, Optimizing::GatherArguments{source, destination, indices, count, threads, stride});

@@ -136,8 +136,7 @@ void resetOpacity(uint3 id : SV_DispatchThreadID) {
     const DensifyArguments arguments = rootArguments<DensifyArguments>();
     for (uint index = id.x; index < arguments.count; index += arguments.threads) {
         arguments.parameters.opacities[index] = min(arguments.parameters.opacities[index], arguments.resetOpacity);
-        arguments.firstMoments[index] = 0.0;
-        arguments.secondMoments[index] = 0.0;
+        arguments.moments[index] = 0u;
     }
 }
 

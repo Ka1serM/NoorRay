@@ -32,15 +32,15 @@ struct ImageTexture {
     Scene::TextureHandle texture;
     std::uint32_t columns = 1;
     std::uint32_t rows = 1;
-    //! True when a Straight texture holds colours scaled by alpha in linear space.
+    //! True when a lookup divides the filtered texels, which hold the stored colours scaled by alpha, by alpha before it decodes sRGB.
     bool associated = false;
 };
 
 //! The scene texture of each Blender image and colour space, decoded once from its file, its packed data or its pixels.
 class TextureTable {
 public:
-    //! The largest image side in texels, halved as Cycles' texture limit; 0 has no limit. A new limit forgets the images.
-    bool setLimit(std::uint32_t texels);
+    //! The side limit is halved as Cycles' texture limit, 0 for none; scale is Cycles' texture resolution and a new limit forgets the images.
+    bool setLimit(std::uint32_t texels, float scale);
     //! The image user picks the frame of a sequence. An image without data is magenta, as in Cycles, and a warning.
     ImageTexture get(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, const Object& image, const Object& user, bool isColor,
                      AlphaUse alpha = AlphaUse::Straight, bool needsTexels = false);
@@ -79,10 +79,11 @@ private:
         std::string path;
         std::uintmax_t bytes = 0;
         std::int64_t time = 0;
-        std::string space;
         std::uint8_t change = 0;
         std::uint32_t texels = 0;
         bool shared = false;
+        //! The colour space of texels that the CPU converted; empty for a decode, which does not depend on it.
+        std::string space;
         auto operator<=>(const DecodeKey&) const = default;
     };
     //! An image whose file another thread decodes; the packed data keeps its bytes alive, and the decode of a file owns its mapping.
@@ -97,12 +98,15 @@ private:
 
     //! The decode that a session began for the key, else the one that start begins, so that the next render decodes only the changed files.
     static DecodeResult cachedDecode(const DecodeKey& key, const std::function<DecodeResult()>& start);
+    //! The decode that a session began for the key, if any.
+    static std::optional<DecodeResult> findDecode(const DecodeKey& key);
 
     void settle(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, Pending& entry);
 
     std::map<Key, ImageTexture> textures;
     std::vector<Pending> pending;
     std::uint32_t limit = 0;
+    float resolution = 1.0f;
     std::map<std::size_t, Scene::TextureHandle> iesTables;
     std::map<SkySettings, Scene::TextureHandle> skyTables;
 };

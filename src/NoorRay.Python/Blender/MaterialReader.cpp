@@ -25,8 +25,7 @@ MaterialReader::Result MaterialReader::read(const Object& material) {
     BlenderTextures loader(reader, diagnostics, textures, scene, trees, images);
     if (const Materials::NodeRef output = source ? Materials::findOutput(*tree, "ShaderNodeOutputMaterial") : Materials::NodeRef()) {
         Materials::NodeLinks links;
-        if (const Materials::NodeLinkEnd volume = links.linkedNode(Materials::inputNamed(output, "Volume")); volume.node)
-            result.volume = volumes.read(volume.node, name, nullptr, loader);
+        result.volume = static_cast<bool>(links.linkedNode(Materials::inputNamed(output, "Volume")).node);
     }
     Materials::MaterialCompiler compiler(diagnostics.forNodes(), loader, &attributeTables, folder);
     Materials::CompiledMaterial compiled = compiler.compile(*tree, name);

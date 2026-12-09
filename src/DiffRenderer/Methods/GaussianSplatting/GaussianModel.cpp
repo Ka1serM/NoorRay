@@ -121,10 +121,12 @@ std::expected<void, Error> GaussianModel::open(Device& target, const Scenes::Dat
             return opened;
     if (std::expected<void, Error> opened = adam.open(target); !opened)
         return opened;
-    for (std::size_t group = 0; group < GroupCount; ++group)
-        for (Buffer<float>* buffer : {&groups[group].parameters, &groups[group].first, &groups[group].second})
-            if (std::expected<void, Error> opened = buffer->open(target, std::size_t{count} * strides[group]); !opened)
-                return opened;
+    for (std::size_t group = 0; group < GroupCount; ++group) {
+        if (std::expected<void, Error> opened = groups[group].parameters.open(target, std::size_t{count} * strides[group]); !opened)
+            return opened;
+        if (std::expected<void, Error> opened = groups[group].moments.open(target, std::size_t{count} * strides[group]); !opened)
+            return opened;
+    }
     if (std::expected<void, Error> opened = openWorkBuffers(count); !opened)
         return opened;
     for (std::expected<void, Error> step : {parameterSources.open(target, std::size_t{capacity} * 2), momentSources.open(target, std::size_t{capacity} * 2),
@@ -170,8 +172,7 @@ std::expected<void, Error> GaussianModel::upload(const Scenes::Dataset& dataset)
     for (std::size_t group = 0; group < GroupCount; ++group) {
         if (std::expected<void, Error> uploaded = groups[group].parameters.upload(values[group]); !uploaded)
             return uploaded;
-        recordClear(list, groups[group].first.getPtr(), count * strides[group]);
-        recordClear(list, groups[group].second.getPtr(), count * strides[group]);
+        recordClear(list, groups[group].moments.getPtr().as<float>(), count * strides[group]);
     }
     recordClear(list, gradientSums.getPtr(), count);
     recordClear(list, gradientCounts.getPtr(), count);
@@ -220,9 +221,10 @@ void GaussianModel::recordUpdate(CommandList& list) const {
         if (stepSize == 0.0f)
             continue;
         const GroupBuffers& buffers = groups[group];
-        adam.recordCorrected(list,
-                             {buffers.parameters.getPtr(), buffers.gradients.getPtr(), buffers.first.getPtr(), buffers.second.getPtr(), count * strides[group]},
-                             stepSize, secondCorrections[group]);
+        adam.recordPacked(
+            list,
+            {buffers.parameters.getPtr(), buffers.gradients.getPtr(), buffers.moments.getPtr(), count, strides[group], getActive(static_cast<Group>(group))},
+            stepSize, secondCorrections[group], static_cast<std::uint32_t>(iteration));
     }
     if (regularized)
         list.dispatch(injectNoise, {refinement.threads}, refinement);
@@ -296,6 +298,13 @@ TileSplatting::DensifyArguments GaussianModel::getDensifyArguments() const {
     return densify;
 }
 
+std::uint32_t GaussianModel::getActive(const Group group) const {
+    if (group != FeaturesRest)
+        return strides[group];
+    const std::uint32_t degree = getShDegree();
+    return std::max(((degree + 1) * (degree + 1) - 1) * 3, 1u);
+}
+
 void GaussianModel::recordClear(CommandList& list, const Ptr<float> destination, const std::uint32_t total) const {
     TileSplatting::DensifyArguments clear{};
     clear.destination = destination;
@@ -323,11 +332,12 @@ std::expected<std::uint32_t, Error> GaussianModel::classify(const TileSplatting:
 std::expected<void, Error> GaussianModel::gatherGroups(const std::uint32_t total) {
     const std::uint32_t previousCapacity = capacity;
     capacity = total > capacity ? grown(total, capacityGrowth, maxThreads) : capacity;
-    for (std::size_t group = 0; group < GroupCount; ++group)
-        for (const auto& [buffer, sources] : {std::pair{&groups[group].parameters, &parameterSources}, std::pair{&groups[group].first, &momentSources},
-                                              std::pair{&groups[group].second, &momentSources}})
-            if (std::expected<void, Error> gathered = gather(*buffer, *sources, total, strides[group]); !gathered)
-                return gathered;
+    for (std::size_t group = 0; group < GroupCount; ++group) {
+        if (std::expected<void, Error> gathered = gather(groups[group].parameters, parameterSources, total, strides[group]); !gathered)
+            return gathered;
+        if (std::expected<void, Error> gathered = gather(groups[group].moments, momentSources, total, strides[group]); !gathered)
+            return gathered;
+    }
     count = total;
     if (capacity > previousCapacity)
         return openWorkBuffers(capacity);
@@ -431,8 +441,7 @@ std::expected<void, Error> GaussianModel::relocate() {
         return fail(ErrorCode::InvalidState, "3DGS MCMC has no visible Gaussian to move the transparent ones to");
     if (!dead.empty())
         share(dead, sample(dead.size(), true));
-    const std::uint32_t total =
-        std::max(count, static_cast<std::uint32_t>(std::min<double>(settings.maxGaussians, std::floor((1.0 + growthRate) * count))));
+    const std::uint32_t total = std::max(count, static_cast<std::uint32_t>(std::min<double>(settings.maxGaussians, std::floor((1.0 + growthRate) * count))));
     std::vector<std::uint32_t> added(total - count);
     for (std::uint32_t index = 0; index < added.size(); ++index)
         added[index] = count + index;
@@ -461,8 +470,9 @@ std::expected<void, Error> GaussianModel::relocate() {
     return openSources();
 }
 
-std::expected<void, Error> GaussianModel::gather(Buffer<float>& buffer, const Buffer<uint>& sources, const std::uint32_t total, const std::uint32_t stride) {
-    Buffer<float> gathered;
+template <class T>
+std::expected<void, Error> GaussianModel::gather(Buffer<T>& buffer, const Buffer<uint>& sources, const std::uint32_t total, const std::uint32_t stride) {
+    Buffer<T> gathered;
     if (std::expected<void, Error> opened = gathered.open(*device, std::size_t{capacity} * stride); !opened)
         return opened;
     CommandList list(*device);
@@ -475,8 +485,7 @@ std::expected<void, Error> GaussianModel::gather(Buffer<float>& buffer, const Bu
 
 std::expected<void, Error> GaussianModel::resetOpacity() const {
     TileSplatting::DensifyArguments reset = getDensifyArguments();
-    reset.firstMoments = groups[Opacities].first.getPtr();
-    reset.secondMoments = groups[Opacities].second.getPtr();
+    reset.moments = groups[Opacities].moments.getPtr();
     CommandList list(*device);
     list.dispatch(resetOpacities, {reset.threads}, reset);
     return submit(std::move(list));

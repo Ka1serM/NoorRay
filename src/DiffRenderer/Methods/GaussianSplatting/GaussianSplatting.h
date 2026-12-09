@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <random>
@@ -27,7 +28,10 @@ public:
     Statistics getStatistics() const override { return model.getStatistics(); }
     //! The SH of 3DGS were trained by alpha blending in the sRGB encoding, so a renderer that blends in linear radiance sees them a little differently.
     [[nodiscard]] std::expected<std::optional<TrainedGaussians>, NoorRHI::Error> readGaussians() override;
-    void close() override { *this = GaussianSplatting(variant); }
+    void close() override {
+        static_cast<void>(settle());
+        *this = GaussianSplatting(variant);
+    }
 
 private:
     [[nodiscard]] std::expected<void, NoorRHI::Error> openPipelines();
@@ -41,7 +45,9 @@ private:
     void recordBackward(NoorRHI::CommandList& list) const;
     void recordViewUpdate(NoorRHI::CommandList& list, std::uint32_t view);
     TileSplatting::Refinement getRefinement(const Target* trained) const;
-    [[nodiscard]] std::expected<void, NoorRHI::Error> readInstanceTotal();
+    [[nodiscard]] std::expected<void, NoorRHI::Error> readInstanceTotal(std::uint32_t slot);
+    //! Waits for the step in flight, so the CPU may read or change what it uses.
+    [[nodiscard]] std::expected<void, NoorRHI::Error> settle();
     TileSplatting::Parameters getPointers(NoorRHI::Buffer<float> GaussianModel::GroupBuffers::* member) const;
 
     NoorRHI::Device* device = nullptr;
@@ -58,6 +64,7 @@ private:
     std::uint32_t maxTiles = 0;
 
     NoorRHI::ComputePipeline preprocess;
+    NoorRHI::ComputePipeline gatherTiles;
     NoorRHI::ComputePipeline countInstances;
     NoorRHI::ComputePipeline duplicateKeys;
     NoorRHI::ComputePipeline clearRanges;
@@ -73,18 +80,27 @@ private:
     Training::GpuAdam adam;
     Training::PrefixScan scan;
     Training::RadixSort sort;
+    Training::RadixSort depthSort;
 
     NoorRHI::Buffer<NoorRHI::float4> projected;
     NoorRHI::Buffer<NoorRHI::float4> conics;
     NoorRHI::Buffer<float> colors;
     NoorRHI::Buffer<NoorRHI::uint> tilesTouched;
     NoorRHI::Buffer<NoorRHI::uint> offsets;
+    NoorRHI::Buffer<NoorRHI::uint> depthKeys;
+    NoorRHI::Buffer<NoorRHI::uint> depthOrder;
+    NoorRHI::Buffer<NoorRHI::uint2> checkpoints;
     NoorRHI::Buffer<NoorRHI::Atomic<float>> splatGradients;
 
-    NoorRHI::Buffer<std::uint64_t> keys;
+    NoorRHI::Buffer<NoorRHI::uint> keys;
     NoorRHI::Buffer<NoorRHI::uint> values;
     NoorRHI::Buffer<NoorRHI::uint> instanceCounts;
-    NoorRHI::Readback<NoorRHI::uint> instanceTotalReadback;
+    //! Two readbacks of the instance total, so the GPU runs one step while the CPU reads the one before.
+    std::array<NoorRHI::Readback<NoorRHI::uint>, 2> instanceTotalReadbacks;
+    std::uint32_t readbackSlot = 0;
+    //! The step that the GPU may still run; zero when none.
+    NoorRHI::Token pending{};
+    double lastLoss = 0.0;
     NoorRHI::Buffer<NoorRHI::uint> ranges;
     NoorRHI::Buffer<float> image;
     NoorRHI::Buffer<float> finalTransmittance;

@@ -11,6 +11,7 @@
 
 #include "NoorRHI/Pipelines/Pipeline.h"
 #include "NoorRHI/Resources/Buffer.h"
+#include "NoorRHI/Resources/Image.h"
 #include "NoorRHI/Resources/Readback.h"
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Scene/Scene.h"
@@ -44,9 +45,17 @@ struct BakeInputs {
 struct VolumeGrid {
     NoorRHI::Buffer<std::uint32_t> density;
     NoorRHI::Buffer<NoorRHI::uint2> cells;
-    NoorRHI::Buffer<std::uint32_t> bricks;
+    //! The 8-bit bricks of a graph grid: a 3D image, or the words of the atlas on a device without 3D images.
+    NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>> atlasWords;
+    NoorRHI::Image atlas;
+    Core::uint3 atlasBricks;
+    std::uint32_t atlasRowBytes = 0;
     NoorRHI::Buffer<std::uint32_t> emission;
     NoorRHI::Buffer<std::uint32_t> mask;
+    //! The file density as R16Float, the emission as RGB9E5 and the mask as R16Float 3D images, in place of the buffers where the device has them.
+    NoorRHI::Image densityImage;
+    NoorRHI::Image emissionImage;
+    NoorRHI::Image maskImage;
     //! The bits of the largest density, the count of bricks and the next free brick slot.
     NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>> maximum;
     NoorRHI::Readback<NoorRHI::Atomic<std::uint32_t>> readback;

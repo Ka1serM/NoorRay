@@ -11,7 +11,7 @@ std::uint32_t SharedObjects::Table::add(const void* object, std::string bytes) {
 }
 
 void SharedObjects::write(BinaryWriter& writer) const {
-    for (const Table* table : {&graphs, &programs, &nodeTrees}) {
+    for (const Table* table : {&graphs, &programs, &nodeTrees, &sparseGrids}) {
         std::vector<const std::string*> ordered(table->indicesByBytes.size());
         for (const auto& [bytes, index] : table->indicesByBytes)
             ordered[index] = &bytes;
@@ -61,6 +61,10 @@ void SceneEncoder::encode(const std::shared_ptr<const Materials::Program>& progr
 
 void SceneEncoder::encode(const std::shared_ptr<const Materials::NodeTree>& tree) {
     encodeShared(shared.nodeTrees, tree.get(), [](const Materials::NodeTree& value) -> const Materials::NodeTree& { return value; });
+}
+
+void SceneEncoder::encode(const std::shared_ptr<const Scene::SparseGrid>& grid) {
+    encodeShared(shared.sparseGrids, grid.get(), [](const Scene::SparseGrid& value) -> const Scene::SparseGrid& { return value; });
 }
 
 }

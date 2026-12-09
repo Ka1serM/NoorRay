@@ -22,10 +22,12 @@ public:
     //! The mean of the input as one or three components, or nothing when the chain has a node the folder does not know.
     std::optional<Core::float3> average(NodeTextureSource& source, SocketRef socket, std::size_t components);
 
-    //! An input over the values of the grid it reads, from 0 to the maximum of the grid; without a grid it has no values and is its average.
+    //! Without a grid it is its average; a colour or vector grid goes through the ramp per channel, or as a weighted dot where the chain wants a float.
     struct Ramp {
         std::string grid;
         std::vector<Core::float3> values;
+        Core::float3 weights{1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f};
+        bool perChannel = false;
     };
     //! Nothing when the chain has a node the folder does not know, or reads more than one grid.
     std::optional<Ramp> ramp(NodeTextureSource& source, SocketRef socket, std::size_t components, const GridMaximum* grids);
@@ -42,10 +44,14 @@ private:
     std::vector<float> noise(float spread);
     //! The samples of a volume attribute: 0 without such a grid, as in Cycles.
     Samples grid(const std::string& name);
+    //! Notes that the chain turns the grid it has read into a float, as a colour or vector of type.
+    void collapseGrid(std::string_view type);
 
     NodeTextureSource* textures = nullptr;
     const GridMaximum* grids = nullptr;
     std::string gridName;
+    Core::float3 gridWeights;
+    bool gridCollapsed = false;
     std::mt19937 random{7};
     bool unknown = false;
     NodeLinks links;

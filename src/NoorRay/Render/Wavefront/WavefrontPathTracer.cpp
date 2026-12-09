@@ -42,6 +42,15 @@ bool tracesFinalRay(const WavefrontSettings& settings) {
     return !settings.rasterShading;
 }
 
+//! The kernels of a ReSTIR PT frame beside the shared ones, the slowest first.
+constexpr std::array restirKernels{&Shaders::restirExtend,       &Shaders::restirShadeSurface, &Shaders::restirDirectLight,    &Shaders::restirShadow,
+                                   &Shaders::restirShiftConnect, &Shaders::restirShiftFinish,  &Shaders::restirShiftReconnect, &Shaders::restirShiftShadow,
+                                   &Shaders::restirBegin,        &Shaders::restirResolve,      &Shaders::restirTemporal,       &Shaders::restirSpatial};
+
+VariantKey makeVariantKey(const Gpu::GpuScene& scene, const WavefrontSettings& settings) {
+    return VariantKey(shadedContent(scene.getContent(), settings), !settings.rasterShading && settings.gaussianShading == GaussianShading::Scattering);
+}
+
 std::uint32_t divideUp(const std::uint64_t value, const std::uint64_t divisor) {
     return static_cast<std::uint32_t>((value + divisor - 1) / divisor);
 }
@@ -411,7 +420,7 @@ std::expected<void, Core::Error> WavefrontPathTracer::record(NoorRHI::CommandLis
     list.upload(cameraBuffer, std::span<const Shaders::CameraRecord>(&camera, 1));
     cameraPosition = {camera.cameraToWorld[0].w, camera.cameraToWorld[1].w, camera.cameraToWorld[2].w};
     //! Reservoir Splatting traces one RGB path per pixel; its shifts start at the traced primary hit, so they hold for every camera type.
-    const bool restirs = settings.reuse == Reuse::Pt && !settings.rasterShading;
+    const bool restirs = restirActive && settings.reuse == Reuse::Pt && !settings.rasterShading;
     WavefrontSettings traced = settings;
     Shaders::RasterRecord tracedRaster = raster;
     FilmHooks tracedHooks = hooks;
@@ -484,34 +493,63 @@ std::uint32_t WavefrontPathTracer::getPoolCapacity(const WavefrontSettings& sett
     return std::max(tier, static_cast<std::uint32_t>(std::min<std::uint64_t>(budget, memory / 8 / 310)));
 }
 
-void WavefrontPathTracer::prefetchKernels(const VariantKey& key, const KernelVariants& shade) {
-    if (prefetchedMask == key.getMask() && prefetchedShade == &shade)
+void WavefrontPathTracer::prefetchKernels(const VariantKey& key, const KernelVariants& shade, const bool plain, const bool restirs) {
+    const Prefetched wanted{key.getMask(), &shade, plain, restirs};
+    if (std::exchange(prefetched, wanted) == wanted)
         return;
-    prefetchedMask = key.getMask();
-    prefetchedShade = &shade;
-    const std::array kernels{&shade,
-                             &Shaders::extend,
-                             &Shaders::directLight,
-                             &Shaders::generate,
-                             &Shaders::binPaths,
-                             &Shaders::shadow,
-                             &Shaders::binEmission,
-                             &Shaders::radianceCacheResolve,
-                             &Shaders::advance,
-                             &Shaders::buildSamples,
-                             &Shaders::markActive,
-                             &Shaders::orderActive,
-                             &Shaders::finish};
+    //! The compile threads take kernels in order side by side, so the first frame's kernels go first, its slowest first.
+    std::vector<const KernelVariants*> kernels;
+    if (plain)
+        kernels = {&Shaders::extend, &shade, &Shaders::directLight, &Shaders::shadow};
+    else
+        kernels.assign(restirKernels.begin(), restirKernels.end());
+    kernels.insert(kernels.end(), {&Shaders::markActive, &Shaders::orderActive, &Shaders::finish, &Shaders::binPaths, &Shaders::binEmission, &Shaders::generate,
+                                   &Shaders::regenerate, &Shaders::advance, &Shaders::buildSamples, &Shaders::radianceCacheResolve, &Shaders::accumulate});
+    if (key.has(LinkConstant::HasSubsurface))
+        kernels.push_back(&Shaders::shadeSubsurface);
+    if (key.has(LinkConstant::HasVolumes)) {
+        kernels.push_back(&Shaders::shadeMedium);
+        kernels.push_back(&Shaders::lightMedium);
+    }
+    if (plain && restirs)
+        kernels.insert(kernels.end(), restirKernels.begin(), restirKernels.end());
     //! A kernel that fails here fails again where the frame gets it, which reports it.
     for (const KernelVariants* kernel : kernels)
         static_cast<void>(pipelines->isReady(*device, key.select(*kernel)));
-    if (key.has(LinkConstant::HasSubsurface))
-        static_cast<void>(pipelines->isReady(*device, key.select(Shaders::shadeSubsurface)));
-    if (key.has(LinkConstant::HasVolumes)) {
-        static_cast<void>(pipelines->isReady(*device, key.select(Shaders::shadeMedium)));
-        static_cast<void>(pipelines->isReady(*device, key.select(Shaders::lightMedium)));
-    }
     static_cast<void>(pipelines->isReady(*device, *Shaders::evaluateFixedMaterials[0]));
+}
+
+std::expected<bool, Core::Error> WavefrontPathTracer::prepare(const Gpu::GpuScene& scene, const WavefrontSettings& settings) {
+    if (!device)
+        return Core::fail(Core::ErrorCode::InvalidState, "the wavefront path tracer is not open");
+    const VariantKey key = makeVariantKey(scene, settings);
+    const bool wanted = settings.reuse == Reuse::Pt && !settings.rasterShading;
+    const Reuse compiling = std::exchange(compilingReuse, Reuse::Off);
+    //! Until ReSTIR is ready, a frame in the background traces without it, so its plain kernels come first.
+    const KernelVariants& shade = settings.rasterShading ? Shaders::shadeRaster : Shaders::shadeSurface;
+    prefetchKernels(key, shade, !wanted || (settings.compilesInBackground && !restirActive), wanted);
+    if (!wanted) {
+        restirActive = false;
+        return false;
+    }
+    //! Every frame checks, as a change of the scene can need other variants of the kernels.
+    if (settings.compilesInBackground)
+        for (const KernelVariants* kernel : restirKernels) {
+            std::expected<bool, Core::Error> ready = pipelines->isReady(*device, key.select(*kernel));
+            if (!ready)
+                return std::unexpected(std::move(ready.error()));
+            if (!*ready) {
+                compilingReuse = Reuse::Pt;
+                restirActive = false;
+                prefetchKernels(key, shade, true, true);
+                return false;
+            }
+        }
+    restirActive = true;
+    if (compiling != Reuse::Pt)
+        return false;
+    Core::Log::info("ReSTIR PT is compiled; the path tracer switches to it and restarts the accumulation");
+    return true;
 }
 
 std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const WavefrontSettings& settings,
@@ -527,7 +565,7 @@ std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::C
 
     const bool rasterShading = settings.rasterShading;
     //! Raster shading has no bounce, so the Gaussians it traces are emissive.
-    const VariantKey key(shadedContent(scene.getContent(), settings), !rasterShading && settings.gaussianShading == GaussianShading::Scattering);
+    const VariantKey key = makeVariantKey(scene, settings);
     //! A frame has about the budget in samples, so the rounds follow it; regeneration stays on while the samples can pass the pool.
     const std::uint32_t rounds = divideUp(budget, capacity.paths);
     const bool regenerates = samples > capacity.paths;
@@ -560,7 +598,6 @@ std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::C
     if (auto baked = bakeEmitters(list, scene); !baked)
         return baked;
 
-    prefetchKernels(key, shadeVariants);
     FrameRecorder recorder(*device, list, *pipelines, key, queues, frameBuffer.getPtr(), gridThreads, profiler);
     list.pushLabel("Wavefront");
     if (caches && radianceCache.clearsCache())

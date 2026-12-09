@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "NoorRay/Core/Error.h"
+#include "NoorRay/Core/SharedBytes.h"
 #include "NoorRay/Format/BinaryReader.h"
 #include "NoorRay/Format/SceneCodec.h"
 #include "NoorRay/Format/SceneIndex.h"
@@ -55,6 +56,11 @@ private:
         }
     }
     void decode(std::string& text) { reader.read(text); }
+    void decode(Core::SharedBytes& values) {
+        std::vector<std::byte> bytes;
+        decode(bytes);
+        values = std::move(bytes);
+    }
     template <class T>
     void decode(std::vector<T>& values) {
         if constexpr (StoredAsBytes<T>) {
@@ -104,6 +110,7 @@ private:
     void validate(const Scene::Light& light);
     void validate(const Scene::GaussianCloud& cloud);
     void validate(const Scene::Volume& volume);
+    void validate(const Scene::SparseGrid& grid);
     void validate(const Scene::Environment& environment);
     void validate(const Materials::NodeTree& tree);
     void validateGraph(std::string_view owner, const std::shared_ptr<const Materials::Graph>& graph, std::size_t values, std::size_t textures);

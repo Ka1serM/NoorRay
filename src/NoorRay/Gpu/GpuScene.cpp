@@ -24,9 +24,9 @@ void writeRows(NoorRHI::float4 (&rows)[3], const Core::Transform& transform) {
 
 }
 
-std::expected<void, Core::Error> GpuScene::open(NoorRHI::Device& openedDevice) {
+std::expected<void, Core::Error> GpuScene::open(NoorRHI::Device& openedDevice, std::shared_ptr<KeptImages> keptImages) {
     device = &openedDevice;
-    if (auto result = textures.open(openedDevice); !result)
+    if (auto result = textures.open(openedDevice, std::move(keptImages)); !result)
         return result;
     if (auto result = spectral.open(openedDevice); !result)
         return result;

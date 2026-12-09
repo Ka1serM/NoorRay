@@ -67,10 +67,14 @@ static const uint volumeKindGrid = 1u;
 static const uint volumeKindGraph = 2u;
 //! A density graph baked to a sparse grid: cells of volumeBrickSize voxels, each a constant or a brick of 8-bit samples between the cell minimum and maximum.
 static const uint volumeKindSparse = 3u;
+//! Grids of a VDB or a fluid built to bricks of a 3D atlas, in the index space of the first grid; see Shaders/Scene/VolumeBricks.h.
+static const uint volumeKindBricks = 4u;
 static const uint volumeBrickSize = 8u;
 //! A brick holds the samples at the voxel corners, so trilinear lookups stay inside one brick.
 static const uint volumeBrickSamples = volumeBrickSize + 1u;
 static const uint volumeBrickWords = (volumeBrickSamples * volumeBrickSamples * volumeBrickSamples + 3u) / 4u;
+//! Tracking steps from block to block: per cell the steps cost more than the tighter majorant saves in a dense cloud.
+static const uint volumeMajorantBlock = 8u;
 
 static const uint invalidIndex = 0xffffffffu;
 
@@ -238,9 +242,32 @@ struct VolumeRecord {
     Ptr<uint> mask;
     //! x is 1 with an emission grid.
     uint2 flags;
-    //! w holds the bits of the smallest majorant, which gives an emissive volume enough collisions.
+    //! w holds the bits of the smallest majorant, which gives an emissive volume enough collisions; for bricks, that of an emitting cell.
     uint4 maskResolution;
+    //! Without 3D images the atlas words are in bricks and emissionGrid; xyz is the voxel of the corner of node 0, w the bytes of a density texel.
+    int4 brickOrigin;
+    //! xyz the nodes per axis, w the words of a row of the density atlas words.
+    uint4 brickNodes;
+    //! The density and emission 3D images, the sampler, and the brick flags.
+    uint4 brickTextures;
+    //! xyz the bricks per atlas side, w the words of an emission atlas row; brickEmission is an emitting cell's emission without an atlas.
+    uint4 brickAtlas;
+    float4 brickEmission;
+    //! The 3D images of the colour atlas, the mask, the grid density and the grid emission; 0 for none, or where the buffers hold them.
+    uint4 volumeTextures;
+    //! The colour atlas words, in the rows of the emission atlas, without 3D images.
+    Ptr<uint> albedoWords;
+    //! The largest extinction per unit density over all wavelengths and colours.
+    float extinctionBound;
+    //! The volumeFlag bits.
+    uint volumeFlags;
 };
+
+//! brickTextures.w: the atlases are 3D images, and the volume has an emission atlas.
+static const uint brickFlagImages = 1u;
+static const uint brickFlagEmissionAtlas = 2u;
+//! volumeFlags: a brick volume with a colour atlas, which scales scattering by the colour and absorption by one minus it.
+static const uint volumeFlagAlbedo = 1u;
 
 //! What camera rays that miss the scene see, in sceneCenter.w.
 static const float environmentTransparent = 0.0f;
@@ -442,7 +469,7 @@ static_assert(sizeof(NoorRay::Shaders::LightRecord) == 112);
 static_assert(sizeof(NoorRay::Shaders::LightSphereNode) == 32);
 static_assert(sizeof(NoorRay::Shaders::AliasEntry) == 16);
 static_assert(sizeof(NoorRay::Shaders::GaussianCloudRecord) == 144);
-static_assert(sizeof(NoorRay::Shaders::VolumeRecord) == 240);
+static_assert(sizeof(NoorRay::Shaders::VolumeRecord) == 352);
 static_assert(sizeof(NoorRay::Shaders::SceneData) == 256);
 static_assert(sizeof(NoorRay::Shaders::LightTreeNode) == 64);
 static_assert(sizeof(NoorRay::Shaders::LightTreeSet) == 64);

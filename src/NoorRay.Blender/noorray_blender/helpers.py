@@ -15,9 +15,66 @@ def color_processor(space):
     return PyOpenColorIO.Config.CreateFromFile(path).getProcessor(space, "scene_linear").getDefaultCPUProcessor()
 
 
-#! Converts RGBA float texels of a Blender colour space in place.
+#! Converts RGBA float texels of a Blender colour space in place; as Cycles, it converts the colours without alpha and multiplies them by it again.
 def to_scene_linear(space, texels):
-    color_processor(space).applyRGBA(np.frombuffer(texels, np.float32))
+    values = np.frombuffer(texels, np.float32).reshape(-1, 4)
+    alpha = values[:, 3:]
+    partial = (alpha > 0.0) & (alpha < 1.0)
+    np.divide(values[:, :3], alpha, out=values[:, :3], where=partial)
+    color_processor(space).applyRGBA(values.reshape(-1))
+    np.multiply(values[:, :3], alpha, out=values[:, :3], where=partial)
+
+
+#! The entries of each channel's curve in a conversion that the GPU makes; matches Scene::conversionCurveSize.
+CURVE_SIZE = 255 * 16 + 1
+
+
+#! Rows of the 3x4 matrix, then the red, green and blue curves over stored values 0 to 1; None when the conversion is not of that form.
+@lru_cache(maxsize=None)
+def gpu_conversion(space):
+    try:
+        processor = color_processor(space)
+    except Exception:
+        return None
+
+    def apply(rgb):
+        texels = np.ones((len(rgb), 4), np.float32)
+        texels[:, :3] = rgb
+        processor.applyRGBA(texels.reshape(-1))
+        return texels[:, :3].astype(np.float64)
+
+    ramp = np.linspace(0.0, 1.0, CURVE_SIZE)
+    offset = apply(np.zeros((1, 3)))[0]
+    matrix = np.zeros((3, 4))
+    curves = np.zeros((3, CURVE_SIZE))
+    for channel in range(3):
+        rgb = np.zeros((CURVE_SIZE, 3))
+        rgb[:, channel] = ramp
+        values = apply(rgb) - offset
+        column = values[-1]
+        length = column @ column
+        if not np.isfinite(length) or length < 1e-12:
+            return None
+        matrix[:, channel] = column
+        curves[channel] = values @ column / length
+    matrix[:, 3] = offset
+    #! The form holds when it gives what OCIO gives for colours that mix the channels.
+    rgb = np.concatenate([np.random.default_rng(0).random((4096, 3)), np.eye(3), np.full((1, 3), 0.5)])
+    curved = np.stack([np.interp(rgb[:, channel], ramp, curves[channel]) for channel in range(3)], 1)
+    expected = apply(rgb)
+    if not np.all(np.abs(curved @ matrix[:, :3].T + offset - expected) <= 1e-4 * (1.0 + np.abs(expected))):
+        return None
+    return np.concatenate([matrix.reshape(-1), curves.reshape(-1)]).astype(np.float32)
+
+
+#! Writes the GPU conversion of a colour space into floats, or NaN first when there is none.
+def color_conversion(space, values):
+    target = np.frombuffer(values, np.float32)
+    conversion = gpu_conversion(space)
+    if conversion is None or conversion.size != target.size:
+        target[0] = np.nan
+    else:
+        target[:] = conversion
 
 
 #! The file of a sequence at the frame of an image user.
@@ -25,59 +82,28 @@ def frame_path(image, user):
     return image.filepath_from_user(image_user=user)
 
 
-#! The longest side of the dense grid that a sparse grid reads into, in voxels.
-GRID_SIDE = 256
-
-
-#! The values of a grid, x fastest, with the matrix from its voxel indices to the object; None when the source has no such grid, and a message when the grids do not load.
-def volume_grid(source, name):
-    if isinstance(source, str):
-        return vdb_grid(source, name)
-    return fluid_grid(source, name)
-
-
-#! The OpenVDB file of a volume data-block at its frame; Blender gives no values of a volume that geometry nodes make.
-def volume_path(volume):
-    if not volume.filepath or not volume.grids.load():
+#! The OpenVDB file of a volume data-block at its frame, or "" when geometry nodes or modifiers make its grids, which volume_save then writes.
+def volume_path(object, volume):
+    if not volume.filepath or volume == volume.original or any(modifier.show_viewport or modifier.show_render for modifier in object.modifiers):
+        return ""
+    if not volume.grids.load():
         return ""
     return bpy.path.abspath(volume.grids.frame_filepath or volume.filepath, library=volume.library)
 
 
-def vdb_grid(path, name):
-    try:
-        import openvdb
-    except ImportError:
-        return "this Blender has no openvdb module, so volumes do not render; the builds of blender.org have it"
-    if not os.path.isfile(path):
-        return f"the volume file '{path}' does not exist" if path else "a volume of geometry nodes has no file and does not render"
+#! Writes the evaluated grids of a volume to a new OpenVDB file in the temporary directory, which the caller removes; "" when it has none.
+def volume_save(volume):
+    import tempfile
 
-    if name not in {metadata.name for metadata in openvdb.readAllGridMetadata(path)}:
-        return None
-    grid = openvdb.read(path, name)
-    low, high = grid.evalActiveVoxelBoundingBox()
-    if any(high[axis] < low[axis] for axis in range(3)):
-        return None
-    size = [high[axis] - low[axis] + 1 for axis in range(3)]
-    stride = max(1, math.ceil(max(size) / GRID_SIDE))
-    cells = [math.ceil(side / stride) for side in size]
-    vector = not isinstance(grid.background, (float, int, bool))
-    result = np.empty(cells, np.float32)
-    for x in range(cells[0]):
-        slab = np.zeros((stride, cells[1] * stride, cells[2] * stride) + ((3,) if vector else ()), np.float32)
-        grid.copyToArray(slab, ijk=(low[0] + x * stride, low[1], low[2]))
-        if vector:
-            slab = slab.mean(axis=3)
-        result[x] = slab.reshape(stride, cells[1], stride, cells[2], stride).mean(axis=(0, 2, 4))
-    #! A VDB voxel has its centre at its index.
-    start = [low[axis] - 0.5 for axis in range(3)]
-    origin = mathutils.Vector(grid.transform.indexToWorld(start))
-    matrix = mathutils.Matrix.Identity(4)
-    matrix.translation = origin
-    for axis in range(3):
-        end = list(start)
-        end[axis] += stride
-        matrix.col[axis] = (*(mathutils.Vector(grid.transform.indexToWorld(end)) - origin), 0.0)
-    return cells, matrix, result.transpose(2, 1, 0).tobytes()
+    volume.grids.load()
+    if len(volume.grids) == 0:
+        return ""
+    handle, path = tempfile.mkstemp(".vdb", "noorray-", bpy.app.tempdir or None)
+    os.close(handle)
+    if not volume.grids.save(path):
+        os.remove(path)
+        return ""
+    return path
 
 
 def fluid_domain(object):
@@ -87,24 +113,29 @@ def fluid_domain(object):
     return None
 
 
+#! Values x fastest from the corner of voxel 0, None without the grid; as in Cycles, the colour grid is the RGB of its RGBA.
 def fluid_grid(object, name):
     domain = fluid_domain(object)
-    if name not in {"density", "flame", "heat", "temperature"}:
+    stored = {"density": 1, "flame": 1, "heat": 1, "temperature": 1, "color": 4, "velocity": 3}.get(name)
+    if stored is None:
         return None
     property = getattr(domain, f"{name}_grid")
     size = tuple(domain.domain_resolution)
     if len(property) == 0 or 0 in size:
         return None
-    scale = round((len(property) / math.prod(size)) ** (1.0 / 3.0))
+    scale = round((len(property) / stored / math.prod(size)) ** (1.0 / 3.0))
     cells = [side * scale for side in size]
     values = np.empty(len(property), np.float32)
     property.foreach_get(values)
+    channels = 1 if stored == 1 else 3
+    if stored == 4:
+        values = np.ascontiguousarray(values.reshape(-1, 4)[:, :3])
     low, high = object.bound_box[0], object.bound_box[6]
     matrix = mathutils.Matrix.Identity(4)
     for axis in range(3):
         matrix[axis][axis] = (high[axis] - low[axis]) / cells[axis]
         matrix[axis][3] = low[axis]
-    return cells, matrix, values.tobytes()
+    return (*cells, channels), matrix, values.tobytes()
 
 
 #! The hair strands of the particle systems of an object: for each system the material slot, points per strand, positions in the object, and radii along a strand.

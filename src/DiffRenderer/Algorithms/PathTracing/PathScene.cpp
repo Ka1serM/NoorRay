@@ -125,6 +125,7 @@ PathScene::PathScene(Core::Random& random) {
         truth.albedos[3 + channel] = random.uniform(0.3f, 0.8f);
     }
     truth.translation = {random.uniform(-0.25f, 0.25f), objectHeight, random.uniform(-0.25f, 0.25f)};
+    truth.specular = {random.uniform(0.2f, 0.45f), random.uniform(0.3f, 0.7f)};
 }
 
 PathParameters PathScene::perturb(Core::Random& random) const {
@@ -133,6 +134,7 @@ PathParameters PathScene::perturb(Core::Random& random) const {
         albedo = random.uniform(0.3f, 0.7f);
     start.translation = {truth.translation[0] + getSignedOffset(random, 0.15f, 0.3f), truth.translation[1] + getSignedOffset(random, 0.1f, 0.15f),
                          truth.translation[2] + getSignedOffset(random, 0.15f, 0.3f)};
+    start.specular = {truth.specular[0] + random.uniform(0.2f, 0.35f), random.uniform(0.05f, 0.15f)};
     return start;
 }
 

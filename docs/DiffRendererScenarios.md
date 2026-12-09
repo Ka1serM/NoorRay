@@ -64,7 +64,7 @@ Check the exact values in the papers when a method is finished. Our ports may di
 | `sdf` | SDF + colour voxel grid | sphere tracing of the opaque surface, relaxed boundary term (Wang et al. 2024) | Scene, Object | coarse-to-fine from 32³, redistancing after every step, mesh by marching cubes |
 | `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, xatlas textures; see the deviations below |
 | `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | slow, few views per step |
-| `dvr-tf` | the known volume + a 1D RGBA transfer function | ray marching | Volume | only the transfer function is learned |
+| `dvr-tf` | the known volume + a 1D RGBA transfer function (64 piecewise-linear entries) | emission–absorption ray marching with the step of the dataset, manual adjoint (DiffDVR, Weiss and Westermann 2022) | Volume | only the transfer function is learned; the transfer function is not unique, so the test checks the PSNR, not the entries |
 
 ### Deviations of `mesh` from nvdiffrec
 

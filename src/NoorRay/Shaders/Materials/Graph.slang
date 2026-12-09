@@ -37,6 +37,18 @@ float4 graphParameter(uint4 material, float index) {
     return parameters[uint(index)];
 }
 
+//! The texel of a lookup, linear and straight. All uses of an image share its texels, the stored colours scaled by alpha: a lookup divides the
+//! filtered colour by alpha where it wants the straight colour, as Cycles does, and then decodes sRGB.
+float4 decodeTexel(MaterialTextureRecord record, float4 texel) {
+    if ((record.channel & textureChannelAssociated) != 0 && texel.w > 0.0)
+        texel.xyz /= texel.w;
+    if ((record.channel & textureChannelSrgb) == 0)
+        return texel;
+    const float3 encoded = max(texel.xyz, 0.0);
+    const float3 linear = select(encoded <= 0.04045, encoded / 12.92, pow((encoded + 0.055) / 1.055, 2.4));
+    return float4(linear, texel.w);
+}
+
 //! Images store v from the top, so v flips; uvGradients are the gradients of UV map 0.
 [noinline]
 float4 graphTexture(uint4 material, float4 uvGradients, float slot, float2 uv) {
@@ -51,7 +63,7 @@ float4 graphTexture(uint4 material, float4 uvGradients, float slot, float2 uv) {
     sampler.value = record.sampler;
     const float2 dx = float2(dot(record.row0.xy, uvGradients.xy), -dot(record.row1.xy, uvGradients.xy));
     const float2 dy = float2(dot(record.row0.xy, uvGradients.zw), -dot(record.row1.xy, uvGradients.zw));
-    return texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), dx, dy);
+    return decodeTexel(record, texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), dx, dy));
 }
 
 //! Bob Jenkins' lookup3 hashes, as Blender's procedural textures use them.

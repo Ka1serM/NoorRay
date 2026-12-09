@@ -17,9 +17,6 @@ namespace {
 using Materials::NodeRef;
 using Materials::SocketRef;
 
-//! The voxels of the grid along the longest side.
-constexpr std::uint32_t gridSide = 256;
-
 Core::float3 clampPositive(const Core::float3 value) {
     return Core::max(value, Core::float3{});
 }
@@ -37,35 +34,6 @@ Core::float3 blackbodyTable(const float kelvin) {
     return table[static_cast<std::size_t>(std::clamp(position + 0.5f, 0.0f, float(table.size() - 1)))];
 }
 
-//! The pack of Common/Math.slang.
-std::uint32_t packRgb9e5(const Core::float3 value) {
-    constexpr float largest = 65408.0f;
-    const std::array channels{std::clamp(value.x, 0.0f, largest), std::clamp(value.y, 0.0f, largest), std::clamp(value.z, 0.0f, largest)};
-    const float peak = std::max({channels[0], channels[1], channels[2]});
-    if (!(peak > 0.0f))
-        return 0;
-    int exponent = std::max(-16, static_cast<int>(std::floor(std::log2(peak)))) + 16;
-    float scale = std::exp2(static_cast<float>(24 - exponent));
-    if (std::floor(peak * scale + 0.5f) == 512.0f) {
-        scale *= 0.5f;
-        ++exponent;
-    }
-    std::uint32_t packed = static_cast<std::uint32_t>(exponent) << 27;
-    for (std::size_t channel = 0; channel < 3; ++channel)
-        packed |= static_cast<std::uint32_t>(channels[channel] * scale + 0.5f) << (9 * channel);
-    return packed;
-}
-
-}
-
-Core::float3 VolumeReader::Field::at(const Core::float3 objectPoint) const {
-    if (!grid)
-        return values.front();
-    const float position = grid->sample(grid->toGrid.transformPoint(objectPoint)) / std::max(grid->maximum, 1e-20f) * float(values.size() - 1);
-    const auto base = static_cast<std::size_t>(std::clamp(position, 0.0f, float(values.size() - 1)));
-    const std::size_t next = std::min(base + 1, values.size() - 1);
-    const float weight = std::clamp(position - float(base), 0.0f, 1.0f);
-    return values[base] * (1.0f - weight) + values[next] * weight;
 }
 
 Core::float3 VolumeReader::Field::mean() const {
@@ -75,13 +43,13 @@ Core::float3 VolumeReader::Field::mean() const {
     return sum / float(values.size());
 }
 
-Core::float3 VolumeReader::Emission::at(const Core::float3 objectPoint) const {
-    const Core::float3 base = clampPositive(color.at(objectPoint)) * std::max(strength.at(objectPoint).x, 0.0f);
+Core::float3 VolumeReader::Emission::constant() const {
+    const Core::float3 base = clampPositive(color.values.front()) * std::max(strength.values.front().x, 0.0f);
     if (blackbody < 0.0f)
         return base;
     //! The Principled Volume of Cycles.
     constexpr float sigma = 5.670373e-8f * 1e-6f / Core::pi;
-    const float kelvin = std::max(temperature.at(objectPoint).x * temperatureGrid.at(objectPoint).x, 0.0f);
+    const float kelvin = std::max(temperature.values.front().x * temperatureGrid.values.front().x, 0.0f);
     const float intensity = sigma * (1.0f + blackbody * (kelvin * kelvin * kelvin * kelvin - 1.0f));
     return base * blackbodyTable(kelvin) * std::max(intensity, 0.0f);
 }
@@ -99,7 +67,7 @@ std::optional<Scene::Volume> VolumeReader::read(const NodeRef shader, const std:
     this->textures = &textures;
     links = {};
     gridMaximum = [grids](const std::string& grid) -> std::optional<float> {
-        const HostGrid* found = grids ? grids->find(grid) : nullptr;
+        const std::shared_ptr<const Scene::SparseGrid> found = grids ? grids->find(grid) : nullptr;
         return found ? std::optional(found->maximum) : std::nullopt;
     };
     volume = {};
@@ -108,17 +76,20 @@ std::optional<Scene::Volume> VolumeReader::read(const NodeRef shader, const std:
     volume.scattering = {};
     densityField.reset();
     densityAttribute = {};
+    albedo = {};
     emissions.clear();
     closures = 0;
     scatters = false;
     shade(shader, 1.0f);
     if (closures > 1 && (volume.densityGraph || densityField))
         unsupported("its volume adds shaders to one with a linked density, whose density then scales all of them");
-    if (densityField || std::ranges::any_of(emissions, [](const Emission& emission) { return !emission.isConstant(); }))
-        bakeGrids();
+    if (closures > 1 && !albedo.isConstant())
+        unsupported("its volume adds shaders to one with a colour grid, whose colour then tints all of them");
+    if (grids)
+        useGrids();
     else
         for (const Emission& emission : emissions)
-            volume.emissionRate = volume.emissionRate + emission.at({});
+            volume.emissionRate = volume.emissionRate + emission.constant();
     if (reader.failed())
         return std::nullopt;
     return std::move(volume);
@@ -137,6 +108,8 @@ VolumeReader::Field VolumeReader::field(const SocketRef input, const std::size_t
         else {
             result.grid = grids->find(ramp->grid);
             result.values = std::move(ramp->values);
+            result.weights = ramp->weights;
+            result.perChannel = ramp->perChannel;
         }
         if (ramp)
             return result;
@@ -147,11 +120,12 @@ VolumeReader::Field VolumeReader::field(const SocketRef input, const std::size_t
     return result;
 }
 
-VolumeReader::Field VolumeReader::gridField(const std::string& name) {
+VolumeReader::Field VolumeReader::gridField(const std::string& name, const bool perChannel) {
     Field result;
-    result.grid = grids ? grids->find(name) : nullptr;
+    result.grid = grids && !name.empty() ? grids->find(name) : nullptr;
     if (!result.grid)
         return result;
+    result.perChannel = perChannel;
     const float maximum = result.grid->maximum;
     result.values = {{}, {maximum, maximum, maximum}};
     return result;
@@ -253,17 +227,28 @@ void VolumeReader::principled(const NodeRef node, const float weight) {
         const SocketRef socket = input(name);
         return grids && socket ? socket->text : std::string();
     };
-    if (const std::string color = attribute("Color Attribute"); !color.empty() && grids->find(color))
-        unsupported(std::format("the volume shader '{}' reads its colour from a grid, which does not render", node->name));
     ++closures;
     const float scale = density(node, input("Density"), gridField(attribute("Density Attribute"))) * weight;
     const Core::float3 one{1.0f, 1.0f, 1.0f};
     const Core::float3 color = clampPositive(constant(input("Color"), 3));
     const Core::float3 tint = clampPositive(constant(input("Absorption Color"), 3));
-    //! Cycles' absorption of the Principled Volume: (1 - color)(1 - sqrt(absorption color)).
+    //! Cycles' absorption of the Principled Volume: (1 - color)(1 - sqrt(absorption color)), where color is the Color input times the colour grid.
     const Core::float3 root{std::sqrt(tint.x), std::sqrt(tint.y), std::sqrt(tint.z)};
-    volume.scattering = volume.scattering + color * scale;
-    volume.absorption = volume.absorption + clampPositive(one - color) * clampPositive(one - root) * scale;
+    if (Field grid = gridField(attribute("Color Attribute"), true); !grid.isConstant()) {
+        if (!albedo.isConstant())
+            unsupported(std::format("the volume shader '{}' reads a second colour grid, which renders as the first", node->name));
+        else {
+            //! The colour is a field of the bricks; the coefficients are those of colour 1 and 0, which the colour scales per point.
+            for (Core::float3& value : grid.values)
+                value = value * color;
+            albedo = std::move(grid);
+            volume.scattering = volume.scattering + one * scale;
+            volume.absorption = volume.absorption + clampPositive(one - root) * scale;
+        }
+    } else {
+        volume.scattering = volume.scattering + color * scale;
+        volume.absorption = volume.absorption + clampPositive(one - color) * clampPositive(one - root) * scale;
+    }
     Emission emission{.color = field(input("Emission Color"), 3), .strength = field(input("Emission Strength"), 1)};
     for (Core::float3& value : emission.strength.values)
         value = value * weight;
@@ -314,64 +299,68 @@ void VolumeReader::phase(const NodeRef node) {
         volume.draineAlpha = number("Alpha");
 }
 
-void VolumeReader::bakeGrids() {
-    std::vector<const HostGrid*> used;
-    const auto use = [&](const Field& field) {
-        if (field.grid && !std::ranges::contains(used, field.grid))
-            used.push_back(field.grid);
-    };
+Scene::VolumeField VolumeReader::volumeField(const Field& field, std::vector<std::shared_ptr<const Scene::SparseGrid>>& used) {
+    Scene::VolumeField result;
+    result.value = field.values.front();
+    if (!field.grid)
+        return result;
+    result.weights = field.weights;
+    result.perChannel = field.perChannel ? 1u : 0u;
+    const auto found = std::ranges::find(used, field.grid);
+    result.grid = static_cast<std::uint32_t>(found - used.begin());
+    if (found == used.end())
+        used.push_back(field.grid);
+    result.first = static_cast<std::uint32_t>(volume.fieldValues.size());
+    result.count = static_cast<std::uint32_t>(field.values.size());
+    volume.fieldValues.insert(volume.fieldValues.end(), field.values.begin(), field.values.end());
+    return result;
+}
+
+void VolumeReader::useGrids() {
+    //! The density grid comes first, so that the bricks have its voxels.
+    std::vector<std::shared_ptr<const Scene::SparseGrid>> used;
     if (densityField) {
-        use(*densityField);
-        use(densityAttribute);
+        volume.densityField = volumeField(*densityField, used);
+        volume.densityFactor = volumeField(densityAttribute, used);
     }
-    const bool emits = std::ranges::any_of(emissions, [](const Emission& emission) { return !emission.isConstant(); });
+    volume.albedo = volumeField(albedo, used);
     for (const Emission& emission : emissions) {
-        use(emission.color);
-        use(emission.strength);
-        use(emission.temperature);
-        use(emission.temperatureGrid);
+        Scene::VolumeEmission& term = volume.emissionFields.emplace_back();
+        term.color = volumeField(emission.color, used);
+        term.strength = volumeField(emission.strength, used);
+        term.temperature = volumeField(emission.temperature, used);
+        term.temperatureGrid = volumeField(emission.temperatureGrid, used);
+        term.blackbody = emission.blackbody;
     }
-    if (used.empty())
+    if (used.empty()) {
+        volume.emissionFields.clear();
+        volume.fieldValues.clear();
         return;
-    const HostGrid& first = *used.front();
-    Core::Bounds bounds{{}, {float(first.size.x), float(first.size.y), float(first.size.z)}};
-    for (const HostGrid* grid : used)
-        bounds.grow((first.toGrid * grid->toObject).transformBounds({{}, {float(grid->size.x), float(grid->size.y), float(grid->size.z)}}));
-    const Core::float3 low{std::floor(bounds.min.x + 1e-3f), std::floor(bounds.min.y + 1e-3f), std::floor(bounds.min.z + 1e-3f)};
-    const Core::float3 extent{std::ceil(bounds.max.x - 1e-3f) - low.x, std::ceil(bounds.max.y - 1e-3f) - low.y, std::ceil(bounds.max.z - 1e-3f) - low.z};
-    const float step = std::max(Core::maxComponent(extent) / float(gridSide), 1.0f);
-    const auto voxels = [&](const float side) { return std::max(static_cast<std::uint32_t>(std::ceil(side / step)), 1u); };
-    volume.resolution = {voxels(extent.x), voxels(extent.y), voxels(extent.z)};
-    volume.kind = Scene::VolumeKind::Grid;
-    volume.bounds = {{}, {float(volume.resolution.x), float(volume.resolution.y), float(volume.resolution.z)}};
-    Core::Transform local;
-    for (int axis = 0; axis < 3; ++axis) {
-        local.rows[axis][axis] = step;
-        local.rows[axis][3] = (&low.x)[axis];
     }
-    volume.transform = first.toObject * local;
-    const std::size_t slice = std::size_t{volume.resolution.x} * volume.resolution.y;
-    volume.density.resize(slice * volume.resolution.z);
-    if (emits)
-        volume.emissionGrid.resize(volume.density.size());
-    parallelFor(volume.density.size(), [&](std::size_t, const std::size_t begin, const std::size_t end) {
-        for (std::size_t voxel = begin; voxel < end; ++voxel) {
-            const std::size_t row = voxel % slice;
-            const Core::float3 point = volume.transform.transformPoint(
-                {float(row % volume.resolution.x) + 0.5f, float(row / volume.resolution.x) + 0.5f, float(voxel / slice) + 0.5f});
-            const float density = densityField ? std::max(densityField->at(point).x * densityAttribute.at(point).x, 0.0f) : 1.0f;
-            volume.density[voxel] = Core::toHalf(std::min(density, 65504.0f)).bits;
-            if (!emits)
-                continue;
-            Core::float3 emission;
-            for (const Emission& term : emissions)
-                emission = emission + term.at(point);
-            volume.emissionGrid[voxel] = packRgb9e5(emission);
-        }
-    });
-    if (!emits)
-        for (const Emission& emission : emissions)
-            volume.emissionRate = volume.emissionRate + emission.at({});
+    volume.kind = Scene::VolumeKind::Sparse;
+    volume.grids = std::move(used);
+    volume.clipping = grids->getClipping();
+    volume.fullPrecision = grids->isFullPrecision();
+    //! Index space of the first grid: its voxels, and those of the others where they fall, with the cell of the trilinear fringe around them.
+    const Scene::SparseGrid& first = *volume.grids.front();
+    volume.transform = first.indexToObject;
+    const Core::Transform toFirst = first.indexToObject.inverse();
+    Core::Bounds bounds;
+    for (const std::shared_ptr<const Scene::SparseGrid>& grid : volume.grids) {
+        const Core::Transform toVolume = toFirst * grid->indexToObject;
+        const auto add = [&](const Scene::GridCoord low, const Core::float3 side) {
+            const Core::float3 corner{float(low.x), float(low.y), float(low.z)};
+            bounds.grow(toVolume.transformBounds({corner, corner + side}));
+        };
+        if (grid->isDense())
+            add(grid->origin, {float(grid->denseSize.x), float(grid->denseSize.y), float(grid->denseSize.z)});
+        for (const Scene::GridCoord leaf : grid->leaves)
+            add(leaf, {8.0f, 8.0f, 8.0f});
+        for (const Scene::GridTile& tile : grid->tiles)
+            add(tile.origin, {float(tile.side), float(tile.side), float(tile.side)});
+    }
+    const Core::float3 fringe{8.0f, 8.0f, 8.0f};
+    volume.bounds = bounds.isEmpty() ? Core::Bounds{} : Core::Bounds{bounds.min - fringe, bounds.max + fringe};
 }
 
 }

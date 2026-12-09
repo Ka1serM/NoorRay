@@ -184,7 +184,7 @@ void MaterialCompiler::principled(Record& record, const NodeRef node) {
                 continue;
             }
             if (input->slot && sourceType == "TEX_IMAGE" && input->color) {
-                if (imageTexture(record, *input->slot, source.node, source.socket, true, 0))
+                if (imageTexture(record, *input->slot, source.node, source.socket, 0))
                     material.*input->color = {1.0f, 1.0f, 1.0f};
                 continue;
             }
@@ -287,14 +287,13 @@ void MaterialCompiler::normalMap(Record& record, const NodeRef node, const char*
         return;
     }
     const bool coat = std::string_view(name) == "Coat Normal";
-    if (!imageTexture(record, coat ? TextureSlot::CoatNormal : TextureSlot::Normal, image.node, image.socket, false, 0))
+    if (!imageTexture(record, coat ? TextureSlot::CoatNormal : TextureSlot::Normal, image.node, image.socket, 0))
         return;
     (coat ? record.result.material.coatNormalScale : record.result.material.normalScale) = socketNumber(strength);
     record.result.needs.tangents = true;
 }
 
-bool MaterialCompiler::imageTexture(Record& record, const TextureSlot slot, const NodeRef node, const SocketRef socket, const bool srgb,
-                                    const std::uint32_t channel) {
+bool MaterialCompiler::imageTexture(Record& record, const TextureSlot slot, const NodeRef node, const SocketRef socket, const std::uint32_t channel) {
     if (text(node, "image").empty()) {
         unsupported(record, std::format("the image node '{}' has no image", node->name));
         return false;
@@ -302,13 +301,13 @@ bool MaterialCompiler::imageTexture(Record& record, const TextureSlot slot, cons
     Scene::MaterialTexture texture;
     texture.channel = socket->name == "Alpha" ? 3 : channel;
     uvMapping(record, node, texture);
-    //! Cycles scales the colours by alpha unless the Alpha output has a link, and then divides the filtered colours by alpha.
-    const bool readsAlpha = srgb && links.isLinked(outputNamed(node, "Alpha"));
-    const NodeTextureUse use = !srgb ? NodeTextureUse::Data : readsAlpha ? NodeTextureUse::Straight : NodeTextureUse::Premultiplied;
+    //! As Cycles, whatever socket it feeds: the image keeps its colour space, and a link from the Alpha output divides the filtered colours by alpha.
+    const bool readsAlpha = links.isLinked(outputNamed(node, "Alpha"));
+    const NodeTextureUse use = readsAlpha ? NodeTextureUse::Straight : NodeTextureUse::Premultiplied;
     const std::expected<NodeTexture, std::string> image = textures.load(*node.tree, node.index, use);
     if (image) {
         texture.texture = image->texture;
-        texture.associated = readsAlpha && image->associated;
+        texture.associated = image->associated;
     }
     const std::string extension = text(node, "extension");
     const std::optional<Scene::TextureWrap> wrap = toWrap(extension);
@@ -337,7 +336,7 @@ bool MaterialCompiler::scalarTexture(Record& record, const TextureSlot slot, con
     }
     if (!source.node || nodeType(source.node) != "TEX_IMAGE")
         return false;
-    return imageTexture(record, slot, source.node, source.socket, false, channel);
+    return imageTexture(record, slot, source.node, source.socket, channel);
 }
 
 void MaterialCompiler::uvMapping(Record& record, const NodeRef imageNode, Scene::MaterialTexture& texture) {

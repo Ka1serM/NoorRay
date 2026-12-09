@@ -19,7 +19,7 @@ struct PathSampling {
     bool boundary = true;
 };
 
-//! Direct illumination of triangle meshes with ray queries; the backward pass adds edge sampling of the primary and the shadow silhouettes.
+//! Direct illumination only, light and GGX samples combined by MIS; the backward pass adds edge sampling of primary and shadow silhouettes.
 class PathTracer {
 public:
     static constexpr std::uint32_t width = 256;

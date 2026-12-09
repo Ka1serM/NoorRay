@@ -120,7 +120,7 @@ bool Scene::remove(const TextureHandle handle) {
 void Scene::releaseTextureData() {
     for (std::uint32_t dense = 0; dense < textures.size(); ++dense)
         if (textures.keyAt(dense) != environment.texture)
-            textures.getValues()[dense].data = {};
+            textures.getValues()[dense].data.clear();
 }
 
 bool Scene::remove(const InstanceHandle handle) {

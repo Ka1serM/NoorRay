@@ -97,6 +97,24 @@ void SceneDecoder::validate(const Scene::Volume& volume) {
     if ((!volume.emissionGrid.empty() && volume.emissionGrid.size() != voxels) || volume.mask.size() != countOf(volume.maskResolution))
         refuse(std::format("the volume '{}' with an emission or a mask of the wrong size", volume.name));
     validateGraph(volume.name, volume.densityGraph, volume.densityParameters.size(), volume.densityTextures.size());
+    const auto badField = [&](const Scene::VolumeField& field) {
+        return !field.isConstant()
+               && (field.grid >= volume.grids.size() || field.first > volume.fieldValues.size() || field.count > volume.fieldValues.size() - field.first);
+    };
+    bool bad = volume.kind == Scene::VolumeKind::Sparse && volume.grids.empty();
+    bad = bad || std::ranges::any_of(volume.grids, [](const auto& grid) { return !grid; }) || badField(volume.densityField) || badField(volume.densityFactor)
+          || badField(volume.albedo);
+    for (const Scene::VolumeEmission& emission : volume.emissionFields)
+        bad = bad || badField(emission.color) || badField(emission.strength) || badField(emission.temperature) || badField(emission.temperatureGrid);
+    if (bad)
+        refuse(std::format("the sparse volume '{}' with a field of a grid or values that do not exist", volume.name));
+}
+
+void SceneDecoder::validate(const Scene::SparseGrid& grid) {
+    const std::uint64_t voxels = grid.isDense() ? countOf(grid.denseSize) : std::uint64_t{grid.leaves.size()} * 512;
+    if ((grid.channels != 1 && grid.channels != 3) || grid.values.size() != voxels * grid.channels * sizeof(float)
+        || std::ranges::any_of(grid.tiles, [](const Scene::GridTile& tile) { return tile.side % 8 != 0; }))
+        refuse(std::format("the grid '{}' with {} bytes of values for {} voxels", grid.name, grid.values.size(), voxels));
 }
 
 void SceneDecoder::validate(const Scene::Environment& environment) {

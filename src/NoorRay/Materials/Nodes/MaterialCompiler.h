@@ -38,7 +38,7 @@ public:
     MaterialCompiler(NodeDiagnostics& diagnostics, NodeTextureSource& textures, AttributeTables* attributeTables, Folder& folder)
         : diagnostics(diagnostics), textures(textures), attributeTables(attributeTables), folder(folder) {}
 
-    //! The properties of the tree give the settings of the material: use_nodes, pass_index, displacement_method, emission_sampling, diffuse_color, metallic and roughness.
+    //! use_nodes, pass_index, displacement_method, emission_sampling, diffuse_color, metallic and roughness come from the tree's properties.
     CompiledMaterial compile(const NodeTree& tree, const std::string& name);
 
 private:
@@ -52,7 +52,7 @@ private:
     void principled(Record& record, NodeRef node);
     void approximate(Record& record, NodeRef node);
     void normalMap(Record& record, NodeRef node, const char* name);
-    bool imageTexture(Record& record, Scene::TextureSlot slot, NodeRef node, SocketRef socket, bool srgb, std::uint32_t channel);
+    bool imageTexture(Record& record, Scene::TextureSlot slot, NodeRef node, SocketRef socket, std::uint32_t channel);
     bool scalarTexture(Record& record, Scene::TextureSlot slot, SocketRef socket);
     void uvMapping(Record& record, NodeRef imageNode, Scene::MaterialTexture& texture);
     void displacement(Record& record, const NodeTree& tree, NodeRef output, GraphCompiler::Result& graph);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,10 +27,12 @@ public:
 private:
     //! A socket over the values of one grid: one value for a constant, or a table from 0 to the maximum of the grid.
     struct Field {
-        const HostGrid* grid = nullptr;
+        std::shared_ptr<const Scene::SparseGrid> grid;
         std::vector<Core::float3> values{{1.0f, 1.0f, 1.0f}};
+        //! How a colour or vector grid reads: see Materials::Folder::Ramp.
+        Core::float3 weights{1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f};
+        bool perChannel = false;
 
-        Core::float3 at(Core::float3 objectPoint) const;
         Core::float3 mean() const;
         bool isConstant() const { return !grid; }
     };
@@ -41,7 +44,8 @@ private:
         Field temperature;
         Field temperatureGrid;
 
-        Core::float3 at(Core::float3 objectPoint) const;
+        //! The emission of constant fields.
+        Core::float3 constant() const;
         bool isConstant() const;
     };
 
@@ -51,11 +55,14 @@ private:
     void unsupported(const std::string& message);
     //! The socket as components values; a chain that does not depend on one grid gives its mean.
     Field field(Materials::SocketRef input, std::size_t components);
-    Field gridField(const std::string& name);
+    //! A grid as a float, which for a colour or vector grid is the average of its channels as in Cycles; perChannel keeps the channels.
+    Field gridField(const std::string& name, bool perChannel = false);
     Core::float3 constant(Materials::SocketRef input, std::size_t components);
     //! The scale of a closure by the density input: a constant factor, or 1 after the density became the grid of the volume.
     float density(Materials::NodeRef node, Materials::SocketRef input, const Field& attribute);
-    void bakeGrids();
+    //! Makes the volume Sparse over the grids that its fields read, which the device builds into bricks.
+    void useGrids();
+    Scene::VolumeField volumeField(const Field& field, std::vector<std::shared_ptr<const Scene::SparseGrid>>& used);
 
     Reader& reader;
     Diagnostics& diagnostics;
@@ -67,6 +74,8 @@ private:
     Scene::Volume volume;
     std::optional<Field> densityField;
     Field densityAttribute;
+    //! The colour grid of a Principled Volume times its colour; constant without one.
+    Field albedo;
     std::vector<Emission> emissions;
     std::uint32_t closures = 0;
     bool scatters = false;

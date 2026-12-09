@@ -16,7 +16,7 @@ struct RendererSettings {
     PrimaryVisibility primaryVisibility = PrimaryVisibility::Traced;
     Shading shading = Shading::PathTraced;
     //! Accumulation resamples only within each frame, so that the frames stay independent and the sum converges.
-    Reuse reuse = Reuse::Pt;
+    Reuse reuse = Reuse::Off;
     Denoiser denoiser = Denoiser::OpenDlssRr;
     //! The render resolution over the display resolution when DLSS-RR upscales.
     float renderScale = 0.5f;

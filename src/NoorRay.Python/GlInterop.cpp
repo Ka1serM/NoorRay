@@ -82,7 +82,7 @@ struct Gl {
     GLenum(NOORRAY_GL_API* clientWaitSync)(GLsync, unsigned int, GLuint64);
     void(NOORRAY_GL_API* deleteSync)(GLsync);
     void(NOORRAY_GL_API* flush)();
-    void(NOORRAY_GL_API* getUnsignedBytei_v)(GLenum, GLuint, unsigned char*);
+    void(NOORRAY_GL_API* getUnsignedByteIndexed)(GLenum, GLuint, unsigned char*);
     void(NOORRAY_GL_API* createMemoryObjects)(GLsizei, GLuint*);
     void(NOORRAY_GL_API* deleteMemoryObjects)(GLsizei, const GLuint*);
     void(NOORRAY_GL_API* memoryObjectParameteriv)(GLuint, GLenum, const GLint*);
@@ -197,7 +197,7 @@ std::expected<Gl*, Core::Error> loadGl() {
     load(*loader, gl.clientWaitSync, "glClientWaitSync", missing);
     load(*loader, gl.deleteSync, "glDeleteSync", missing);
     load(*loader, gl.flush, "glFlush", missing);
-    load(*loader, gl.getUnsignedBytei_v, "glGetUnsignedBytei_vEXT", missing);
+    load(*loader, gl.getUnsignedByteIndexed, "glGetUnsignedBytei_vEXT", missing);
     load(*loader, gl.createMemoryObjects, "glCreateMemoryObjectsEXT", missing);
     load(*loader, gl.deleteMemoryObjects, "glDeleteMemoryObjectsEXT", missing);
     load(*loader, gl.memoryObjectParameteriv, "glMemoryObjectParameterivEXT", missing);
@@ -235,6 +235,8 @@ struct Garbage {
     GLsync fence = nullptr;
 };
 std::vector<Garbage> garbage;
+//! The textures of every open interop, its slots and its target: another viewport may have its target bound, and it must not take it as its own.
+std::set<GLuint> bound;
 
 void collectGarbage(Gl& gl) {
     for (const Garbage& item : garbage) {
@@ -273,7 +275,7 @@ std::expected<void, Core::Error> checkDevice(Gl& gl, NoorRHI::Device& device) {
     gl.getIntegerv(glNumDeviceUuids, &count);
     for (GLint index = 0; index < count; ++index) {
         std::array<unsigned char, 16> uuid{};
-        gl.getUnsignedBytei_v(glDeviceUuid, static_cast<GLuint>(index), uuid.data());
+        gl.getUnsignedByteIndexed(glDeviceUuid, static_cast<GLuint>(index), uuid.data());
         if (std::ranges::equal(uuid, handles->deviceUuid))
             return {};
     }
@@ -291,7 +293,7 @@ std::expected<GLuint, Core::Error> findTarget(Gl& gl, const std::set<GLuint>& ow
         gl.activeTexture(glTexture0 + static_cast<GLenum>(unit));
         GLint name = 0;
         gl.getIntegerv(glTextureBinding2D, &name);
-        if (name == 0 || own.contains(static_cast<GLuint>(name)))
+        if (name == 0 || own.contains(static_cast<GLuint>(name)) || bound.contains(static_cast<GLuint>(name)))
             continue;
         GLint textureWidth = 0;
         GLint textureHeight = 0;
@@ -312,19 +314,23 @@ std::expected<GLuint, Core::Error> findTarget(Gl& gl, const std::set<GLuint>& ow
 }
 
 GlInterop::~GlInterop() {
-    for (const Slot& slot : slots)
-        garbage.push_back({slot.memoryObject, slot.texture, 0, static_cast<GLsync>(slot.fence)});
-    garbage.push_back({0, 0, semaphore, nullptr});
+    for (Slot& slot : slots) {
+        garbage.push_back({slot.memoryObject, slot.texture, slot.semaphore, static_cast<GLsync>(slot.fence)});
+        bound.erase(slot.texture);
+    }
+    bound.erase(target);
 }
 
 void GlInterop::release() {
     for (Slot& slot : slots) {
-        garbage.push_back({slot.memoryObject, slot.texture, 0, static_cast<GLsync>(slot.fence)});
-        slot = {};
+        garbage.push_back({slot.memoryObject, slot.texture, slot.semaphore, static_cast<GLsync>(slot.fence)});
+        bound.erase(slot.texture);
+        slot.signal.close();
+        slot.memoryObject = slot.texture = slot.semaphore = 0;
+        slot.fence = nullptr;
     }
-    garbage.push_back({0, 0, semaphore, nullptr});
-    semaphore = target = 0;
-    signal.close();
+    bound.erase(target);
+    target = 0;
     if (loaded)
         collectGarbage(*loaded);
 }
@@ -385,44 +391,49 @@ std::expected<void, Core::Error> GlInterop::open(NoorRHI::Device& device, const 
             return imported;
         own.insert(slots[index].texture);
     }
-    auto handle = Core::check(signal.open(device));
-    if (!handle)
-        return std::unexpected(std::move(handle.error()));
-    gl.genSemaphores(1, &semaphore);
+    for (Slot& slot : slots) {
+        auto handle = Core::check(slot.signal.open(device));
+        if (!handle)
+            return std::unexpected(std::move(handle.error()));
+        gl.genSemaphores(1, &slot.semaphore);
 #if defined(_WIN32)
-    gl.importSemaphore(semaphore, glHandleTypeOpaqueWin32, reinterpret_cast<void*>(*handle));
-    CloseHandle(reinterpret_cast<HANDLE>(*handle));
-    if (auto imported = checkGl(gl, "import the Vulkan semaphore"); !imported)
-        return imported;
+        gl.importSemaphore(slot.semaphore, glHandleTypeOpaqueWin32, reinterpret_cast<void*>(*handle));
+        CloseHandle(reinterpret_cast<HANDLE>(*handle));
+        if (auto imported = checkGl(gl, "import the Vulkan semaphore"); !imported)
+            return imported;
 #else
-    gl.importSemaphore(semaphore, glHandleTypeOpaqueFd, static_cast<GLint>(*handle));
-    if (auto imported = checkGl(gl, "import the Vulkan semaphore"); !imported) {
-        close(static_cast<int>(*handle));
-        return imported;
-    }
+        gl.importSemaphore(slot.semaphore, glHandleTypeOpaqueFd, static_cast<GLint>(*handle));
+        if (auto imported = checkGl(gl, "import the Vulkan semaphore"); !imported) {
+            close(static_cast<int>(*handle));
+            return imported;
+        }
 #endif
+    }
     std::expected<GLuint, Core::Error> found = findTarget(gl, own, width, height);
     if (!found)
         return std::unexpected(std::move(found.error()));
     target = *found;
+    bound.insert(target);
+    for (const Slot& slot : slots)
+        bound.insert(slot.texture);
     return {};
 }
 
-std::expected<void, Core::Error> GlInterop::waitForCopy(const std::size_t slot) {
+std::expected<bool, Core::Error> GlInterop::waitForCopy(const std::size_t slot, const std::chrono::nanoseconds limit) {
     if (slot >= slotCount)
         return Core::fail(Core::ErrorCode::InvalidArgument, "the slot is not in the OpenGL interop");
     if (!slots[slot].fence)
-        return {};
+        return true;
     Gl& gl = *loaded;
     const auto fence = static_cast<GLsync>(slots[slot].fence);
-    GLenum waited = glTimeoutExpired;
-    for (int attempt = 0; attempt < 10 && waited == glTimeoutExpired; ++attempt)
-        waited = gl.clientWaitSync(fence, glSyncFlushCommandsBit, copyTimeout);
+    const GLenum waited = gl.clientWaitSync(fence, 0, static_cast<GLuint64>(limit.count()));
+    if (waited == glTimeoutExpired)
+        return false;
     gl.deleteSync(fence);
     slots[slot].fence = nullptr;
-    if (waited == glWaitFailed || waited == glTimeoutExpired)
-        return Core::fail(Core::ErrorCode::InvalidState, "OpenGL did not finish the copy of the film");
-    return {};
+    if (waited == glWaitFailed)
+        return Core::fail(Core::ErrorCode::InvalidState, "OpenGL failed to wait for the copy of the film");
+    return true;
 }
 
 std::expected<void, Core::Error> GlInterop::present(const std::size_t slot) {
@@ -432,18 +443,23 @@ std::expected<void, Core::Error> GlInterop::present(const std::size_t slot) {
         return Core::fail(Core::ErrorCode::InvalidArgument, "the slot is not in the OpenGL interop");
     Gl& gl = *loaded;
     collectGarbage(gl);
-    if (auto waited = waitForCopy(slot); !waited)
-        return waited;
-    if (auto signalled = Core::check(signal.signal()); !signalled)
+    Slot& presented = slots[slot];
+    //! The render writes a slot only after its copy, so the last wait on its semaphore has passed; the check keeps a binary semaphore from a second signal.
+    std::expected<bool, Core::Error> done = waitForCopy(slot, std::chrono::nanoseconds::zero());
+    if (!done)
+        return std::unexpected(std::move(done.error()));
+    if (!*done)
+        return Core::fail(Core::ErrorCode::InvalidState, "the slot of the film is still being copied");
+    if (auto signalled = Core::check(presented.signal.signal()); !signalled)
         return signalled;
     clearErrors(gl);
     //! NoorRHI keeps every image in the general layout.
     const GLenum layout = glLayoutGeneral;
-    gl.waitSemaphore(semaphore, 0, nullptr, 1, &slots[slot].texture, &layout);
-    gl.copyImageSubData(slots[slot].texture, glTexture2D, 0, 0, 0, 0, target, glTexture2D, 0, 0, 0, 0, static_cast<GLsizei>(width),
-                        static_cast<GLsizei>(height), 1);
-    slots[slot].fence = gl.fenceSync(glSyncGpuCommandsComplete, 0);
-    //! The wait reaches the GPU before the next signal of the binary semaphore.
+    gl.waitSemaphore(presented.semaphore, 0, nullptr, 1, &presented.texture, &layout);
+    gl.copyImageSubData(presented.texture, glTexture2D, 0, 0, 0, 0, target, glTexture2D, 0, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                        1);
+    presented.fence = gl.fenceSync(glSyncGpuCommandsComplete, 0);
+    //! A fence that OpenGL never flushes never signals, and waitForCopy does not flush.
     gl.flush();
     return checkGl(gl, "copy the film");
 }

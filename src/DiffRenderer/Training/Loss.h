@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 
@@ -25,9 +26,13 @@ public:
     //! Records the download of the loss value; read() returns it after the list completes.
     void recordReadback(NoorRHI::CommandList& list);
     [[nodiscard]] std::expected<double, NoorRHI::Error> read();
+    //! The value of the readback before the latest, which a method that keeps one step in flight reads while the GPU runs the latest.
+    [[nodiscard]] std::expected<double, NoorRHI::Error> readEarlier();
     LossKind getKind() const { return kind; }
 
 private:
+    [[nodiscard]] std::expected<double, NoorRHI::Error> readSlot(std::uint32_t slot);
+
     NoorRHI::Device* device = nullptr;
     LossKind kind = LossKind::L1Ssim;
     NoorRHI::ComputePipeline filterMomentRows;
@@ -42,7 +47,9 @@ private:
     NoorRHI::Buffer<float> partials;
     NoorRHI::Buffer<float> groupLosses;
     NoorRHI::Buffer<float> value;
-    NoorRHI::Readback<float> readback;
+    //! Two readbacks, so the GPU can write one while the CPU reads the other.
+    std::array<NoorRHI::Readback<float>, 2> readbacks;
+    std::uint32_t readbackCount = 0;
     std::uint32_t maxWidth = 0;
     std::uint32_t maxHeight = 0;
     //! True while the value holds the sum of the records since the last readback.

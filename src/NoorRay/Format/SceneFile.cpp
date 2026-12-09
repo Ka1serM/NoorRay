@@ -99,6 +99,14 @@ std::expected<std::shared_ptr<const Materials::NodeTree>, Core::Error> openShare
     return std::make_shared<Materials::NodeTree>(std::move(*tree));
 }
 
+template <>
+std::expected<std::shared_ptr<const Scene::SparseGrid>, Core::Error> openShared(BinaryReader& reader, const SceneIndex& index, const std::string_view part) {
+    std::expected<Scene::SparseGrid, Core::Error> grid = SceneDecoder(reader, index).read<Scene::SparseGrid>(part);
+    if (!grid)
+        return std::unexpected(std::move(grid.error()));
+    return std::make_shared<Scene::SparseGrid>(std::move(*grid));
+}
+
 template <class Object>
 std::expected<void, Core::Error> loadShared(BinaryReader& reader, SceneIndex& index, const std::string_view part) {
     const std::uint64_t count = reader.readCount();
@@ -149,7 +157,9 @@ std::expected<void, Core::Error> loadSharedObjects(BinaryReader& reader, SceneIn
         return loaded;
     if (auto loaded = loadShared<Materials::Program>(reader, index, "program list"); !loaded)
         return loaded;
-    return loadShared<Materials::NodeTree>(reader, index, "node tree list");
+    if (auto loaded = loadShared<Materials::NodeTree>(reader, index, "node tree list"); !loaded)
+        return loaded;
+    return loadShared<Scene::SparseGrid>(reader, index, "sparse grid list");
 }
 
 }

@@ -54,6 +54,11 @@ Core::float4 EnvironmentBuffers::readTexel(const Scene::Texture& texture, const 
         const auto channel = [&](const int i) { return Core::fromHalf(NoorRHI::half{readValue<std::uint16_t>(texel + i * 2)}); };
         return {channel(0), channel(1), channel(2), channel(3)};
     }
+    case NoorRHI::ImageFormat::Rgba16Unorm: {
+        const std::byte* texel = base + index * 8;
+        const auto channel = [&](const int i) { return float(readValue<std::uint16_t>(texel + i * 2)) / 65535.0f; };
+        return {channel(0), channel(1), channel(2), channel(3)};
+    }
     case NoorRHI::ImageFormat::Rgba8Unorm:
     case NoorRHI::ImageFormat::Rgba8Srgb: {
         const std::byte* texel = base + index * 4;

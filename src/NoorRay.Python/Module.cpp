@@ -205,7 +205,7 @@ std::optional<EngineSettings> parseSettings(PyObject* arguments, PyObject* keywo
     int temporal = settings.temporal;
     int finalRender = settings.finalRender;
     int lightTree = settings.lightTree;
-    const char* reuse = "pt";
+    const char* reuse = "off";
     const char* gaussianShading = "emissive";
     int radianceCache = settings.radianceCache;
     if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "|$IspIIIIIIffffppIspffsfI", const_cast<char**>(names), &settings.samples, &denoiser, &temporal,
@@ -304,7 +304,10 @@ PyObject* crop(PyObject* self, PyObject* arguments) {
 }
 
 PyObject* render(PyObject* self, PyObject*) {
-    return result(withoutGil([&] { return engineOf(self).render(); }));
+    const std::expected<bool, NoorRay::Core::Error> rendered = withoutGil([&] { return engineOf(self).render(); });
+    if (!rendered)
+        return raise(rendered.error());
+    return PyBool_FromLong(*rendered ? 1 : 0);
 }
 
 PyObject* denoise(PyObject* self, PyObject*) {
@@ -388,6 +391,10 @@ PyObject* readCopy(PyObject* self, PyObject* pixels) {
 
 PyObject* getCopyPending(PyObject* self, void*) {
     return PyBool_FromLong(engineOf(self).isCopyPending());
+}
+
+PyObject* getReady(PyObject* self, void*) {
+    return PyBool_FromLong(engineOf(self).isReady());
 }
 
 PyObject* getComplete(PyObject* self, void*) {
@@ -490,7 +497,7 @@ PyObject* exportScene(PyObject*, PyObject* arguments, PyObject* keywords) {
 }
 
 PyObject* prepare(PyObject*, PyObject*) {
-    NoorRay::Python::prepareIdleDevice();
+    NoorRay::Python::prepareDevice();
     Py_RETURN_NONE;
 }
 
@@ -506,7 +513,8 @@ PyMethodDef moduleMethods[] = {
      "frame, or the first and the last frame of an animation; options are the keywords of Engine.configure that the file keeps. Returns the warnings."},
     {"denoisers", getDenoisers, METH_NOARGS,
      "The denoisers of this build: off and open_dlss_rr; a build without the OpenDLSS-RR plugin, such as the web build, has no open_dlss_rr."},
-    {"prepare", prepare, METH_NOARGS, "Makes the Vulkan device on a thread, so that the first Engine opens without the wait."},
+    {"prepare", prepare, METH_NOARGS,
+     "Makes the one Vulkan device of all engines on a thread and compiles the viewport kernels there, so that an Engine opens without the wait."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -535,7 +543,8 @@ PyMethodDef engineMethods[] = {
     {"crop", crop, METH_VARARGS, "Sets the part of the image that the film covers: crop(left, top, right, bottom), from 0 to 1 with the top at 0."},
     {"read_pass", readPass, METH_VARARGS,
      "Writes a geometry pass of the first samples, top row first: read_pass(name, buffer), with Depth, Normal or Diffuse Color."},
-    {"render", render, METH_NOARGS, "Renders one frame and waits for it."},
+    {"render", render, METH_NOARGS,
+     "Renders one frame; False without one when a viewport that shares its film still waits for the GPU or OpenGL, so the next redraw tries again."},
     {"denoise", denoise, METH_NOARGS, "Denoises the film of a final render that stopped before its samples; a complete film is denoised already."},
     {"read", read, METH_O, "Writes the linear RGBA film, top row first, into a writable buffer of width * height * 4 floats."},
     {"open_gl", openGl, METH_NOARGS,
@@ -552,7 +561,8 @@ PyMethodDef engineMethods[] = {
 PyGetSetDef engineProperties[] = {
     {"complete", getComplete, nullptr, "True when the film has the configured number of samples.", nullptr},
     {"samples", getSamples, nullptr, "The number of samples in the film.", nullptr},
-    {"copy_pending", getCopyPending, nullptr, "True when a rendered frame waits for read_copy.", nullptr},
+    {"ready", getReady, nullptr, "True when a redraw of the viewport has work: a finished frame to show, or room for the next frame.", nullptr},
+    {"copy_pending", getCopyPending, nullptr, "True when a rendered frame waits for read_copy or present_gl.", nullptr},
     {"compiling", getCompiling, nullptr, "What still compiles in the background and what the frames show until it is ready; empty when nothing does.", nullptr},
     {"width", getWidth, nullptr, "The width of the film.", nullptr},
     {"height", getHeight, nullptr, "The height of the film.", nullptr},
@@ -587,10 +597,10 @@ PyModuleDef_Slot moduleSlots[] = {
     {0, nullptr},
 };
 
-//! The idle device of the closed engines ends with the module, before Python ends.
+//! The shared device ends with the module, before Python ends.
 void freeModule(void*) {
     NoorRay::Python::Reader::setHelpers({});
-    NoorRay::Python::releaseIdleDevice();
+    NoorRay::Python::releaseDevice();
 }
 
 PyModuleDef moduleDefinition = {PyModuleDef_HEAD_INIT, "noorray", "The NoorRay path tracer.", 0, moduleMethods, moduleSlots, nullptr, nullptr, freeModule};

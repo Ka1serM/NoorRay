@@ -34,7 +34,8 @@ struct GraphBakeRecord {
     //! Light: the texels. Volume: the cells, two words each.
     Ptr<uint> output;
     uint kind;
-    uint unused;
+    //! Volume bricks: the bytes of a row of the atlas words.
+    uint atlasRowBytes;
     //! The rows of the object to world transform.
     float4 objectToWorld[3];
     //! Light: x and y the local half sizes of an area light, z the radius, w the spot factor 0.5 / tan(half angle). Volume: the local bounds minimum.
@@ -45,7 +46,12 @@ struct GraphBakeRecord {
     uint4 resolution;
     //! Volume: the bits of the largest density, then the count of bricks, then the next free brick slot.
     AtomicPtr<uint> maximum;
-    Ptr<uint> bricks;
+    //! Volume bricks: the zeroed words of the 8-bit atlas in the rows of a copy to its 3D image, and xyz its bricks per side.
+    AtomicPtr<uint> atlas;
+    uint4 atlasBricks;
+    //! Volume cells: the zeroed majorant blocks after the cells, two words each; see volumeMajorantBlock.
+    AtomicPtr<uint> blocks;
+    uint2 unused;
 };
 
 struct GraphBakeArguments {
@@ -63,5 +69,5 @@ struct LightAverageArguments {
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
-static_assert(sizeof(NoorRay::Shaders::GraphBakeRecord) == 32 + 48 + 48 + 16);
+static_assert(sizeof(NoorRay::Shaders::GraphBakeRecord) == 32 + 48 + 48 + 16 + 16 + 16);
 #endif

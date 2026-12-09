@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <span>
 #include <vector>
 
+#include "NoorRHI/Device/Device.h"
 #include "NoorRay/Core/Hash.h"
 #include "NoorRay/Core/Log.h"
 #include "NoorRay/Gpu/BufferUpload.h"
@@ -35,11 +37,43 @@ std::vector<std::uint32_t> packPairs(const std::span<const std::uint16_t> values
     return packed;
 }
 
+//! False without 3D images of that size or for a grid one voxel deep, which an image of depth 1 would make 2D; those keep the grid in a buffer.
+template <class T>
+std::expected<bool, Core::Error> uploadImage(NoorRHI::Device& device, NoorRHI::Image& image, const Core::uint3 size, const NoorRHI::ImageFormat format,
+                                             const std::span<const T> texels, const char* name) {
+    const std::uint32_t largest = device.getFeatures().maxVolumeSide;
+    if (largest == 0 || size.z < 2 || std::max({size.x, size.y, size.z}) > largest || texels.size() != std::size_t{size.x} * size.y * size.z || texels.empty())
+        return false;
+    if (auto opened = Core::check(image.open(device, {.width = size.x,
+                                                      .height = size.y,
+                                                      .depth = size.z,
+                                                      .format = format,
+                                                      .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless,
+                                                      .name = name}));
+        !opened)
+        return std::unexpected(std::move(opened.error()));
+    if (auto uploaded = Core::check(image.upload(std::as_bytes(texels))); !uploaded)
+        return std::unexpected(std::move(uploaded.error()));
+    return true;
+}
+
 std::expected<void, Core::Error> uploadEmissionAndMask(NoorRHI::Device& device, const Scene::Volume& volume, VolumeGrid& grid) {
-    if (!volume.emissionGrid.empty())
-        if (auto uploaded = uploadValues<std::uint32_t>(device, grid.emission, volume.emissionGrid, false); !uploaded)
-            return uploaded;
+    if (!volume.emissionGrid.empty()) {
+        std::expected<bool, Core::Error> image = uploadImage<std::uint32_t>(device, grid.emissionImage, volume.resolution, NoorRHI::ImageFormat::E5b9g9r9Ufloat,
+                                                                            volume.emissionGrid, "volume emission");
+        if (!image)
+            return std::unexpected(std::move(image.error()));
+        if (!*image)
+            if (auto uploaded = uploadValues<std::uint32_t>(device, grid.emission, volume.emissionGrid, false); !uploaded)
+                return uploaded;
+    }
     if (volume.mask.empty())
+        return {};
+    std::expected<bool, Core::Error> image =
+        uploadImage<std::uint16_t>(device, grid.maskImage, volume.maskResolution, NoorRHI::ImageFormat::R16Float, volume.mask, "volume mask");
+    if (!image)
+        return std::unexpected(std::move(image.error()));
+    if (*image)
         return {};
     return uploadValues<std::uint32_t>(device, grid.mask, packPairs(volume.mask), false);
 }
@@ -96,12 +130,18 @@ std::expected<const VolumeGrid*, Core::Error> VolumeBuffers::getGrid(NoorRHI::De
         return finish(grid.device);
     }
     //! A file grid comes from the host once, so its maximum is found there.
-    const std::vector<std::uint32_t> packed = packPairs(volume.density);
     float maximum = 0.0f;
     for (const std::uint16_t value : volume.density)
         maximum = std::max(maximum, Core::fromHalf(Core::half{value}));
     const NoorRHI::Atomic<std::uint32_t> bits{std::bit_cast<std::uint32_t>(maximum)};
-    auto uploaded = uploadValues<std::uint32_t>(device, grid.device.density, packed, false);
+    std::expected<bool, Core::Error> image =
+        uploadImage<std::uint16_t>(device, grid.device.densityImage, volume.resolution, NoorRHI::ImageFormat::R16Float, volume.density, "volume density");
+    if (!image) {
+        grids.erase(hash);
+        return std::unexpected(std::move(image.error()));
+    }
+    std::expected<void, Core::Error> uploaded =
+        *image ? std::expected<void, Core::Error>{} : uploadValues<std::uint32_t>(device, grid.device.density, packPairs(volume.density), false);
     if (uploaded)
         uploaded = uploadValues<NoorRHI::Atomic<std::uint32_t>>(device, grid.device.maximum, std::span(&bits, 1), false);
     if (!uploaded) {
@@ -137,7 +177,10 @@ namespace {
 
 //! A volume without density and emission, as fog whose density is 0, changes no ray, so the kernels skip it and a scene of such volumes has none.
 bool isEmptyVolume(const Scene::Volume& volume) {
-    const bool emits = volume.emission.x > 0.0f || volume.emission.y > 0.0f || volume.emission.z > 0.0f || !volume.emissionGrid.empty();
+    if (volume.kind == Scene::VolumeKind::Sparse && volume.grids.empty())
+        return true;
+    const bool emits = volume.emission.x > 0.0f || volume.emission.y > 0.0f || volume.emission.z > 0.0f || !volume.emissionGrid.empty()
+                       || (volume.kind == Scene::VolumeKind::Sparse && !volume.emissionFields.empty());
     const bool extinct =
         volume.absorption.x + volume.absorption.y + volume.absorption.z + volume.scattering.x + volume.scattering.y + volume.scattering.z > 0.0f;
     return !emits && (volume.densityScale <= 0.0f || !extinct);
@@ -151,6 +194,7 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         return updated;
     for (auto& [hash, grid] : grids)
         grid.used = false;
+    bricks.begin();
     baking = false;
     std::unordered_map<std::uint64_t, Shown> nextShown;
     std::vector<Shaders::VolumeRecord> values;
@@ -168,12 +212,27 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         record.absorption = {volume.absorption.x, volume.absorption.y, volume.absorption.z, volume.emissionRate.x};
         record.scattering = {volume.scattering.x, volume.scattering.y, volume.scattering.z, volume.emissionRate.y};
         record.emission = {volume.emission.x, volume.emission.y, volume.emission.z, volume.emissionRate.z};
+        record.extinctionBound = Core::maxComponent(Core::max(volume.absorption, Core::float3{}) + Core::max(volume.scattering, Core::float3{}));
         record.maskResolution.w = std::bit_cast<std::uint32_t>(emissionMajorant(volume));
         record.resolution = {volume.resolution.x, volume.resolution.y, volume.resolution.z, 0};
         record.kind = volume.kind == Scene::VolumeKind::Grid ? Shaders::volumeKindGrid : Shaders::volumeKindHomogeneous;
         record.draineAlpha = volume.draineAlpha;
         const std::uint32_t lightSet = std::min(volume.lightSet, Shaders::lightSetCount - 1) << Shaders::lightSetShift;
         record.kind |= lightSet;
+        if (volume.kind == Scene::VolumeKind::Sparse) {
+            std::expected<const BrickVolume*, Core::Error> built = bricks.get(device, volume);
+            if (!built) {
+                //! A volume whose grids do not build stays out of the frame rather than stop it.
+                Core::Log::warning("the volume '{}' does not render: {}", volume.name, built.error().message);
+                values.pop_back();
+                continue;
+            }
+            bricks.fill(**built, record);
+            //! An emitting cell gets enough collisions per voxel to gather its emission.
+            const float voxel = std::cbrt(std::abs(volume.transform.determinant()));
+            record.maskResolution.w = (*built)->emits ? std::bit_cast<std::uint32_t>(1.0f / std::max(8.0f * voxel, 1e-20f)) : 0u;
+            continue;
+        }
         const std::size_t expected = std::size_t{volume.resolution.x} * volume.resolution.y * volume.resolution.z;
         const bool grid = volume.kind == Scene::VolumeKind::Grid && expected > 0 && (volume.densityGraph || volume.density.size() == expected);
         if (!grid) {
@@ -211,22 +270,48 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
             baking = true;
             continue;
         }
-        record.density = (*found)->density.getPtr();
-        record.maximum = (*found)->maximum.getPtr();
+        const VolumeGrid& deviceGrid = **found;
+        if (deviceGrid.density)
+            record.density = deviceGrid.density.getPtr();
+        record.maximum = deviceGrid.maximum.getPtr();
         if (shape.emission) {
-            record.emissionGrid = (*found)->emission.getPtr();
+            if (deviceGrid.emission)
+                record.emissionGrid = deviceGrid.emission.getPtr();
             record.flags.x = 1;
         }
         if (shape.mask) {
-            record.mask = (*found)->mask.getPtr();
+            if (deviceGrid.mask)
+                record.mask = deviceGrid.mask.getPtr();
             record.maskResolution = {shape.maskResolution.x, shape.maskResolution.y, shape.maskResolution.z, record.maskResolution.w};
+        }
+        const auto sampled = [](const NoorRHI::Image& image) { return image ? image.getSampledHandle().value : 0u; };
+        record.volumeTextures.y = sampled(deviceGrid.maskImage);
+        record.volumeTextures.z = sampled(deviceGrid.densityImage);
+        record.volumeTextures.w = sampled(deviceGrid.emissionImage);
+        if (record.volumeTextures.y != 0 || record.volumeTextures.z != 0 || record.volumeTextures.w != 0) {
+            std::expected<NoorRHI::SamplerHandle, Core::Error> sampler = bricks.getSampler(device);
+            if (!sampler)
+                return std::unexpected(std::move(sampler.error()));
+            record.brickTextures.z = sampler->value;
         }
         if (!volume.densityGraph)
             continue;
         const Core::uint3 cells = graphGridCells(shape.resolution);
         record.resolution = {cells.x, cells.y, cells.z, 0};
         record.cells = (*found)->cells.getPtr();
-        record.bricks = (*found)->bricks.getPtr();
+        //! The 8-bit atlas of the graph grid, sampled as a 3D image where the device has them.
+        const VolumeGrid& baked = **found;
+        if (baked.atlasWords)
+            record.bricks = NoorRHI::Ptr<std::uint32_t>(baked.atlasWords.getPtr().getAddress());
+        record.brickOrigin.w = 1;
+        record.brickNodes.w = baked.atlasRowBytes / 4;
+        record.brickAtlas = {baked.atlasBricks.x, baked.atlasBricks.y, baked.atlasBricks.z, 0};
+        if (baked.atlas) {
+            std::expected<NoorRHI::SamplerHandle, Core::Error> sampler = bricks.getSampler(device);
+            if (!sampler)
+                return std::unexpected(std::move(sampler.error()));
+            record.brickTextures = {baked.atlas.getSampledHandle().value, 0, sampler->value, Shaders::brickFlagImages};
+        }
         record.kind = Shaders::volumeKindSparse | lightSet;
         if (!codeGraph)
             continue;
@@ -240,6 +325,7 @@ std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, 
         record.graphTextures = (*found)->inputs.textures.getPtr();
     }
     std::erase_if(grids, [](const auto& item) { return !item.second.used; });
+    bricks.sweep();
     shown = std::move(nextShown);
     count = static_cast<std::uint32_t>(values.size());
     return uploadValues<Shaders::VolumeRecord>(device, records, values);

@@ -125,7 +125,8 @@ Shaders::MaterialTextureRecord makeTextureRecord(const Scene::MaterialTexture& t
         .texture = textures.getTexture(texture.texture).value,
         .sampler = textures.getSampler(texture.wrap, texture.filter).value,
         .uvSet = texture.uvSet,
-        .channel = texture.channel | (texture.associated ? Shaders::textureChannelAssociated : 0u),
+        .channel = texture.channel | (texture.associated ? Shaders::textureChannelAssociated : 0u)
+                   | (textures.isSrgb(texture.texture) ? Shaders::textureChannelSrgb : 0u),
         .row0 = widen(texture.transform.row0, 0.0f),
         .row1 = widen(texture.transform.row1, 0.0f),
     };

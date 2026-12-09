@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -41,6 +42,38 @@ Materials::ColorSpace toColorSpace(const std::string_view space) {
     return isSrgb(space) ? Materials::ColorSpace::Srgb : Materials::ColorSpace::NonColor;
 }
 
+//! Cycles' colorspace_is_data: the texels are neither colours nor scaled by alpha.
+bool isData(const std::string_view space) {
+    return space == "Non-Color" || space == "Raw";
+}
+
+//! The UNORM format of 8-bit texels and blocks, which hold the same bytes in either colour space; a lookup decodes the sRGB ones after the filter.
+std::optional<NoorRHI::ImageFormat> unormOf(const NoorRHI::ImageFormat format) {
+    using NoorRHI::ImageFormat;
+    constexpr std::pair<ImageFormat, ImageFormat> pairs[] = {
+        {ImageFormat::Rgba8Unorm, ImageFormat::Rgba8Srgb}, {ImageFormat::Bgra8Unorm, ImageFormat::Bgra8Srgb}, {ImageFormat::L8Unorm, ImageFormat::L8Srgb},
+        {ImageFormat::Bc1Unorm, ImageFormat::Bc1Srgb},     {ImageFormat::Bc2Unorm, ImageFormat::Bc2Srgb},     {ImageFormat::Bc3Unorm, ImageFormat::Bc3Srgb},
+        {ImageFormat::Bc7Unorm, ImageFormat::Bc7Srgb}};
+    for (const auto& [linear, encoded] : pairs)
+        if (format == linear || format == encoded)
+            return linear;
+    return std::nullopt;
+}
+
+//! An 8-bit or block format whose texels the GPU decodes from sRGB.
+bool isHardwareSrgb(const NoorRHI::ImageFormat format) {
+    const std::optional<NoorRHI::ImageFormat> unorm = unormOf(format);
+    return unorm && *unorm != format;
+}
+
+//! A lookup decodes the sRGB texels after the filter and the division by alpha, as Cycles' NODE_IMAGE_COMPRESS_AS_SRGB.
+void decodeInShader(Scene::Texture& texture) {
+    if (!isHardwareSrgb(texture.format))
+        return;
+    texture.format = *unormOf(texture.format);
+    texture.srgb = true;
+}
+
 std::vector<float> readFloats(const Scene::Texture& texture) {
     const std::size_t count = std::size_t{texture.width} * texture.height * 4;
     std::vector<float> texels(count);
@@ -59,12 +92,67 @@ std::vector<float> readFloats(const Scene::Texture& texture) {
     return texels;
 }
 
-void toSceneLinear(Reader& reader, const std::span<float> texels, const std::string& space) {
+//! Multiply scales the stored values by alpha, as Cycles associates an image with straight alpha; Opaque drops the alpha of an image that ignores it.
+using Scene::AlphaChange;
+
+//! As Cycles' ImageMetaData::finalize: data is not associated, and the association scales the values as the file stores them.
+AlphaChange alphaChange(const std::string_view mode, const std::string_view space) {
+    if (mode == "NONE")
+        return AlphaChange::Opaque;
+    return mode == "STRAIGHT" && !isData(space) ? AlphaChange::Multiply : AlphaChange::None;
+}
+
+//! Applies the change to RGBA floats; after it nothing is left to change.
+void changeAlpha(const std::span<float> texels, AlphaChange& change) {
+    if (change != AlphaChange::None)
+        for (std::size_t offset = 0; offset + 4 <= texels.size(); offset += 4) {
+            if (texels[offset + 3] >= 1.0f)
+                continue;
+            if (change == AlphaChange::Opaque)
+                texels[offset + 3] = 1.0f;
+            else
+                for (std::size_t channel = 0; channel < 3; ++channel)
+                    texels[offset + channel] *= texels[offset + 3];
+        }
+    change = AlphaChange::None;
+}
+
+//! Cycles associates alpha before it converts to scene linear.
+void toSceneLinear(Reader& reader, const std::span<float> texels, const std::string& space, AlphaChange& change) {
+    changeAlpha(texels, change);
     reader.helper("to_scene_linear", std::array{reader.string(space), reader.view(texels)});
 }
 
+//! None when OCIO's conversion is not a curve per channel and a matrix, as with a 3D LUT; those texels convert on the CPU.
+const std::vector<float>* gpuConversion(Reader& reader, const std::string& space) {
+    static std::map<std::string, std::optional<std::vector<float>>> conversions;
+    const auto [found, added] = conversions.try_emplace(space);
+    if (added) {
+        std::vector<float> values(Scene::conversionMatrixSize + 3 * std::size_t{Scene::conversionCurveSize});
+        reader.helper("color_conversion", std::array{reader.string(space), reader.view(values)});
+        if (!reader.failed() && std::isfinite(values[0]))
+            found->second = std::move(values);
+    }
+    return found->second ? &*found->second : nullptr;
+}
+
+//! True when the curves of a conversion are the identity, so that the conversion holds for float texels outside [0, 1].
+bool isLinear(const std::vector<float>& conversion) {
+    for (std::uint32_t channel = 0; channel < 3; ++channel)
+        for (std::uint32_t entry = 0; entry < Scene::conversionCurveSize; ++entry) {
+            const float value = conversion[Scene::conversionMatrixSize + channel * Scene::conversionCurveSize + entry];
+            if (std::abs(value - float(entry) / float(Scene::conversionCurveSize - 1)) > 1e-5f)
+                return false;
+        }
+    return true;
+}
+
+bool isFloat(const NoorRHI::ImageFormat format) {
+    return format == NoorRHI::ImageFormat::Rgba16Float || format == NoorRHI::ImageFormat::Rgba32Float;
+}
+
 //! The texels that Blender holds: bytes in the colour space of the image, or scene linear floats.
-std::optional<Scene::Texture> readPixels(Reader& reader, const Object& image, const std::string& name, const std::string& space) {
+std::optional<Scene::Texture> readPixels(Reader& reader, const Object& image, const std::string& name, const std::string& space, AlphaChange& change) {
     const Values size = reader.values(image, "size");
     const auto width = static_cast<std::size_t>(size.values[0]);
     const auto height = static_cast<std::size_t>(size.values[1]);
@@ -93,18 +181,24 @@ std::optional<Scene::Texture> readPixels(Reader& reader, const Object& image, co
         return Materials::TextureCache::fromRgba8(name, std::uint32_t(width), std::uint32_t(height), bytes, isSrgb(space));
     }
     if (!isFloat)
-        toSceneLinear(reader, texels, space);
+        toSceneLinear(reader, texels, space, change);
     return Materials::TextureCache::fromRgbaFloat(name, std::uint32_t(width), std::uint32_t(height), texels);
 }
 
-std::optional<Scene::Texture> decode(Reader& reader, const std::string& name, const std::span<const std::byte> bytes, const std::string& space) {
-    std::expected<Scene::Texture, Core::Error> decoded = Materials::TextureCache::decode(name, bytes, toColorSpace(space));
+//! With encoded, an sRGB image keeps the values of its file at any bit depth, and a lookup decodes them; else wider texels become linear here.
+std::optional<Scene::Texture> decode(Reader& reader, const std::string& name, const std::span<const std::byte> bytes, const std::string& space,
+                                     const bool encoded, AlphaChange& change) {
+    std::expected<Scene::Texture, Core::Error> decoded =
+        Materials::TextureCache::decode(name, bytes, encoded ? Materials::ColorSpace::NonColor : toColorSpace(space));
     if (!decoded)
         return std::nullopt;
-    if (isDirect(space))
+    Materials::TextureCache::toHalfFloats(*decoded);
+    if (isDirect(space)) {
+        decoded->srgb = encoded && isSrgb(space);
         return std::move(*decoded);
+    }
     std::vector<float> texels = readFloats(*decoded);
-    toSceneLinear(reader, texels, space);
+    toSceneLinear(reader, texels, space, change);
     return Materials::TextureCache::fromRgbaFloat(name, decoded->width, decoded->height, texels);
 }
 
@@ -126,7 +220,7 @@ void replaceAll(std::string& text, const std::string_view token, const std::stri
 
 //! Cycles samples the tile under the texture coordinate; the atlas holds each tile at its column and row, with row 0 at the bottom.
 std::optional<Scene::Texture> readTiles(Reader& reader, const Object& image, const std::string& name, const std::string& space, const std::uint32_t limit,
-                                        ImageTexture& result) {
+                                        const bool encoded, AlphaChange& change, ImageTexture& result) {
     struct Tile {
         std::uint32_t column;
         std::uint32_t row;
@@ -156,7 +250,8 @@ std::optional<Scene::Texture> readTiles(Reader& reader, const Object& image, con
             bytes = mapped.getBytes();
         if (reader.failed())
             return std::nullopt;
-        std::optional<Scene::Texture> texture = bytes.empty() ? std::nullopt : decode(reader, name, bytes, space);
+        AlphaChange tileChange = change;
+        std::optional<Scene::Texture> texture = bytes.empty() ? std::nullopt : decode(reader, name, bytes, space, encoded, tileChange);
         if (!texture)
             continue;
         entry.texture = std::move(*texture);
@@ -168,6 +263,8 @@ std::optional<Scene::Texture> readTiles(Reader& reader, const Object& image, con
     }
     if (tiles.empty())
         return std::nullopt;
+    if (!isDirect(space))
+        change = AlphaChange::None;
     const std::uint32_t side = std::min({tileSize, maxAtlasSize / std::max(result.columns, result.rows), limit == 0 ? tileSize : limit});
     const std::size_t width = std::size_t{side} * result.columns;
     const std::size_t height = std::size_t{side} * result.rows;
@@ -175,6 +272,7 @@ std::optional<Scene::Texture> readTiles(Reader& reader, const Object& image, con
     Scene::Texture atlas{name, tiles.front().texture.format, std::uint32_t(width), std::uint32_t(height), {}, {}};
     if (isFloat)
         atlas.format = NoorRHI::ImageFormat::Rgba16Float;
+    atlas.srgb = tiles.front().texture.srgb;
     atlas.data.resize(width * height * texelSize);
     for (Tile& tile : tiles) {
         Scene::Texture& texture = tile.texture;
@@ -225,42 +323,38 @@ void shrink(Scene::Texture& texture, const std::uint32_t limit) {
     texture.levels = {{0, texture.data.size(), texture.width, texture.height}};
 }
 
-void resize(Scene::Texture& texture, const std::uint32_t limit) {
-    if (limit != 0)
-        shrink(texture, limit);
+//! The largest side of a texture that Simplify keeps: Cycles' size limit, and its resolution scale of the longer side.
+std::uint32_t sideLimit(const Scene::Texture& texture, const std::uint32_t limit, const float resolution) {
+    std::uint32_t side = limit;
+    if (resolution < 1.0f) {
+        const auto scaled = static_cast<std::uint32_t>(std::ceil(float(std::max(texture.width, texture.height)) * resolution));
+        side = std::min(side == 0 ? scaled : side, std::max(scaled, 1u));
+    }
+    return side;
 }
 
-//! Associate scales straight colours by alpha in linear space; Reassociate does the same to colours that a file stores scaled in sRGB.
-enum class AlphaChange : std::uint8_t { None, Multiply, Opaque, Associate, Reassociate };
-
-//! A lookup that reads alpha filters colours scaled by alpha, so that the colours of clear texels do not bleed into the edge, as in Cycles.
-AlphaChange alphaChange(const std::string_view mode, const AlphaUse use) {
-    if (mode == "NONE")
-        return AlphaChange::Opaque;
-    if (use == AlphaUse::Straight)
-        return mode == "STRAIGHT" ? AlphaChange::Associate : mode == "PREMUL" ? AlphaChange::Reassociate : AlphaChange::None;
-    return mode == "STRAIGHT" ? AlphaChange::Multiply : AlphaChange::None;
+//! The GPU leaves out the levels of a texture above the limit; a texture that the CPU reads halves its texels here.
+void resize(Scene::Texture& texture, const std::uint32_t limit, const float resolution, const bool onGpu) {
+    const std::uint32_t side = sideLimit(texture, limit, resolution);
+    if (onGpu)
+        texture.limit = side;
+    else if (side != 0)
+        shrink(texture, side);
 }
 
-bool isAssociated(const std::string_view mode, const AlphaUse use) {
-    return use == AlphaUse::Straight && (mode == "STRAIGHT" || mode == "PREMUL");
+//! As Cycles' NODE_IMAGE_ALPHA_UNASSOCIATE: a linked Alpha output divides by alpha before the sRGB decode, except for data or packed or ignored alpha.
+bool isAssociated(const std::string_view mode, const AlphaUse use, const std::string_view space) {
+    return use == AlphaUse::Straight && !isData(space) && (mode == "STRAIGHT" || mode == "PREMUL");
 }
 
-float linearToSrgb(const float linear) {
-    return linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
-}
-
-//! Cycles multiplies the stored values, which for an sRGB image are the encoded bytes; true when a texel is not opaque.
-bool changeAlpha(Scene::Texture& texture, const AlphaChange change) {
-    const bool srgb = texture.format == NoorRHI::ImageFormat::Rgba8Srgb;
-    const auto changed = [&](const float value, const float alpha) {
-        if (change == AlphaChange::Multiply)
-            return value * alpha;
-        if (!srgb)
-            return change == AlphaChange::Associate ? value * alpha : value;
-        const float straight = change == AlphaChange::Reassociate ? value / alpha : value;
-        return linearToSrgb(Materials::TextureCache::srgbToLinear(straight) * alpha);
-    };
+//! Cycles multiplies the stored values, the encoded bytes for sRGB; the GPU changes a texture it prepares, so the CPU does not read its texels.
+bool changeAlpha(Scene::Texture& texture, const AlphaChange change, const bool onGpu) {
+    if (onGpu && change == AlphaChange::None)
+        return true;
+    if (onGpu && Scene::isPreparedOnGpu(texture)) {
+        texture.alpha = change;
+        return true;
+    }
     const auto apply = [&]<class T>(const auto& toFloat, const auto& fromFloat) {
         bool translucent = false;
         std::array<T, 4> texel;
@@ -270,13 +364,13 @@ bool changeAlpha(Scene::Texture& texture, const AlphaChange change) {
             if (alpha >= 1.0f)
                 continue;
             translucent = true;
-            if (change == AlphaChange::None || (change == AlphaChange::Reassociate && alpha <= 0.0f))
+            if (change == AlphaChange::None)
                 continue;
             if (change == AlphaChange::Opaque)
                 texel[3] = fromFloat(1.0f);
             else
                 for (std::size_t channel = 0; channel < 3; ++channel)
-                    texel[channel] = fromFloat(changed(toFloat(texel[channel]), alpha));
+                    texel[channel] = fromFloat(toFloat(texel[channel]) * alpha);
             std::memcpy(texture.data.data() + offset, &texel, sizeof(texel));
         }
         return translucent;
@@ -290,10 +384,11 @@ bool changeAlpha(Scene::Texture& texture, const AlphaChange change) {
 
 }
 
-bool TextureTable::setLimit(const std::uint32_t texels) {
-    if (limit == texels)
+bool TextureTable::setLimit(const std::uint32_t texels, const float scale) {
+    if (limit == texels && resolution == scale)
         return false;
     limit = texels;
+    resolution = scale;
     textures.clear();
     return true;
 }
@@ -305,15 +400,43 @@ constexpr std::size_t decodeBudget = std::size_t{4} << 30;
 
 }
 
-TextureTable::DecodeResult TextureTable::cachedDecode(const DecodeKey& key, const std::function<DecodeResult()>& start) {
+namespace {
+
+//! The decodes of all sessions, by their key.
+template <class Key, class Result>
+struct DecodeStore {
     struct Entry {
-        DecodeResult decoded;
+        Result decoded;
         std::uint64_t order = 0;
     };
-    static std::mutex mutex;
-    static std::map<DecodeKey, Entry> entries;
-    static std::uint64_t orders = 0;
-    const std::lock_guard lock(mutex);
+    std::mutex mutex;
+    std::map<Key, Entry> entries;
+    std::uint64_t orders = 0;
+
+    static DecodeStore& get() {
+        static DecodeStore store;
+        return store;
+    }
+};
+
+}
+
+std::optional<TextureTable::DecodeResult> TextureTable::findDecode(const DecodeKey& key) {
+    auto& store = DecodeStore<DecodeKey, DecodeResult>::get();
+    const std::lock_guard lock(store.mutex);
+    const auto found = store.entries.find(key);
+    if (found == store.entries.end())
+        return std::nullopt;
+    found->second.order = ++store.orders;
+    return found->second.decoded;
+}
+
+TextureTable::DecodeResult TextureTable::cachedDecode(const DecodeKey& key, const std::function<DecodeResult()>& start) {
+    auto& store = DecodeStore<DecodeKey, DecodeResult>::get();
+    using Entry = DecodeStore<DecodeKey, DecodeResult>::Entry;
+    std::map<DecodeKey, Entry>& entries = store.entries;
+    std::uint64_t& orders = store.orders;
+    const std::lock_guard lock(store.mutex);
     if (const auto found = entries.find(key); found != entries.end()) {
         found->second.order = ++orders;
         return found->second.decoded;
@@ -343,16 +466,38 @@ TextureTable::DecodeResult TextureTable::cachedDecode(const DecodeKey& key, cons
 void TextureTable::settle(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, Pending& entry) {
     Decoded decoded = *entry.decoded.get();
     const std::string name = scene.find(entry.result.texture) ? scene.find(entry.result.texture)->name : std::string();
-    if (decoded.texture)
-        decoded.texture->name = name;
-    if (!decoded.texture) {
-        decoded.texture = readPixels(reader, entry.image, name, entry.space);
+    if (decoded.texture) {
+        //! The decode holds the values of the file in any colour space; a lookup decodes those of an sRGB image after the filter.
+        Scene::Texture& texture = *decoded.texture;
+        texture.name = name;
+        const std::optional<NoorRHI::ImageFormat> unorm = unormOf(texture.format);
+        if (unorm)
+            texture.format = *unorm;
+        texture.srgb = isSrgb(entry.space) && (unorm || NoorRHI::getFormatInfo(texture.format).blockExtent == 1);
+        //! A non-linear curve holds only in [0, 1], so float texels convert here instead of on the GPU.
+        if (const std::vector<float>* conversion = isDirect(entry.space) ? nullptr : gpuConversion(reader, entry.space)) {
+            if (isFloat(texture.format) && !isLinear(*conversion)) {
+                Materials::TextureCache::toHalfFloats(texture);
+                AlphaChange change = texture.alpha;
+                texture.alpha = AlphaChange::None;
+                std::vector<float> texels = readFloats(texture);
+                toSceneLinear(reader, texels, entry.space, change);
+                texture = Materials::TextureCache::fromRgbaFloat(name, texture.width, texture.height, texels);
+            } else {
+                texture.conversion = *conversion;
+            }
+        }
+        resize(texture, limit, resolution, true);
+    } else {
+        AlphaChange change = alphaChange(reader.text(entry.image, "alpha_mode"), entry.space);
+        decoded.texture = readPixels(reader, entry.image, name, entry.space, change);
         if (!decoded.texture) {
             diagnostics.warn(std::format("image '{}' is magenta, because it has no pixels", name));
             decoded.texture = Materials::TextureCache::fromRgba8(name, 1, 1, missingTexel, false);
         }
-        resize(*decoded.texture, limit);
-        decoded.translucent = changeAlpha(*decoded.texture, alphaChange(reader.text(entry.image, "alpha_mode"), std::get<3>(entry.key)));
+        resize(*decoded.texture, limit, resolution, true);
+        decoded.translucent = changeAlpha(*decoded.texture, change, true);
+        decodeInShader(*decoded.texture);
     }
     if (!scene.setTexture(entry.result.texture, std::move(*decoded.texture)))
         return;
@@ -394,7 +539,8 @@ void TextureTable::removeUnused(Scene::Scene& scene, const std::set<std::pair<st
 }
 
 void TextureTable::start(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, const Object& image) {
-    if (reader.text(image, "source") != "FILE" || !isDirect(reader.text(reader.get(image, "colorspace_settings"), "name")))
+    const std::string space = reader.text(reader.get(image, "colorspace_settings"), "name");
+    if (reader.text(image, "source") != "FILE" || (!isDirect(space) && !gpuConversion(reader, space)))
         return;
     Core::MappedFile mapped;
     if (!reader.find(image, "packed_file") && !mapped.open(absolutePath(reader, image, reader.text(image, "filepath"))))
@@ -413,79 +559,111 @@ ImageTexture TextureTable::get(Reader& reader, Diagnostics& diagnostics, Scene::
     if (reader.failed())
         return {};
     const std::string mode = reader.text(image, "alpha_mode");
-    const AlphaChange change = alphaChange(mode, alpha);
+    AlphaChange change = alphaChange(mode, space);
     const Key key{static_cast<std::uint32_t>(reader.integer(image, "session_uid")), path, space, alpha};
     if (const auto found = textures.find(key); found != textures.end()) {
         const ImageTexture cached = found->second;
         const Scene::Texture* known = needsTexels ? texels(reader, diagnostics, scene, cached.texture) : scene.find(cached.texture);
-        if (known && (!needsTexels || (!known->data.empty() && NoorRHI::getFormatInfo(known->format).blockExtent == 1)))
+        //! The world reads its texels without the decode that material lookups do, so it takes its own sRGB copy, and they take their own.
+        if (known
+            && (needsTexels ? !known->data.empty() && NoorRHI::getFormatInfo(known->format).blockExtent == 1 && !known->srgb
+                                  && known->alpha == AlphaChange::None && known->limit == 0 && known->conversion.empty()
+                            : !isHardwareSrgb(known->format)))
             return cached;
     }
 
     ImageTexture result;
-    result.associated = isAssociated(mode, alpha);
+    result.associated = isAssociated(mode, alpha, space);
     std::optional<Scene::Texture> texture;
     std::string problem;
     if (source == "TILED") {
-        texture = readTiles(reader, image, name, space, limit, result);
+        texture = readTiles(reader, image, name, space, limit, !needsTexels, change, result);
         problem = "no tile of it has a readable file";
     } else {
         std::span<const std::byte> encoded;
         Core::MappedFile mapped;
         const Object packed = source == "FILE" ? reader.find(image, "packed_file") : Object();
-        const Object data = packed ? reader.get(packed, "data") : Object();
-        if (data)
-            encoded = reader.bytes(data);
-        else if (file && mapped.open(path))
+        if (!packed && file && mapped.open(path))
             encoded = mapped.getBytes();
+        //! Blender gives Python a copy of the packed bytes, so only a decode that the cache does not have reads them.
+        Object data;
+        const auto fetch = [&] {
+            if (packed && !data) {
+                data = reader.get(packed, "data");
+                encoded = reader.bytes(data);
+            }
+        };
+        //! Images that pack one file share it by path and size; a file is known by its size and time, else by the address of its packed file.
+        std::error_code sizeError;
+        std::error_code timeError;
+        const std::uintmax_t bytes = packed ? std::uintmax_t(reader.integer(packed, "size")) : std::filesystem::file_size(path, sizeError);
+        const std::int64_t time = packed ? path.empty() ? std::int64_t(reader.pointer(packed)) : 0
+                                         : std::int64_t(std::filesystem::last_write_time(path, timeError).time_since_epoch().count());
         if (reader.failed())
             return {};
-        if (!encoded.empty() && isDirect(space) && !needsTexels) {
+        const bool available = packed ? bytes != 0 : !encoded.empty();
+        const bool known = available && !sizeError && !timeError;
+        //! The GPU converts the texels of another colour space whose conversion is a curve and a matrix.
+        const bool converts = !isDirect(space) && !needsTexels && gpuConversion(reader, space);
+        if (available && (isDirect(space) || converts) && !needsTexels) {
             result.texture = scene.addTexture(Scene::Texture{.name = name});
             textures.insert_or_assign(key, result);
             const std::uint32_t texels = limit;
-            //! The blocks of a DDS file go to the GPU as they are; alpha that changes nothing for either use lets both share them.
-            const bool shared = change == AlphaChange::None
-                                && alphaChange(mode, alpha == AlphaUse::Straight ? AlphaUse::Premultiplied : AlphaUse::Straight) == AlphaChange::None;
-            const auto begin = [encoded, name, space, texels, change, shared](std::shared_ptr<const Core::MappedFile> owned) {
+            //! The blocks of a DDS file go to the GPU as they are, when alpha changes nothing and nothing converts them.
+            const bool shared = change == AlphaChange::None && !converts;
+            const auto begin = [&encoded, &fetch, name, texels, change, shared](std::shared_ptr<const Core::MappedFile> owned) {
+                fetch();
                 return std::async(std::launch::async,
-                                  [encoded, name, space, texels, change, shared, owned = std::move(owned)] {
+                                  [encoded, name, texels, change, shared, owned = std::move(owned)] {
                                       Decoded output;
-                                      if (change == AlphaChange::None)
+                                      if (shared)
                                           if (std::optional<Scene::Texture> blocks =
-                                                  Materials::TextureCache::decodeBlocks(name, encoded, toColorSpace(space), texels)) {
+                                                  Materials::TextureCache::decodeBlocks(name, encoded, Materials::ColorSpace::NonColor, texels)) {
                                               output.translucent = !shared;
                                               output.texture = std::move(*blocks);
                                               return std::make_shared<const Decoded>(std::move(output));
                                           }
-                                      std::expected<Scene::Texture, Core::Error> texture = Materials::TextureCache::decode(name, encoded, toColorSpace(space));
+                                      std::expected<Scene::Texture, Core::Error> texture =
+                                          Materials::TextureCache::decode(name, encoded, Materials::ColorSpace::NonColor);
                                       if (!texture)
                                           return std::make_shared<const Decoded>(std::move(output));
-                                      resize(*texture, texels);
-                                      output.translucent = changeAlpha(*texture, change);
+                                      output.translucent = changeAlpha(*texture, change, true);
                                       output.texture = std::move(*texture);
                                       return std::make_shared<const Decoded>(std::move(output));
                                   })
                     .share();
             };
-            //! A packed image is known by a hash of its bytes, a file by its size and time.
-            std::error_code sizeError;
-            std::error_code timeError;
-            const std::uintmax_t bytes = data ? encoded.size() : std::filesystem::file_size(path, sizeError);
-            const std::int64_t time =
-                data ? std::int64_t(std::hash<std::string_view>()(std::string_view(reinterpret_cast<const char*>(encoded.data()), encoded.size())))
-                     : std::int64_t(std::filesystem::last_write_time(path, timeError).time_since_epoch().count());
-            auto owned = data ? nullptr : std::make_shared<const Core::MappedFile>(std::move(mapped));
-            const DecodeResult decoded = sizeError || timeError ? begin(std::move(owned))
-                                                                : cachedDecode(DecodeKey{path, bytes, time, space, std::uint8_t(change), texels, shared},
-                                                                               [&] { return begin(std::move(owned)); });
+            auto owned = packed ? nullptr : std::make_shared<const Core::MappedFile>(std::move(mapped));
+            //! The decode does not depend on the colour space, so all uses of an image with the same alpha share it.
+            const DecodeKey decodeKey{path, bytes, time, std::uint8_t(change), texels, shared, {}};
+            const DecodeResult decoded = known ? cachedDecode(decodeKey, [&] { return begin(std::move(owned)); }) : begin(std::move(owned));
+            //! The packed data that a decode reads stays until the decode ends.
             pending.push_back({key, result, image, data, space, decoded});
             return result;
         }
-        if (!encoded.empty())
-            texture = decode(reader, name, encoded, space);
+        //! An image in another colour space that the GPU cannot convert converts on the CPU once, and later syncs take the converted texels.
+        if (known && !needsTexels && !isDirect(space)) {
+            const DecodeKey convertKey{path, bytes, time, std::uint8_t(change), 0, false, space};
+            const DecodeResult converted = cachedDecode(convertKey, [&] {
+                fetch();
+                Decoded output{encoded.empty() ? std::nullopt : decode(reader, name, encoded, space, true, change), true};
+                std::promise<std::shared_ptr<const Decoded>> ready;
+                ready.set_value(std::make_shared<const Decoded>(std::move(output)));
+                return ready.get_future().share();
+            });
+            texture = converted.get()->texture;
+            change = AlphaChange::None;
+            if (texture)
+                texture->name = name;
+        } else {
+            fetch();
+            if (!encoded.empty())
+                texture = decode(reader, name, encoded, space, !needsTexels, change);
+        }
+        if (reader.failed())
+            return {};
         if (!texture && (!encoded.empty() || !file))
-            texture = readPixels(reader, image, name, space);
+            texture = readPixels(reader, image, name, space, change);
         problem = encoded.empty() && file ? std::format("there is no file at '{}'", path) : "it has no pixels";
     }
     if (reader.failed())
@@ -494,9 +672,10 @@ ImageTexture TextureTable::get(Reader& reader, Diagnostics& diagnostics, Scene::
         diagnostics.warn(std::format("image '{}' is magenta, because {}", name, problem));
         texture = Materials::TextureCache::fromRgba8(name, 1, 1, missingTexel, false);
     }
-    if (source != "TILED")
-        resize(*texture, limit);
-    const bool translucent = changeAlpha(*texture, change);
+    resize(*texture, source == "TILED" ? 0 : limit, resolution, !needsTexels);
+    const bool translucent = changeAlpha(*texture, change, !needsTexels);
+    if (!needsTexels)
+        decodeInShader(*texture);
     result.texture = scene.addTexture(std::move(*texture));
     textures.insert_or_assign(key, result);
     if (!translucent)

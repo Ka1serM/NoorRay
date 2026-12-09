@@ -53,7 +53,7 @@ class NoorRaySettings(bpy.types.PropertyGroup):
                                      default=True, update=redraw)
     restir: bpy.props.BoolProperty(name="ReSTIR PT",
                                    description="Resample whole paths of neighbouring pixels and earlier frames, the direct light included",
-                                   default=True, update=redraw)
+                                   default=False, update=redraw)
     radiance_cache: bpy.props.BoolProperty(name="Radiance Cache",
                                            description="End the paths after two bounces in the SHaRC radiance cache, in the viewport and in final renders; faster, but slightly biased",
                                            default=True, update=redraw)

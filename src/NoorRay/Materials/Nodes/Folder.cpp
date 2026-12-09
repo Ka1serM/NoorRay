@@ -47,9 +47,21 @@ std::vector<float> luminances(const Samples& values) {
 Samples toScalar(const std::string_view type, const Samples& values) {
     if (type == "RGBA")
         return splat(luminances(values));
-    if (type == "VECTOR")
-        return splat(component(values, 0));
+    if (type == "VECTOR") {
+        //! Cycles converts a vector to a float by its average.
+        std::vector<float> averages(values.size());
+        for (std::size_t index = 0; index < values.size(); ++index)
+            averages[index] = (values[index].x + values[index].y + values[index].z) / 3.0f;
+        return splat(averages);
+    }
     return values;
+}
+
+//! The weights with which Cycles turns the channels of a colour or a vector into a float.
+Core::float3 scalarWeights(const std::string_view type) {
+    if (type == "RGBA")
+        return {0.2126f, 0.7152f, 0.0722f};
+    return {1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f};
 }
 
 Core::float4 lerp(const Core::float4 a, const Core::float4 b, const float t) {
@@ -185,11 +197,15 @@ Folder::Samples Folder::evaluate(const SocketRef socket, const std::size_t compo
     links = NodeLinks();
     unknown = false;
     gridName.clear();
+    gridCollapsed = false;
+    gridWeights = {1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f};
     Samples values = input(socket);
     if (unknown)
         return values;
-    if (const std::string_view type = socketTypeName(socket->type); components == 1 && type != "VALUE")
+    if (const std::string_view type = socketTypeName(socket->type); components == 1 && type != "VALUE") {
+        collapseGrid(type);
         values = toScalar(type, values);
+    }
     return values;
 }
 
@@ -215,10 +231,19 @@ std::optional<Folder::Ramp> Folder::ramp(NodeTextureSource& source, const Socket
     Ramp result{.grid = gridName, .values = {}};
     if (gridName.empty())
         return result;
+    result.weights = gridWeights;
+    result.perChannel = !gridCollapsed && components == 3;
     result.values.reserve(count);
     for (const Core::float4 value : values)
         result.values.push_back(components == 1 ? Core::float3{value.x, value.x, value.x} : Core::float3{value.x, value.y, value.z});
     return result;
+}
+
+void Folder::collapseGrid(const std::string_view type) {
+    if (gridName.empty() || gridCollapsed)
+        return;
+    gridCollapsed = true;
+    gridWeights = scalarWeights(type);
 }
 
 Folder::Samples Folder::grid(const std::string& name) {
@@ -255,8 +280,10 @@ Folder::Samples Folder::input(const SocketRef socket) {
     Samples values = output(link.node, link.socket);
     const std::string_view to = socketTypeName(socket->type);
     const std::string_view from = socketTypeName(link.socket->type);
-    if ((to == "VALUE" || to == "INT" || to == "BOOLEAN") && (from == "RGBA" || from == "VECTOR"))
+    if ((to == "VALUE" || to == "INT" || to == "BOOLEAN") && (from == "RGBA" || from == "VECTOR")) {
+        collapseGrid(from);
         return toScalar(from, values);
+    }
     if (to == "RGBA" && (from == "VALUE" || from == "INT"))
         return splat(component(values, 0));
     return values;
@@ -337,8 +364,13 @@ Folder::Samples Folder::output(const NodeRef node, const SocketRef socket) {
             return constant({1.0f, 1.0f, 1.0f, 1.0f});
         constexpr std::pair<std::string_view, std::string_view> outputs[] = {
             {"Density", "density"}, {"Flame", "flame"}, {"Temperature", "temperature"}, {"Color", "color"}};
-        if (kind == "ATTRIBUTE")
-            return grid(text(node, "attribute_name"));
+        if (kind == "ATTRIBUTE") {
+            Samples values = grid(text(node, "attribute_name"));
+            //! The Fac of a colour or vector attribute is the average of its channels.
+            if (name == "Fac")
+                collapseGrid("VECTOR");
+            return values;
+        }
         for (const auto& [output, attribute] : outputs)
             if (name == output)
                 return grid(std::string(attribute));

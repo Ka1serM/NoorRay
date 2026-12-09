@@ -12,7 +12,7 @@ def register():
     bpy.utils.register_class(NoorRayRenderEngine)
     ui.register()
     export.register()
-    #! A Vulkan device takes seconds to make, so the add-on makes its idle device (about 35 MB) on a thread before the viewport asks for it.
+    #! The Vulkan device and viewport kernels take seconds, so they are made on a thread at load and a starting viewport only opens a session.
     if not bpy.app.background:
         bpy.app.timers.register(noorray.prepare, first_interval=0.0)
 

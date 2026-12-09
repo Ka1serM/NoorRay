@@ -15,13 +15,14 @@ struct PathMesh {
     std::vector<NoorRHI::float3> normals;
 };
 
-//! The object albedo, the ground albedo and the object translation, in the order of DirectLighting::Parameters.
+//! The object albedo, the ground albedo, the object translation and the GGX roughness and F0 of the object, in the order of DirectLighting::Parameters.
 struct PathParameters {
     std::array<float, 6> albedos{};
     std::array<float, 3> translation{};
+    std::array<float, 2> specular{};
 };
 
-//! An icosphere above a ground plane, lit by one rectangular area light.
+//! A glossy icosphere above a diffuse ground plane, lit by one rectangular area light.
 class PathScene {
 public:
     explicit PathScene(Core::Random& random);

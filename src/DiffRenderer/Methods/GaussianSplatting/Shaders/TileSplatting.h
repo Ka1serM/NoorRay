@@ -62,9 +62,14 @@ struct Arguments {
     Ptr<float> colors;
     Ptr<uint> tilesTouched;
     Ptr<uint> offsets;
-    //! Pairs of words, the depth bits low and the tile high.
+    //! One word per instance, its tile; instances are written in depth order, so a stable sort on the tile keeps them front to back.
     Ptr<uint> keys;
     Ptr<uint> values;
+    //! The depth bits of each Gaussian, all ones when it covers no tile, and the Gaussians sorted by them.
+    Ptr<uint> depthKeys;
+    Ptr<uint> depthOrder;
+    //! The transmittance and colour of every pixel of a tile before each bucket of its Gaussians as four halves, then the normal in the refined variant.
+    Ptr<uint2> checkpoints;
     Ptr<uint> instanceCount;
     Ptr<uint> instanceTotal;
     Ptr<uint> ranges;
@@ -100,8 +105,8 @@ struct DensifyArguments {
     Ptr<uint> momentSources;
     Ptr<uint> children;
     Ptr<float> destination;
-    Ptr<float> firstMoments;
-    Ptr<float> secondMoments;
+    //! The packed Adam moments of the opacities.
+    Ptr<uint> moments;
     uint count;
     uint threads;
     float gradientThreshold;

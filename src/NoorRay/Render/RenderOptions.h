@@ -48,7 +48,7 @@ struct RenderOptions {
     //! Cycles' Seed, with the frame added for an animated seed.
     std::uint32_t seed = 0;
     //! The realtime settings: ReSTIR DI or PT and the SHaRC radiance cache.
-    Reuse reuse = Reuse::Pt;
+    Reuse reuse = Reuse::Off;
     bool radianceCache = true;
     //! The render resolution over the display resolution of DLSS-RR.
     float renderScale = upscaleQualityScales[static_cast<std::size_t>(UpscaleQuality::Quality)];

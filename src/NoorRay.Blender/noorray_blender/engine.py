@@ -1,3 +1,4 @@
+import collections
 import math
 import threading
 import time
@@ -16,8 +17,10 @@ IGNORED_UPDATES = (bpy.types.Screen, bpy.types.WorkSpace)
 SHUTTER_CURVE_SAMPLES = 256
 FINAL_UPDATE_INTERVAL = 1.0
 MAX_REPORTED_WARNINGS = 8
-#! The weight of the newest frame time in the viewport's frame rate.
-FRAME_RATE_SMOOTHING = 0.1
+#! The seconds between two checks of a viewport that waits for the GPU; Blender runs its timers at most about every 5 ms.
+READY_POLL_INTERVAL = 0.002
+#! The seconds over which the viewport counts the frames that it showed for its frame rate.
+FRAME_RATE_WINDOW = 1.0
 #! The seconds that the view must keep one size before the film takes it; until then the view stretches the film of the old size.
 RESIZE_SETTLE = 0.25
 #! The samples of a material preview; the denoiser cleans the rest.
@@ -151,10 +154,10 @@ class FilmCopy:
         self.batch = batch_for_shader(self.shader, "TRIS", {"pos": ((-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0))})
         self.shown = False
 
-    #! Takes the newest finished frame; the texture keeps the last frame until a new one is finished.
+    #! Takes the newest finished frame and returns True; the texture keeps the last frame until a new one is finished.
     def update(self, session):
         if not session.read_copy(self.words):
-            return
+            return False
         self.storage.update(self.words)
         with self.offscreen.bind():
             self.shader.bind()
@@ -162,6 +165,7 @@ class FilmCopy:
             self.shader.storage_block("packed", self.storage)
             self.batch.draw(self.shader)
         self.shown = True
+        return True
 
     @property
     def texture(self):
@@ -206,12 +210,12 @@ def shutter(scene):
     return list(keys), list(quantiles)
 
 
-#! Blender renders the previews on a job thread, one after another or at the same time; one session renders them in turn, so they share one device.
+#! Blender renders the previews on a job thread, one after another or at the same time; one session renders them in turn.
 class Previews:
     lock = threading.Lock()
     session = None
 
-    #! A new engine of the viewport or a final render takes the device of the previews, when no preview renders.
+    #! A new viewport or final render engine takes over the idle preview session's memory and compiled kernels.
     @classmethod
     def release(cls):
         if cls.lock.acquire(blocking=False):
@@ -257,9 +261,10 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         self.error = None
         #! False until a sync succeeds; a failed sync clears the scene, so the next update syncs all of it again.
         self.synced = False
-        #! The smoothed seconds per viewport frame, and the time of the last rendered frame; None until two frames follow each other.
-        self.frame_time = None
-        self.rendered = None
+        #! The times at which the viewport rendered a frame, over the last FRAME_RATE_WINDOW seconds.
+        self.frame_times = collections.deque()
+        #! True while a timer waits for the session to have work for a redraw.
+        self.polling = False
         #! Whether the viewport was paused at the last update, and the last drawn texture with its place, which a paused viewport keeps showing.
         self.paused = False
         self.drawn = None
@@ -464,21 +469,25 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
                 self.view = (camera, film_width, film_height)
             texture = self.share(film_width, film_height) if self.shares else None
             copies = texture is None and self.open_film_copy(film_width, film_height)
+            #! Past the time limit render skips instead of holding Blender's interface; the viewport redraws once the GPU is done.
+            rendered = False
             if not self.session.complete:
-                self.session.render()
-                self.count_frame()
-                self.tag_redraw()
+                rendered = self.session.render()
+                if rendered:
+                    self.count_frame()
             else:
-                self.frame_time = self.rendered = None
+                self.frame_times.clear()
             if texture is not None:
                 texture = self.present(texture)
-            if copies:
+            elif copies:
                 self.film_copy.update(self.session)
                 texture = self.film_copy.texture
-                if self.session.copy_pending:
-                    self.tag_redraw()
-            elif texture is None:
+            else:
                 texture = self.copy(film_width, film_height)
+            if rendered and not copies:
+                self.tag_redraw()
+            elif not self.session.complete or self.session.copy_pending:
+                self.redraw_when_ready()
         except RuntimeError as error:
             self.error = f"NoorRay: {error}"
             self.update_stats("", self.error)
@@ -488,8 +497,8 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             self.draw_film(depsgraph.scene, *self.drawn)
         #! The viewport draws each line of the stats text under the last.
         stats = f"Sample {self.session.samples}"
-        if self.frame_time is not None:
-            stats += f"\n{1.0 / self.frame_time:.0f} fps"
+        if (frame_rate := self.frame_rate()) is not None:
+            stats += f"\n{frame_rate:.0f} fps"
         if self.backend_warning is not None:
             stats += f"\n{self.backend_warning}"
         if self.session.compiling:
@@ -533,12 +542,39 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         self.film, self.resizing = size, None
         return size
 
+    #! Polls the session on a timer, which needs no OpenGL context, and redraws once it has a frame to show or room for the next.
+    def redraw_when_ready(self):
+        if self.polling:
+            return
+        self.polling = True
+
+        def poll():
+            try:
+                session = self.session
+                if session is None or self.error is not None or (session.complete and not session.copy_pending):
+                    self.polling = False
+                    return None
+                if not session.ready:
+                    return READY_POLL_INTERVAL
+                self.polling = False
+                self.tag_redraw()
+            except ReferenceError:
+                pass
+            return None
+
+        bpy.app.timers.register(poll, first_interval=READY_POLL_INTERVAL)
+
     def count_frame(self):
-        now = time.monotonic()
-        if self.rendered is not None:
-            elapsed = now - self.rendered
-            self.frame_time = elapsed if self.frame_time is None else self.frame_time + FRAME_RATE_SMOOTHING * (elapsed - self.frame_time)
-        self.rendered = now
+        self.frame_times.append(time.monotonic())
+
+    #! The frames shown per second over the last window: the intervals between its frames over their span; None without two frames in it.
+    def frame_rate(self):
+        times = self.frame_times
+        while times and times[0] < time.monotonic() - FRAME_RATE_WINDOW:
+            times.popleft()
+        if len(times) < 2 or times[-1] <= times[0]:
+            return None
+        return (len(times) - 1) / (times[-1] - times[0])
 
     def share(self, width, height):
         if self.texture is not None and (self.texture.width, self.texture.height) == (width, height):

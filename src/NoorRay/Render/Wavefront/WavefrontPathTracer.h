@@ -136,6 +136,8 @@ public:
     NoorRHI::Ptr<Shaders::WavefrontFrameData> getFrame() const { return frameBuffer.getPtr(); }
     //! The reuse whose kernels still compile in the background; until they are ready the frames render without reuse.
     Reuse getCompilingReuse() const { return compilingReuse; }
+    //! A frame in the background leaves ReSTIR PT off until its kernels are compiled; true when ReSTIR PT turns on, so accumulation restarts.
+    [[nodiscard]] std::expected<bool, Core::Error> prepare(const Gpu::GpuScene& scene, const WavefrontSettings& settings);
 
 private:
     struct Capacity {
@@ -150,7 +152,7 @@ private:
     [[nodiscard]] std::expected<void, Core::Error> recordWavefront(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const WavefrontSettings& settings,
                                                                    const Shaders::RasterRecord& raster, const FilmHooks& hooks);
     //! Starts the kernels of a wavefront frame in the background beside the material kernels, so the first frame waits for the slowest, not their sum.
-    void prefetchKernels(const VariantKey& key, const KernelVariants& shade);
+    void prefetchKernels(const VariantKey& key, const KernelVariants& shade, bool plain, bool restirs);
     //! Opens the SHaRC cache for this frame; an empty record when it is off.
     [[nodiscard]] std::expected<Shaders::RadianceCacheRecord, Core::Error> beginRadianceCache(const Gpu::GpuScene& scene, const WavefrontSettings& settings);
     [[nodiscard]] std::expected<void, Core::Error> bakeEmitters(NoorRHI::CommandList& list, const Gpu::GpuScene& scene);
@@ -197,8 +199,15 @@ private:
 
     NoorRHI::Device* device = nullptr;
     std::shared_ptr<PipelineCache> pipelines;
-    std::uint32_t prefetchedMask = ~0u;
-    const KernelVariants* prefetchedShade = nullptr;
+    //! The kernels that the last prefetch started.
+    struct Prefetched {
+        std::uint32_t mask = ~0u;
+        const KernelVariants* shade = nullptr;
+        bool plain = false;
+        bool restirs = false;
+        bool operator==(const Prefetched&) const = default;
+    };
+    Prefetched prefetched;
     PathPool pool;
     Queues queues;
     Targets targets;
@@ -214,6 +223,8 @@ private:
     NoorRHI::float3 cameraPosition;
     GpuProfiler* profiler = nullptr;
     Reuse compilingReuse = Reuse::Off;
+    //! The next frame runs ReSTIR PT: its kernels are compiled, or the frame waits for them.
+    bool restirActive = false;
     //! The pixels that took samples in this frame and in the frame before, by the parity of the frame index.
     std::array<NoorRHI::Buffer<NoorRHI::Atomic<std::uint32_t>>, 2> activePixels;
     NoorRHI::Buffer<NoorRHI::float4> halfFilm;

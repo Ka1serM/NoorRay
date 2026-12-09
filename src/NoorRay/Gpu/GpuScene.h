@@ -55,7 +55,8 @@ struct GpuSceneStats {
 //! All GPU data of one scene. update applies the scene's changes with the cheapest upload; the acceleration structures wait for buildAccelerationStructures.
 class GpuScene {
 public:
-    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device);
+    //! The kept images give the textures the images that a closed session left for the same bytes.
+    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<KeptImages> keptImages = nullptr);
     [[nodiscard]] std::expected<void, Core::Error> update(Scene::Scene& scene);
     //! tracesGaussians false builds no Gaussian TLAS and releases the one there is.
     [[nodiscard]] std::expected<void, Core::Error> buildAccelerationStructures(const Scene::Scene& scene, bool tracesGaussians);

@@ -6,10 +6,12 @@ typealias Parameters = TileSplatting::Parameters;
 typealias Frame = TileSplatting::Frame;
 typealias Refinement = TileSplatting::Refinement;
 
-static const uint tileSize = 16;
+static const uint tileSize = 8;
 static const uint groupSize = tileSize * tileSize;
 static const uint colorGradients = 9;
 static const uint maxGradients = 12;
+static const uint bucketSize = 32;
+static const uint warpCount = groupSize / bucketSize;
 static const uint poseSums = 12;
 static const uint restStride = (shCount - 1) * 3;
 static const float nearPlane = 0.2;
@@ -122,6 +124,8 @@ void preprocessGaussians(uint3 id) {
                 atomicStore(arguments.splatGradients + index * gradientCount + slot, 0.0);
         arguments.tilesTouched[index] = 0;
         arguments.projected[index] = float4(0.0);
+        arguments.depthKeys[index] = 0xFFFFFFFFu;
+        arguments.depthOrder[index] = index;
         const GaussianInput gaussian = loadGaussian(arguments.parameters, index);
         const float depth = dot(pose.rotation[2], gaussian.mean) + pose.translation.z;
         if (depth <= nearPlane)
@@ -145,30 +149,36 @@ void preprocessGaussians(uint3 id) {
         if (refined)
             store3(arguments.normals, index, splat.normal);
         arguments.tilesTouched[index] = area;
+        arguments.depthKeys[index] = asuint(depth);
     }
+}
+
+void gatherSortedTiles(uint3 id) {
+    const Arguments arguments = rootArguments<Arguments>();
+    for (uint rank = id.x; rank < arguments.count; rank += arguments.threads)
+        arguments.offsets[rank] = arguments.tilesTouched[arguments.depthOrder[rank]];
 }
 
 void countTileInstances() {
     const Arguments arguments = rootArguments<Arguments>();
     const uint last = arguments.count - 1;
-    const uint total = arguments.offsets[last] + arguments.tilesTouched[last];
+    const uint total = arguments.offsets[last] + arguments.tilesTouched[arguments.depthOrder[last]];
     arguments.instanceTotal[0] = total;
     arguments.instanceCount[0] = min(total, arguments.instanceCapacity);
 }
 
 void duplicateTileKeys(uint3 id) {
     const Arguments arguments = rootArguments<Arguments>();
-    for (uint index = id.x; index < arguments.count; index += arguments.threads) {
+    for (uint rank = id.x; rank < arguments.count; rank += arguments.threads) {
+        const uint index = arguments.depthOrder[rank];
         if (arguments.tilesTouched[index] == 0)
             continue;
         const float4 projected = arguments.projected[index];
         const uint4 rect = getRect(projected.xy, projected.w, getTiles(arguments));
-        const uint depthBits = asuint(projected.z);
-        uint offset = arguments.offsets[index];
+        uint offset = arguments.offsets[rank];
         for (uint y = rect.y; y < rect.w; ++y)
             for (uint x = rect.x; x < rect.z && offset < arguments.instanceCapacity; ++x) {
-                arguments.keys[offset * 2] = depthBits;
-                arguments.keys[offset * 2 + 1] = y * arguments.view.tilesX + x;
+                arguments.keys[offset] = y * arguments.view.tilesX + x;
                 arguments.values[offset] = index;
                 ++offset;
             }
@@ -187,11 +197,11 @@ void identifyTileRanges(uint3 id) {
     const Arguments arguments = rootArguments<Arguments>();
     const uint count = arguments.instanceCount[0];
     for (uint index = id.x; index < count; index += arguments.threads) {
-        const uint tile = arguments.keys[index * 2 + 1];
+        const uint tile = arguments.keys[index];
         if (index == 0) {
             arguments.ranges[tile * 2] = 0;
         } else {
-            const uint previous = arguments.keys[index * 2 - 1];
+            const uint previous = arguments.keys[index - 1];
             if (tile != previous) {
                 arguments.ranges[previous * 2 + 1] = index;
                 arguments.ranges[tile * 2] = index;
@@ -214,6 +224,29 @@ bool countDone(bool done, uint thread) {
 
 float getPower(float2 delta, float4 conic) {
     return -0.5 * (conic.x * delta.x * delta.x + conic.z * delta.y * delta.y) - conic.y * delta.x * delta.y;
+}
+
+uint getBucket(uint rangeStart, uint tile) {
+    return rangeStart / bucketSize + tile;
+}
+
+uint getCheckpoint(uint bucket, uint thread) {
+    return (bucket * groupSize + thread) * (refined ? 2 : 1);
+}
+
+void storeCheckpoint(Arguments arguments, uint bucket, uint thread, float transmittance, float3 color, float3 normal) {
+    const uint index = getCheckpoint(bucket, thread);
+    arguments.checkpoints[index] = packHalves(float4(transmittance, color));
+    if (refined)
+        arguments.checkpoints[index + 1] = packHalves(float4(normal, 0.0));
+}
+
+uint2 packHalves(float4 value) {
+    return uint2(f32tof16(value.x) | f32tof16(value.y) << 16, f32tof16(value.z) | f32tof16(value.w) << 16);
+}
+
+float4 unpackHalves(uint2 value) {
+    return float4(f16tof32(value.x), f16tof32(value.x >> 16), f16tof32(value.y), f16tof32(value.y >> 16));
 }
 
 void blendTiles(uint3 group, uint3 local, uint thread) {
@@ -243,6 +276,8 @@ void blendTiles(uint3 group, uint3 local, uint thread) {
         }
         GroupMemoryBarrierWithGroupSync();
         for (uint entry = 0; !done && entry < uint(min(int(groupSize), toDo)); ++entry) {
+            if (contributor % bucketSize == 0)
+                storeCheckpoint(arguments, getBucket(range.x, tile) + contributor / bucketSize, thread, transmittance, color, normal);
             ++contributor;
             const float4 conic = sharedConics[entry];
             const float power = getPower(sharedMeans[entry] - position, conic);
@@ -274,106 +309,101 @@ void blendTiles(uint3 group, uint3 local, uint thread) {
         store3(arguments.normalImage, index, normal);
 }
 
+//! One wave per bucket of 32 Gaussians, a lane per Gaussian, over the pixels of the tile: the transmittance and the colour in front of each lane are
+//! a prefix product and sum over the wave from the checkpoint of the bucket, so each Gaussian sums its gradient alone and adds it once per tile.
 void blendTilesBackward(uint3 group, uint3 local, uint thread) {
     const Arguments arguments = rootArguments<Arguments>();
     const uint2 pixel = group.xy * tileSize + local.xy;
     const bool inside = all(pixel < uint2(arguments.view.width, arguments.view.height));
     const uint index = inside ? pixel.y * arguments.view.width + pixel.x : 0;
     const uint tile = group.y * arguments.view.tilesX + group.x;
+    const uint gradientCount = getGradientCount();
+    const float3 background = getBackground(arguments);
+    const float3 gain = refined ? arguments.frame[0].gain.xyz : float3(1.0);
     const float finalTransmittance = inside ? arguments.finalTransmittance[index] : 0.0;
     const uint lastContributor = inside ? arguments.lastContributors[index] : 0;
-    const uint gradientCount = getGradientCount();
+    const float3 pixelGradient = inside ? load3(arguments.imageGradient, index) : float3(0.0);
+    const float3 normalPixelGradient = refined && inside ? load3(arguments.normalGradient, index) : float3(0.0);
+    const float3 splatColor = inside ? load3(arguments.image, index) / gain - finalTransmittance * background : float3(0.0);
+    const float3 splatNormal = refined && inside ? load3(arguments.normalImage, index) : float3(0.0);
     if (thread == 0)
         tileContributors = 0;
     GroupMemoryBarrierWithGroupSync();
+    sharedIds[thread] = lastContributor;
+    sharedColors[thread] = pixelGradient;
+    sharedNormals[thread] = normalPixelGradient;
+    sharedMeans[thread] = float2(dot(splatColor, pixelGradient) + dot(splatNormal, normalPixelGradient),
+                                 finalTransmittance * dot(background, pixelGradient));
     const uint waveContributors = WaveActiveMax(lastContributor);
     if (WaveIsFirstLane())
         InterlockedMax(tileContributors, waveContributors);
     GroupMemoryBarrierWithGroupSync();
-    //! The Gaussians behind the last contributor of every pixel of the tile have no gradient, so the tile starts after them.
-    const uint2 range = uint2(arguments.ranges[tile * 2], arguments.ranges[tile * 2] + tileContributors);
-    const float2 position = float2(pixel);
-    const uint rounds = (range.y - range.x + groupSize - 1) / groupSize;
-    int toDo = int(range.y - range.x);
-    const float3 pixelGradient = inside ? load3(arguments.imageGradient, index) : float3(0.0);
-    const float3 normalPixelGradient = refined && inside ? load3(arguments.normalGradient, index) : float3(0.0);
-    const float backgroundGradient = dot(getBackground(arguments), pixelGradient);
-    float transmittance = finalTransmittance;
-    uint contributor = uint(toDo);
-    float3 accumulated = float3(0.0);
-    float3 accumulatedNormal = float3(0.0);
-    float lastAlpha = 0.0;
-    float3 lastColor = float3(0.0);
-    float3 lastNormal = float3(0.0);
-    for (uint round = 0; round < rounds; ++round) {
-        GroupMemoryBarrierWithGroupSync();
-        const uint progress = round * groupSize + thread;
-        if (range.x + progress < range.y) {
-            const uint gaussian = arguments.values[range.y - progress - 1];
-            sharedIds[thread] = gaussian;
-            sharedMeans[thread] = arguments.projected[gaussian].xy;
-            sharedConics[thread] = arguments.conics[gaussian];
-            sharedColors[thread] = load3(arguments.colors, gaussian);
-            if (refined)
-                sharedNormals[thread] = load3(arguments.normals, gaussian);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        const uint entries = uint(min(int(groupSize), toDo));
-        for (uint entry = 0; entry < entries; ++entry) {
-            --contributor;
-            float gradients[maxGradients] = {};
-            bool contributes = false;
-            const float4 conic = sharedConics[entry];
-            const float2 delta = sharedMeans[entry] - position;
+    const uint rangeStart = arguments.ranges[tile * 2];
+    const uint buckets = (tileContributors + bucketSize - 1) / bucketSize;
+    const uint lane = thread % bucketSize;
+    const int2 tileOrigin = int2(group.xy * tileSize);
+    for (uint bucket = thread / bucketSize; bucket < buckets; bucket += warpCount) {
+        const uint entry = bucket * bucketSize + lane;
+        const bool valid = entry < tileContributors;
+        const uint gaussian = valid ? arguments.values[rangeStart + entry] : 0;
+        const float2 mean = valid ? arguments.projected[gaussian].xy : float2(0.0);
+        const float4 conic = valid ? arguments.conics[gaussian] : float4(0.0);
+        const float3 color = valid ? load3(arguments.colors, gaussian) : float3(0.0);
+        const float3 normal = refined && valid ? load3(arguments.normals, gaussian) : float3(0.0);
+        const uint first = getBucket(rangeStart, tile) + bucket;
+        float gradients[maxGradients] = {};
+        for (uint target = 0; target < groupSize; ++target) {
+            const uint last = sharedIds[target];
+            if (bucket * bucketSize >= last)
+                continue;
+            const float3 gradient = sharedColors[target];
+            const float3 normalGradient = sharedNormals[target];
+            const uint checkpoint = getCheckpoint(first, target);
+            const float4 front = unpackHalves(arguments.checkpoints[checkpoint]);
+            const float frontNormal = refined ? dot(unpackHalves(arguments.checkpoints[checkpoint + 1]).xyz, normalGradient) : 0.0;
+            const float frontWeight = dot(front.yzw, gradient) + frontNormal;
+            const float2 delta = mean - float2(tileOrigin + int2(target % tileSize, target / tileSize));
             const float power = getPower(delta, conic);
             const float gaussianValue = exp(power);
             const float alpha = min(maxAlpha, conic.w * gaussianValue);
-            if (contributor < lastContributor && power <= 0.0 && alpha >= alphaThreshold) {
-                contributes = true;
-                transmittance = transmittance / (1.0 - alpha);
-                const float3 color = sharedColors[entry];
-                accumulated = lastAlpha * lastColor + (1.0 - lastAlpha) * accumulated;
-                lastColor = color;
-                float alphaGradient = dot(color - accumulated, pixelGradient) * transmittance;
-                const float3 colorGradient = alpha * transmittance * pixelGradient;
-                if (refined) {
-                    const float3 normal = sharedNormals[entry];
-                    accumulatedNormal = lastAlpha * lastNormal + (1.0 - lastAlpha) * accumulatedNormal;
-                    lastNormal = normal;
-                    alphaGradient += dot(normal - accumulatedNormal, normalPixelGradient) * transmittance;
-                    const float3 normalGradient = alpha * transmittance * normalPixelGradient;
-                    gradients[9] = normalGradient.x;
-                    gradients[10] = normalGradient.y;
-                    gradients[11] = normalGradient.z;
-                }
-                lastAlpha = alpha;
-                alphaGradient += -finalTransmittance / (1.0 - alpha) * backgroundGradient;
-                const float valueGradient = conic.w * alphaGradient;
-                const float gx = gaussianValue * delta.x;
-                const float gy = gaussianValue * delta.y;
-                gradients[0] = valueGradient * (-gx * conic.x - gy * conic.y);
-                gradients[1] = valueGradient * (-gy * conic.z - gx * conic.y);
-                gradients[2] = -0.5 * gx * delta.x * valueGradient;
-                gradients[3] = -gx * delta.y * valueGradient;
-                gradients[4] = -0.5 * gy * delta.y * valueGradient;
-                gradients[5] = gaussianValue * alphaGradient;
-                gradients[6] = colorGradient.x;
-                gradients[7] = colorGradient.y;
-                gradients[8] = colorGradient.z;
-            }
-            if (!WaveActiveAnyTrue(contributes))
+            const bool contributes = valid && entry < last && power <= 0.0 && alpha >= alphaThreshold;
+            const float weight = dot(color, gradient) + (refined ? dot(normal, normalGradient) : 0.0);
+            const float step = contributes ? 1.0 - alpha : 1.0;
+            const float blended = contributes ? alpha * weight : 0.0;
+            const float before = WavePrefixProduct(step);
+            const float ahead = WavePrefixSum(blended * before);
+            if (!contributes)
                 continue;
-            const uint gaussian = sharedIds[entry];
-            [ForceUnroll]
-            for (uint slot = 0; slot < maxGradients; ++slot) {
-                if (slot >= gradientCount)
-                    continue;
-                const float sum = WaveActiveSum(gradients[slot]);
-                if (WaveIsFirstLane())
-                    atomicAdd(arguments.splatGradients + gaussian * gradientCount + slot, sum);
+            const float transmittance = front.x * before;
+            const float through = frontWeight + front.x * (ahead + blended * before);
+            const float2 totals = sharedMeans[target];
+            const float alphaGradient = transmittance * weight - (totals.x - through + totals.y) / (1.0 - alpha);
+            const float valueGradient = conic.w * alphaGradient;
+            const float gx = gaussianValue * delta.x;
+            const float gy = gaussianValue * delta.y;
+            gradients[0] += valueGradient * (-gx * conic.x - gy * conic.y);
+            gradients[1] += valueGradient * (-gy * conic.z - gx * conic.y);
+            gradients[2] += -0.5 * gx * delta.x * valueGradient;
+            gradients[3] += -gx * delta.y * valueGradient;
+            gradients[4] += -0.5 * gy * delta.y * valueGradient;
+            gradients[5] += gaussianValue * alphaGradient;
+            const float3 colorGradient = alpha * transmittance * gradient;
+            gradients[6] += colorGradient.x;
+            gradients[7] += colorGradient.y;
+            gradients[8] += colorGradient.z;
+            if (refined) {
+                const float3 normalWeight = alpha * transmittance * normalGradient;
+                gradients[9] += normalWeight.x;
+                gradients[10] += normalWeight.y;
+                gradients[11] += normalWeight.z;
             }
         }
-        toDo -= int(groupSize);
+        if (!valid)
+            continue;
+        [ForceUnroll]
+        for (uint slot = 0; slot < maxGradients; ++slot)
+            if (slot < gradientCount && gradients[slot] != 0.0)
+                atomicAdd(arguments.splatGradients + gaussian * gradientCount + slot, gradients[slot]);
     }
 }
 

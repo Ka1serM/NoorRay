@@ -387,7 +387,7 @@ generate -> extend -> sort/bin -> shade[material] -> shadow -> accumulate
   Ending at depth 2 was 8.6 ms but 0.978 of Cycles.
 - Alpha-tested graph materials are opaque in the ReSTIR visibility rays; materials without a graph test their alpha.
 - ReSTIR PT follows the path depth setting up to 15 bounces (the replay flags keep the bounce count in 4 bits).
-- ReSTIR PT and OpenDLSS-RR are the defaults (CLI `--reuse off` turns ReSTIR off, `--open-dlss-rr` renders realtime
+- OpenDLSS-RR is the default and ReSTIR PT is off (CLI `--reuse pt` turns ReSTIR PT on, `--open-dlss-rr` renders realtime
   frames with DLSS-RR; Python `reuse` and `denoiser`). Scenes with Gaussians use the wavefront path tracer, as Gaussian vertices cannot reconnect.
 - Volumes in ReSTIR PT: the resampled paths are surface paths. Every segment multiplies the throughput by the closed
   form transmittance (ratio tracking for grid volumes), so the shift is deterministic; the shift and replay segments

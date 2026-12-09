@@ -6,7 +6,7 @@ namespace DirectLighting {
 
 using namespace NoorRHI;
 
-static const uint parameterCount = 9;
+static const uint parameterCount = 11;
 static const uint groundInstance = 0;
 static const uint objectInstance = 1;
 static const uint interiorTerm = 1;

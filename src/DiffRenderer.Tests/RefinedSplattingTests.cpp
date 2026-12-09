@@ -24,7 +24,8 @@ using namespace NoorRHI;
 
 namespace {
 
-constexpr std::uint32_t tileSize = 16;
+constexpr std::uint32_t tileSize = 8;
+constexpr std::uint32_t bucketSize = 32;
 constexpr std::uint32_t width = 64;
 constexpr std::uint32_t height = 48;
 constexpr std::uint32_t tilesX = width / tileSize;
@@ -32,6 +33,7 @@ constexpr std::uint32_t tilesY = height / tileSize;
 constexpr std::size_t pixels = std::size_t{width} * height;
 constexpr std::uint32_t count = 24;
 constexpr std::uint32_t instanceCapacity = count * tilesX * tilesY;
+constexpr std::size_t checkpointCount = (std::size_t{instanceCapacity} / bucketSize + tilesX * tilesY + 1) * tileSize * tileSize * 2;
 constexpr std::uint32_t poseSums = 12;
 constexpr std::uint32_t gradientsPerSplat = 12;
 constexpr int trials = 8;
@@ -69,8 +71,9 @@ class SplatKernel {
 public:
     Result open(Device& target) {
         device = &target;
-        for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 13>{{{&begin, &RefinedSplatting::begin},
+        for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 14>{{{&begin, &RefinedSplatting::begin},
                                                                                                    {&preprocess, &RefinedSplatting::preprocess},
+                                                                                                   {&gatherTiles, &RefinedSplatting::gatherTiles},
                                                                                                    {&countInstances, &RefinedSplatting::countInstances},
                                                                                                    {&duplicateKeys, &RefinedSplatting::duplicateKeys},
                                                                                                    {&clearRanges, &RefinedSplatting::clearRanges},
@@ -90,6 +93,10 @@ public:
                     return opened;
         for (std::expected<void, Error> step : {scan.open(target, count),
                                                 sort.open(target, instanceCapacity),
+                                                depthSort.open(target, count),
+                                                depthKeys.open(target, count),
+                                                depthOrder.open(target, count),
+                                                checkpoints.open(target, checkpointCount),
                                                 projected.open(target, count),
                                                 conics.open(target, count),
                                                 colors.open(target, std::size_t{count} * 3),
@@ -197,12 +204,15 @@ private:
         const TileSplatting::Arguments arguments = getArguments(count);
         list.dispatch(begin, {1}, arguments);
         list.dispatch(preprocess, {count}, arguments);
-        if (Result scanned = check(scan.record(list, tilesTouched.getPtr(), offsets.getPtr(), count)); !scanned)
+        if (Result sorted = check(depthSort.record(list, depthKeys.getPtr(), depthOrder.getPtr(), count, 32)); !sorted)
+            return sorted;
+        list.dispatch(gatherTiles, {count}, arguments);
+        if (Result scanned = check(scan.record(list, offsets.getPtr(), offsets.getPtr(), count)); !scanned)
             return scanned;
         list.dispatch(countInstances, {1}, arguments);
         list.dispatch(duplicateKeys, {count}, arguments);
         if (Result sorted =
-                check(sort.record(list, keys.getPtr(), values.getPtr(), instanceCapacity, 32 + std::bit_width(tilesX * tilesY), instanceCounts.getPtr()));
+                check(sort.record(list, keys.getPtr(), values.getPtr(), instanceCapacity, std::bit_width(tilesX * tilesY), instanceCounts.getPtr()));
             !sorted)
             return sorted;
         list.dispatch(clearRanges, {tilesX * tilesY}, arguments);
@@ -226,8 +236,11 @@ private:
         arguments.colors = colors.getPtr();
         arguments.tilesTouched = tilesTouched.getPtr();
         arguments.offsets = offsets.getPtr();
-        arguments.keys = keys.getPtr().as<uint>();
+        arguments.keys = keys.getPtr();
         arguments.values = values.getPtr();
+        arguments.depthKeys = depthKeys.getPtr();
+        arguments.depthOrder = depthOrder.getPtr();
+        arguments.checkpoints = checkpoints.getPtr();
         arguments.instanceCount = instanceCounts.getPtr();
         arguments.instanceTotal = instanceCounts.getPtr() + 1;
         arguments.ranges = ranges.getPtr();
@@ -262,6 +275,7 @@ private:
     Device* device = nullptr;
     ComputePipeline begin;
     ComputePipeline preprocess;
+    ComputePipeline gatherTiles;
     ComputePipeline countInstances;
     ComputePipeline duplicateKeys;
     ComputePipeline clearRanges;
@@ -275,6 +289,7 @@ private:
     ComputePipeline finish;
     Training::PrefixScan scan;
     Training::RadixSort sort;
+    Training::RadixSort depthSort;
     std::array<Buffer<float>, 6> parameters;
     std::array<Buffer<float>, 6> gradients;
     Buffer<float4> projected;
@@ -282,8 +297,11 @@ private:
     Buffer<float> colors;
     Buffer<uint> tilesTouched;
     Buffer<uint> offsets;
-    Buffer<std::uint64_t> keys;
+    Buffer<uint> keys;
     Buffer<uint> values;
+    Buffer<uint> depthKeys;
+    Buffer<uint> depthOrder;
+    Buffer<uint2> checkpoints;
     Buffer<uint> instanceCounts;
     Buffer<uint> ranges;
     Buffer<float> image;

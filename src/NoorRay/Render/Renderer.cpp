@@ -319,6 +319,12 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
     const RendererSettings frame = wanted.validated(sceneCamera.hasDepthOfField() || !sceneCamera.isRasterizable());
     converging = !frame.accumulate && frame.convergesWhenStill && frame.shading == Shading::PathTraced && !changed && now - lastChange >= stillSettle;
     frameSettings = frame;
+    //! The kernels compile while the film, the denoiser, the raster pass and the emitters get ready.
+    std::expected<bool, Core::Error> prepared = pathTracer.prepare(scene, frame.getWavefrontSettings());
+    if (!prepared)
+        return std::unexpected(std::move(prepared.error()));
+    if (*prepared)
+        restartPending = true;
     //! The frame that frees the old film draws nothing and the view keeps the old display; the next frame opens the new film in the freed memory.
     if (pendingDisplay && getRenderWidth() != 0) {
         closeFilm();

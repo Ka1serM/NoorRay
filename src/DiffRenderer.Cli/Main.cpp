@@ -59,7 +59,7 @@ constexpr std::string_view usage =
     "                    [--no-boundary-term] [--report <file.json>]\n"
     "       diffrenderer --dataset <id> [--downscale <n>]\n"
     "       diffrenderer --scenario <dataset id> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
-    "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--out <folder>]\n"
+    "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--max-gaussians <n>] [--sh-degree <n>] [--out <folder>]\n"
     "       diffrenderer --colmap <folder with sparse/0, images and normals> --ply <file.ply> [--method <id>] [--iterations <n>]\n"
     "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>] [--spz <file.spz>]\n"
     "                    [--renders <folder> [--render-count <n>] [--render-views]]";
@@ -238,7 +238,8 @@ int runScenario(const Options& options) {
         return 2;
     }
     NoorRHI::Device device;
-    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}); !opened) {
+    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}});
+        !opened) {
         std::println(stderr, "the GPU device does not open: {}", opened.error().message);
         return 1;
     }
@@ -247,7 +248,9 @@ int runScenario(const Options& options) {
     const Methods::Settings settings{.seed = options.settings.seed,
                                      .learningRateScale = options.settings.learningRateScale,
                                      .iterations = budget.iterations,
-                                     .boundaryTerm = options.settings.boundaryTerm};
+                                     .boundaryTerm = options.settings.boundaryTerm,
+                                     .maxGaussians = options.maxGaussians,
+                                     .shDegree = options.shDegree};
     Training::Comparison comparison;
     if (std::expected<void, NoorRHI::Error> opened = comparison.open(device, *dataset, *methods, budget, settings, options.output); !opened) {
         std::println(stderr, "{}", opened.error().message);
@@ -349,7 +352,8 @@ int trainColmap(const Options& options) {
         return 2;
     }
     NoorRHI::Device device;
-    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}); !opened) {
+    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}});
+        !opened) {
         std::println(stderr, "the GPU device does not open: {}", opened.error().message);
         return 1;
     }
@@ -506,7 +510,8 @@ int main(const int count, char** arguments) {
         return 2;
     }
     NoorRHI::Device device;
-    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}); !opened) {
+    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}});
+        !opened) {
         std::println(stderr, "the GPU device does not open: {}", opened.error().message);
         return 1;
     }

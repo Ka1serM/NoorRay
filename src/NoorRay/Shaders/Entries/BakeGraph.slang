@@ -164,6 +164,9 @@ void bakeCells(GraphBakeRecord record, uint index, uint lane) {
         record.output[2 * index + 1] = constant ? invalidIndex : 0u;
         largest = asuint(f16tof32(packed >> 16));
         bricks = constant ? 0u : 1u;
+        const uint3 blocks = (resolution + volumeMajorantBlock - 1u) / volumeMajorantBlock;
+        const uint3 block = cell / volumeMajorantBlock;
+        atomicMax(record.blocks + 2u * ((block.z * blocks.y + block.y) * blocks.x + block.x), largest);
     }
     bakeMaxima[lane] = largest;
     bakeCounts[lane] = bricks;
@@ -181,7 +184,8 @@ void bakeCells(GraphBakeRecord record, uint index, uint lane) {
     atomicAdd(record.maximum + 1, bakeCounts[0]);
 }
 
-//! One thread fills the brick of one cell with its samples, 8 bits each between the half minimum and maximum of the cell.
+//! One thread fills the brick of one cell in the atlas with its samples, 8 bits each between the half minimum and maximum of the cell. Bricks share
+//! the words at their sides, so each sample goes in with an atomic or.
 void bakeBricks(GraphBakeRecord record, uint index) {
     const uint3 resolution = record.resolution.xyz;
     if (index >= resolution.x * resolution.y * resolution.z || record.output[2 * index + 1] == invalidIndex)
@@ -192,17 +196,18 @@ void bakeBricks(GraphBakeRecord record, uint index) {
     const float span = max(f16tof32(packed >> 16) - low, 1e-20);
     const uint slot = atomicAdd(record.maximum + 2, 1u);
     record.output[2 * index + 1] = slot;
-    const Ptr<uint> brick = record.bricks + slot * volumeBrickWords;
-    uint word = 0;
+    const uint3 atlas = record.atlasBricks.xyz;
+    const uint3 corner = uint3(slot % atlas.x, (slot / atlas.x) % atlas.y, slot / (atlas.x * atlas.y)) * volumeBrickSamples;
+    const uint rows = atlas.y * volumeBrickSamples;
     [loop]
     for (uint sample = 0; sample < record.resolution.w; ++sample) {
-        const float density = bakeDensity(record, brickSample(record, cell, brickCorner(sample)));
+        const uint3 s = brickCorner(sample);
+        const float density = bakeDensity(record, brickSample(record, cell, s));
         const uint level = uint(clamp(round((density - low) / span * 255.0), 0.0, 255.0));
-        word |= level << (8 * (sample & 3u));
-        if ((sample & 3u) == 3u || sample + 1 == record.resolution.w) {
-            brick[sample >> 2] = word;
-            word = 0;
-        }
+        const uint3 texel = corner + s;
+        const uint byte = (texel.z * rows + texel.y) * record.atlasRowBytes + texel.x;
+        if (level != 0u)
+            atomicOr(record.atlas + (byte >> 2), level << (8u * (byte & 3u)));
     }
 }
 

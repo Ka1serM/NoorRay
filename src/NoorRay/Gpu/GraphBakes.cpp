@@ -9,6 +9,7 @@
 #include "NoorRHI/Device/Device.h"
 #include "NoorRay/Core/Hash.h"
 #include "NoorRay/Core/Log.h"
+#include "NoorRay/Gpu/BrickVolumes.h"
 #include "NoorRay/Gpu/BufferUpload.h"
 #include "NoorRay/Gpu/MaterialTable.h"
 #include "NoorRay/Gpu/TextureTable.h"
@@ -317,7 +318,9 @@ std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device,
     //! The sample count comes from the record, so that the driver does not unroll the loop over a brick with the graph inlined, which never finishes compiling.
     record.resolution = {cells.x, cells.y, cells.z, Shaders::volumeBrickSamples * Shaders::volumeBrickSamples * Shaders::volumeBrickSamples};
     const std::size_t count = std::size_t{cells.x} * cells.y * cells.z;
-    if (auto opened = Core::check(grid.cells.open(device, count)); !opened)
+    const auto blocks = [](const std::uint32_t side) { return std::size_t{(side + Shaders::volumeMajorantBlock - 1) / Shaders::volumeMajorantBlock}; };
+    //! The cells, then their majorant blocks, which the bake raises from zero.
+    if (auto opened = openZeroed(device, grid.cells, count + blocks(cells.x) * blocks(cells.y) * blocks(cells.z)); !opened)
         return opened;
     if (auto opened = openZeroed(device, grid.maximum, 3); !opened)
         return opened;
@@ -325,6 +328,7 @@ std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device,
         if (auto opened = Core::check(grid.readback.open(device, 3)); !opened)
             return opened;
     record.output = grid.cells.getPtr().as<std::uint32_t>();
+    record.blocks = NoorRHI::AtomicPtr<std::uint32_t>(grid.cells.getPtr().getAddress() + count * sizeof(NoorRHI::uint2));
     record.maximum = grid.maximum.getPtr();
     if (auto baked = bake(device, graph, parameters, graphTextures, textures, record, static_cast<std::uint32_t>(count), grid.inputs); !baked)
         return baked;
@@ -351,16 +355,39 @@ std::expected<bool, Core::Error> GraphBakes::finishVolume(NoorRHI::Device& devic
     grid.counting = false;
     const std::size_t bricks = (*counts)[1].value;
     const std::size_t count = std::size_t{grid.record.resolution.x} * grid.record.resolution.y * grid.record.resolution.z;
-    Core::Log::info("baked a sparse volume grid of {}x{}x{} cells: {} bricks ({:.1f} MB)", grid.record.resolution.x, grid.record.resolution.y,
-                    grid.record.resolution.z, bricks, static_cast<double>(bricks * Shaders::volumeBrickWords * 4 + count * 8) / (1 << 20));
+    Core::Log::info(
+        "baked a sparse volume grid of {}x{}x{} cells: {} bricks ({:.1f} MB)", grid.record.resolution.x, grid.record.resolution.y, grid.record.resolution.z,
+        bricks, static_cast<double>(bricks * Shaders::volumeBrickSamples * Shaders::volumeBrickSamples * Shaders::volumeBrickSamples + count * 8) / (1 << 20));
     if (bricks == 0)
         return true;
-    if (auto opened = Core::check(grid.bricks.open(device, bricks * Shaders::volumeBrickWords)); !opened)
+    std::expected<BrickAtlas, Core::Error> layout = layoutAtlas(device, bricks, NoorRHI::ImageFormat::R8Unorm, 1);
+    if (!layout)
+        return std::unexpected(std::move(layout.error()));
+    grid.atlasBricks = layout->bricks;
+    grid.atlasRowBytes = layout->rowBytes;
+    if (auto opened = openZeroed(device, grid.atlasWords, layout->getWords()); !opened)
+        return std::unexpected(std::move(opened.error()));
+    if (auto opened = openAtlas(device, grid.atlas, *layout, NoorRHI::ImageFormat::R8Unorm, "volume graph bricks"); !opened)
         return std::unexpected(std::move(opened.error()));
     Shaders::GraphBakeRecord record = grid.record;
     record.kind = Shaders::graphBakeVolumeBricks;
-    record.bricks = grid.bricks.getPtr();
-    return bake(device, graph, parameters, graphTextures, textures, record, static_cast<std::uint32_t>(count), grid.inputs).transform([] { return true; });
+    record.atlas = grid.atlasWords.getPtr();
+    record.atlasRowBytes = layout->rowBytes;
+    record.atlasBricks = {layout->bricks.x, layout->bricks.y, layout->bricks.z, 0};
+    if (auto baked = bake(device, graph, parameters, graphTextures, textures, record, static_cast<std::uint32_t>(count), grid.inputs); !baked)
+        return std::unexpected(std::move(baked.error()));
+    if (!layout->images)
+        return true;
+    //! The words go to the image once the bake that fills them is done, and then go.
+    NoorRHI::CommandList list(device);
+    list.copy(grid.atlasWords, 0, grid.atlas, 0);
+    auto token = Core::check(device.submit(std::move(list)));
+    if (!token)
+        return std::unexpected(std::move(token.error()));
+    if (auto waited = Core::check(device.wait(*token)); !waited)
+        return std::unexpected(std::move(waited.error()));
+    grid.atlasWords = {};
+    return true;
 }
 
 }

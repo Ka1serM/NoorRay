@@ -30,6 +30,7 @@ CheckOptions:
   readability-identifier-naming.VariableCase: camelBack
   readability-identifier-naming.ParameterCase: camelBack
   readability-identifier-naming.MemberCase: camelBack
-  readability-identifier-naming.TypeAliasIgnoredRegexp: '^(is_transparent|uint)$'
+  readability-identifier-naming.TypeAliasIgnoredRegexp: '^(is_transparent|uint|value_type|size_type|iterator|const_iterator)$'
+  readability-identifier-naming.MethodIgnoredRegexp: '^(push_back|shrink_to_fit)$'
   readability-identifier-naming.StructIgnoredRegexp: '^(half|(float|int|uint)[234](x[234])?)$'
   performance-unnecessary-value-param.AllowedTypes: 'std::stop_token'

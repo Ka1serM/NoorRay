@@ -1,7 +1,9 @@
 #include "NoorRay/Materials/Nodes/NodeImage.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -24,6 +26,9 @@ struct Layout {
     bool srgb = false;
     bool swapped = false;
     bool gray = false;
+    //! The change that the GPU makes to the stored values before it filters them, and the conversion after it; see Scene::Texture::conversion.
+    Scene::AlphaChange alpha = Scene::AlphaChange::None;
+    std::span<const float> conversion;
 };
 
 std::optional<Layout> layoutOf(const NoorRHI::ImageFormat format) {
@@ -87,13 +92,41 @@ float readComponent(const std::byte* data, const Component component) {
     return component == Component::Half ? Core::fromHalf(std::bit_cast<Core::half>(bits)) : static_cast<float>(bits) / 65535.0f;
 }
 
+//! The curve of a channel at a stored value, between its entries and beyond its ends, as the GPU reads it.
+float readCurve(const std::span<const float> conversion, const std::uint32_t channel, const float value) {
+    const float at = value * float(Scene::conversionCurveSize - 1);
+    const auto below = static_cast<std::uint32_t>(std::clamp(std::floor(at), 0.0f, float(Scene::conversionCurveSize - 2)));
+    const float* curve = conversion.data() + Scene::conversionMatrixSize + channel * Scene::conversionCurveSize;
+    return std::lerp(curve[below], curve[below + 1], at - float(below));
+}
+
 Core::float4 readTexel(const std::byte* data, const Layout& layout) {
     std::array<float, 4> values{0.0f, 0.0f, 0.0f, 1.0f};
-    for (std::uint32_t index = 0; index < layout.count; ++index) {
+    for (std::uint32_t index = 0; index < layout.count; ++index)
         values[index] = readComponent(data + index * sizeOf(layout.component), layout.component);
-        if (layout.srgb && index < 3)
-            values[index] = TextureCache::srgbToLinear(values[index]);
+    if (layout.alpha == Scene::AlphaChange::Opaque)
+        values[3] = 1.0f;
+    else if (layout.alpha == Scene::AlphaChange::Multiply)
+        for (std::uint32_t index = 0; index < 3; ++index) {
+            values[index] *= values[3];
+            //! The GPU stores unconverted 8-bit texels as bytes.
+            if (layout.component == Component::Unorm8 && layout.conversion.empty())
+                values[index] = std::round(values[index] * 255.0f) / 255.0f;
+        }
+    //! As Cycles, the conversion takes the colours without alpha, and multiplies them by it again.
+    if (!layout.conversion.empty()) {
+        const float scale = values[3] > 0.0f && values[3] < 1.0f ? values[3] : 1.0f;
+        std::array<float, 3> curved{};
+        for (std::uint32_t channel = 0; channel < 3; ++channel)
+            curved[channel] = readCurve(layout.conversion, channel, values[channel] / scale);
+        for (std::uint32_t row = 0; row < 3; ++row) {
+            const float* matrix = layout.conversion.data() + row * 4;
+            values[row] = (matrix[0] * curved[0] + matrix[1] * curved[1] + matrix[2] * curved[2] + matrix[3]) * scale;
+        }
     }
+    if (layout.srgb)
+        for (std::uint32_t index = 0; index < std::min(layout.count, 3u); ++index)
+            values[index] = TextureCache::srgbToLinear(values[index]);
     if (layout.gray)
         values[1] = values[2] = values[0];
     if (layout.swapped)
@@ -104,7 +137,14 @@ Core::float4 readTexel(const std::byte* data, const Layout& layout) {
 }
 
 std::vector<Core::float4> sampleImage(const Scene::Texture& texture) {
-    const std::optional<Layout> layout = layoutOf(texture.format);
+    std::optional<Layout> layout = layoutOf(texture.format);
+    if (layout && texture.srgb)
+        layout->srgb = true;
+    if (layout) {
+        layout->alpha = texture.alpha;
+        if (texture.conversion.size() == Scene::conversionMatrixSize + 3 * Scene::conversionCurveSize)
+            layout->conversion = texture.conversion;
+    }
     if (!layout || texture.levels.empty())
         return {};
     const Scene::TextureLevel& level = texture.levels.front();

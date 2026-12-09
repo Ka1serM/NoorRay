@@ -8,6 +8,7 @@
 
 #include "NoorRHI/Resources/Buffer.h"
 #include "NoorRay/Core/Error.h"
+#include "NoorRay/Gpu/BrickVolumes.h"
 #include "NoorRay/Gpu/GraphBakes.h"
 #include "NoorRay/Materials/GraphShader.h"
 #include "NoorRay/Scene/Scene.h"
@@ -55,6 +56,8 @@ private:
     //! By volume handle: while a changed density graph bakes, as in each frame of an animation, the volume keeps its last grid.
     std::unordered_map<std::uint64_t, Shown> shown;
     NoorRHI::Buffer<Shaders::VolumeRecord> records;
+    //! The bricks of the Sparse volumes, built once per change of their grids or fields.
+    BrickVolumes bricks;
     bool exactDensity = false;
     bool baking = false;
     std::shared_ptr<const Materials::Graph> codeGraph;

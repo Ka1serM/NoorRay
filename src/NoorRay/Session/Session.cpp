@@ -32,10 +32,10 @@ bool isTextureUsed(const Scene::Scene& scene, const Scene::TextureHandle texture
 }
 
 std::expected<void, Core::Error> Session::open(NoorRHI::Device& openedDevice, const std::uint32_t width, const std::uint32_t height,
-                                               std::shared_ptr<Render::PipelineCache> pipelines) {
+                                               std::shared_ptr<Render::PipelineCache> pipelines, std::shared_ptr<Gpu::KeptImages> keptImages) {
     device = &openedDevice;
     Core::Log::info("the session opens at {}x{}", width, height);
-    if (auto opened = gpuScene.open(*device); !opened)
+    if (auto opened = gpuScene.open(*device, std::move(keptImages)); !opened)
         return opened;
     if (auto opened = Core::check(pickReadback.open(*device, 1)); !opened)
         return opened;

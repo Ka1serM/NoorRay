@@ -36,7 +36,7 @@ private:
                std::vector<Scene::LightHandle>, std::vector<Scene::GaussianCloudHandle>, std::vector<Scene::VolumeHandle>, std::vector<Scene::CameraHandle>>
         handles;
     std::tuple<std::vector<std::shared_ptr<const Materials::Graph>>, std::vector<std::shared_ptr<const Materials::Program>>,
-               std::vector<std::shared_ptr<const Materials::NodeTree>>>
+               std::vector<std::shared_ptr<const Materials::NodeTree>>, std::vector<std::shared_ptr<const Scene::SparseGrid>>>
         shared;
 };
 

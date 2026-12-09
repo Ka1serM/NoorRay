@@ -34,7 +34,7 @@ std::expected<Materials::NodeTexture, std::string> BlenderTextures::load(const M
     case NodeTextureUse::Data:
     case NodeTextureUse::Background: {
         const bool graph = use == NodeTextureUse::Premultiplied || use == NodeTextureUse::Straight;
-        const AlphaUse alpha = use == NodeTextureUse::Premultiplied ? AlphaUse::Premultiplied : AlphaUse::Straight;
+        const AlphaUse alpha = use == NodeTextureUse::Straight ? AlphaUse::Straight : AlphaUse::Premultiplied;
         const ImageTexture image =
             textures.get(reader, diagnostics, scene, reader.find(source, "image"), reader.find(source, "image_user"),
                          graph || use == NodeTextureUse::Color || use == NodeTextureUse::Background, alpha, use == NodeTextureUse::Background);

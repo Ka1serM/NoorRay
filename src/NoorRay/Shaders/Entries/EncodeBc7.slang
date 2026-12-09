@@ -3,19 +3,11 @@ import NoorRHI;
 
 static const uint bc7Weights[16] = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
 
-float3 encodeSrgb(float3 value) {
-    const float3 low = value * 12.92;
-    const float3 high = 1.055 * pow(max(value, 0.0), 1.0 / 2.4) - 0.055;
-    return select(value <= 0.0031308, low, high);
-}
-
 //! A texel as the bytes that the block stores, from 0 to 255.
 float4 loadTexel(Bc7EncodeArguments arguments, uint2 texel) {
-    const int2 at = int2(min(texel, uint2(arguments.width - 1, arguments.height - 1)));
-    float4 value = saturate(arguments.source.Load(at, int(arguments.level)));
-    if (arguments.srgb != 0)
-        value.xyz = saturate(encodeSrgb(value.xyz));
-    return round(value * 255.0);
+    const uint2 at = min(texel, uint2(arguments.width - 1, arguments.height - 1));
+    const uint packed = arguments.texels[at.y * arguments.stride + at.x];
+    return float4(float(packed & 0xFFu), float((packed >> 8u) & 0xFFu), float((packed >> 16u) & 0xFFu), float(packed >> 24u));
 }
 
 //! Mode 6 stores 7 bits per channel and one shared low bit per endpoint; the low bit of the smaller error wins.

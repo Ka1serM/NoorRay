@@ -30,12 +30,12 @@ public:
         //! The material holds its node tree.
         Scene::Material material;
         Materials::MaterialNeeds needs;
-        //! The volume of a material with a volume shader, without its placement.
-        std::optional<Scene::Volume> volume;
+        //! True for a material with a volume shader, which readVolume reads for the object that holds it.
+        bool volume = false;
     };
 
     Result read(const Object& material);
-    //! The volume shader of the tree of a material in an object with grids, or of a world.
+    //! The volume shader of the tree of a material in an object with grids, of one that a mesh fills without grids, or of a world.
     std::optional<Scene::Volume> readVolume(const Materials::NodeTree& tree, const std::string& name, const char* outputType, GridSet* grids);
 
 private:

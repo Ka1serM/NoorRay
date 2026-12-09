@@ -169,7 +169,10 @@ bool channelsExpress(const Scene::Volume& base, const Scene::Volume& a, const Sc
     return a.name == b.name && a.kind == b.kind && a.bounds.min == b.bounds.min && a.bounds.max == b.bounds.max && a.draineAlpha == b.draineAlpha
            && isSame(a.resolution, b.resolution) && isSame(a.maskResolution, b.maskResolution) && a.lightSet == b.lightSet
            && isSameGraph(a.densityGraph, b.densityGraph) && hasSameSlots(a.densityParameters, b.densityParameters, base.densityParameters.size())
-           && a.densityTextures == b.densityTextures && a.density == b.density && a.emissionGrid == b.emissionGrid && a.mask == b.mask;
+           && a.densityTextures == b.densityTextures && a.density == b.density && a.emissionGrid == b.emissionGrid && a.mask == b.mask
+           && std::ranges::equal(a.grids, b.grids, [](const auto& x, const auto& y) { return x == y || (x && y && x->hash == y->hash); })
+           && a.fieldValues == b.fieldValues && a.densityField == b.densityField && a.densityFactor == b.densityFactor && a.emissionFields == b.emissionFields
+           && a.clipping == b.clipping && a.fullPrecision == b.fullPrecision;
 }
 
 bool channelsExpress(const Scene::Instance&, const Scene::Instance& a, const Scene::Instance& b) {
@@ -212,6 +215,7 @@ Scene::Volume absentVolume(Scene::Volume volume) {
     volume.emissionRate = {};
     volume.densityScale = 0.0f;
     volume.emissionGrid.clear();
+    volume.emissionFields.clear();
     return volume;
 }
 
@@ -415,7 +419,8 @@ void AnimationRecorder::attachTextures(const Scene::Scene& live) {
         while (match < textures.records.size()) {
             const Scene::Texture& known = output.getTextures().getValues()[match];
             if (!textures.records[match].live && known.name == texture.name && known.format == texture.format && known.width == texture.width
-                && known.height == texture.height && known.data == texture.data)
+                && known.height == texture.height && known.srgb == texture.srgb && known.alpha == texture.alpha && known.limit == texture.limit
+                && known.opaque == texture.opaque && known.compact == texture.compact && known.conversion == texture.conversion && known.data == texture.data)
                 break;
             ++match;
         }
@@ -560,6 +565,7 @@ void AnimationRecorder::splitInstances(const Scene::Scene& live, const std::span
     if (moved.empty())
         return;
     std::vector<Scene::InstanceHandle> handles;
+    handles.reserve(moved.size());
     for (const std::uint32_t index : moved)
         handles.push_back(std::exchange(instances.records[index].live, {}));
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> free;

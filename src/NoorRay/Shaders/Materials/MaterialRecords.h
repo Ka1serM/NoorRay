@@ -95,15 +95,17 @@ struct PackedClosure {
     uint4 subsurface;
 };
 
-//! The bit of MaterialTextureRecord::channel that marks texels with colours scaled by alpha.
+//! The bit of MaterialTextureRecord::channel that marks texels with colours scaled by alpha, which a lookup divides by alpha after the filter.
 static const uint textureChannelAssociated = 4u;
+//! The bit of MaterialTextureRecord::channel that marks sRGB-encoded texels of a UNORM image, which a lookup decodes after the filter.
+static const uint textureChannelSrgb = 8u;
 
 //! One texture of a material slot: texture and sampler handle, UV set, channel of a scalar slot, and the UV transform rows (xyz).
 struct MaterialTextureRecord {
     uint texture;
     uint sampler;
     uint uvSet;
-    //! The channel in bits 0 and 1, and textureChannelAssociated.
+    //! The channel in bits 0 and 1, textureChannelAssociated and textureChannelSrgb.
     uint channel;
     float4 row0;
     float4 row1;

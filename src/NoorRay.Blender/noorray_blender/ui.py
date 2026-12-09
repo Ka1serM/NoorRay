@@ -398,6 +398,28 @@ def draw_panorama(self, context):
         column.prop(camera, name, text=text)
 
 
+#! The Simplify panels show Cycles' texture settings only for Cycles, so NoorRay adds them, which it reads as Cycles does.
+def draw_simplify_textures(suffix):
+    def draw(self, context):
+        cycles = getattr(context.scene, "cycles", None)
+        if context.engine != NoorRayRenderEngine.bl_idname or cycles is None:
+            return
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        column = layout.column()
+        column.active = context.scene.render.use_simplify
+        column.separator()
+        if hasattr(cycles, "texture_resolution" + suffix):
+            column.prop(cycles, "texture_resolution" + suffix, text="Texture Resolution")
+        column.prop(cycles, "texture_limit" + suffix, text="Texture Size Limit")
+    return draw
+
+
+draw_simplify_viewport = draw_simplify_textures("")
+draw_simplify_render = draw_simplify_textures("_render")
+
+
 classes = (NOORRAY_RENDER_PT_sampling, NOORRAY_RENDER_PT_sampling_viewport, NOORRAY_RENDER_PT_sampling_render,
            NOORRAY_RENDER_PT_sampling_advanced, NOORRAY_RENDER_PT_realtime, NOORRAY_RENDER_PT_realtime_upscaling, NOORRAY_RENDER_PT_light_paths,
            NOORRAY_RENDER_PT_light_paths_max_bounces, NOORRAY_RENDER_PT_light_paths_clamping, NOORRAY_RENDER_PT_light_paths_caustics,
@@ -437,11 +459,15 @@ def register():
     for panel in compatible_panels():
         panel.COMPAT_ENGINES.add(NoorRayRenderEngine.bl_idname)
     bpy.types.DATA_PT_lens.append(draw_panorama)
+    bpy.types.RENDER_PT_simplify_viewport.append(draw_simplify_viewport)
+    bpy.types.RENDER_PT_simplify_render.append(draw_simplify_render)
     bpy.types.VIEW3D_HT_header.append(draw_pause)
 
 
 def unregister():
     bpy.types.VIEW3D_HT_header.remove(draw_pause)
+    bpy.types.RENDER_PT_simplify_render.remove(draw_simplify_render)
+    bpy.types.RENDER_PT_simplify_viewport.remove(draw_simplify_viewport)
     bpy.types.DATA_PT_lens.remove(draw_panorama)
     for panel in compatible_panels():
         panel.COMPAT_ENGINES.discard(NoorRayRenderEngine.bl_idname)

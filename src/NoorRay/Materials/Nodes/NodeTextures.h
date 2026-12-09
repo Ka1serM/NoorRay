@@ -35,7 +35,7 @@ struct NodeTexture {
     Scene::TextureHandle texture;
     std::uint32_t columns = 1;
     std::uint32_t rows = 1;
-    //! True when a Straight texture holds colours scaled by alpha, which the graph divides by alpha after the filter, as Cycles does.
+    //! True when the texels hold colours scaled by alpha, which a lookup divides by alpha after the filter, as Cycles' NODE_IMAGE_ALPHA_UNASSOCIATE.
     bool associated = false;
 };
 

@@ -37,13 +37,16 @@ int main(const int count, char** arguments) {
         Test{"sdf-method", testSdfMethod},
         Test{"spz", testSpz},
         Test{"refined-splatting", testRefinedSplatting},
+        Test{"path-tracing", testPathTracing},
+        Test{"direct-volume", testDirectVolume},
 #ifdef NOORRAY_GAUSSIAN_TRACING
         Test{"gaussian-tracing", testGaussianTracing},
         Test{"gaussian-method", testGaussianMethod},
 #endif
     };
     NoorRHI::Device device;
-    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}); !opened) {
+    if (std::expected<void, NoorRHI::Error> opened = device.open({.needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}});
+        !opened) {
         std::println(stderr, "the GPU device does not open: {}", opened.error().message);
         return 1;
     }

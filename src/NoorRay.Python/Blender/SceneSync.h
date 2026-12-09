@@ -46,7 +46,10 @@ private:
     struct MaterialRecord {
         Scene::MaterialHandle handle;
         Materials::MaterialNeeds needs;
+        //! A material with a volume shader, and the volume that it fills a mesh with, read when a mesh first needs it.
+        bool hasVolume = false;
         std::optional<Scene::Volume> volume;
+        bool volumeRead = false;
         //! The originals of the node trees the material reads, so that a change of one of them reads the material again.
         std::vector<std::uintptr_t> trees;
         //! Counts the reads of the material, so that a volume of it knows when to change.
@@ -145,7 +148,7 @@ private:
     static std::optional<InstanceKey> readKey(Reader& reader, const Object& instance, bool instanced, std::uintptr_t parent, std::uintptr_t original);
     void applyMotion(Scene::Scene& scene, std::uint32_t keys);
     ObjectState resolveObject(Pass& pass, const Object& object, std::uintptr_t parent);
-    const MaterialRecord* material(Pass& pass, const Object& material);
+    MaterialRecord* material(Pass& pass, const Object& material);
     //! The mesh of the surfaces, curves or points of the object, or none.
     Scene::MeshHandle resolveMesh(Pass& pass, const Object& object, const std::string& type, std::uintptr_t original, std::uintptr_t parent);
     //! The meshes of the particle hair of an object, which are read again when the object or a material changes.

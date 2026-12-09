@@ -35,3 +35,6 @@
 	path = external/wuffs
 	url = https://github.com/google/wuffs-mirror-release-c.git
 	shallow = true
+[submodule "external/tinyvdbio"]
+	path = external/tinyvdbio
+	url = https://github.com/syoyo/tinyvdbio

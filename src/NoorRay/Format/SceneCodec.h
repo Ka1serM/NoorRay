@@ -19,7 +19,7 @@
 namespace NoorRay::Format {
 
 inline constexpr std::array<char, 4> fileMagic{'N', 'R', 'S', 'C'};
-inline constexpr std::uint32_t fileVersion = 7;
+inline constexpr std::uint32_t fileVersion = 10;
 
 //! The start of a scene file. The scene follows it, then the frame area, the shared objects and the animation directory.
 struct FileHeader {
@@ -95,10 +95,19 @@ template <>
 inline constexpr bool isPlainRecord<Materials::GraphInstruction> = true;
 template <>
 inline constexpr bool isPlainRecord<FramePlace> = true;
+template <>
+inline constexpr bool isPlainRecord<Scene::GridCoord> = true;
+template <>
+inline constexpr bool isPlainRecord<Scene::GridTile> = true;
+template <>
+inline constexpr bool isPlainRecord<Scene::VolumeField> = true;
+template <>
+inline constexpr bool isPlainRecord<Scene::VolumeEmission> = true;
 
 static_assert(sizeof(Core::float3) == 12 && sizeof(Core::float4) == 16 && sizeof(Core::Transform) == 48 && sizeof(Core::Bounds) == 24);
 static_assert(sizeof(Scene::Sensor) == 16 && sizeof(Scene::LensElement) == 20 && sizeof(Scene::UvTransform) == 24);
 static_assert(sizeof(Materials::GraphInstruction) == 12 && sizeof(int) == 4);
+static_assert(sizeof(Scene::GridCoord) == 12 && sizeof(Scene::GridTile) == 28 && sizeof(Scene::VolumeField) == 40 && sizeof(Scene::VolumeEmission) == 164);
 
 template <class T>
 concept StoredAsBytes = std::is_arithmetic_v<T> || std::is_enum_v<T> || isPlainRecord<T>;
@@ -125,7 +134,7 @@ inline constexpr auto lastValue<Scene::InstanceFlags> = static_cast<Scene::Insta
 template <>
 inline constexpr auto lastValue<Scene::LightType> = Scene::LightType::Directional;
 template <>
-inline constexpr auto lastValue<Scene::VolumeKind> = Scene::VolumeKind::Grid;
+inline constexpr auto lastValue<Scene::VolumeKind> = Scene::VolumeKind::Sparse;
 template <>
 inline constexpr auto lastValue<Scene::CameraType> = Scene::CameraType::CentralCylindrical;
 template <>
@@ -152,7 +161,8 @@ void transfer(auto& archive, Of<Scene::TextureLevel> auto& level) {
 }
 
 void transfer(auto& archive, Of<Scene::Texture> auto& texture) {
-    archive(texture.name, texture.format, texture.width, texture.height, texture.levels, texture.data);
+    archive(texture.name, texture.format, texture.width, texture.height, texture.levels, texture.data, texture.srgb, texture.alpha, texture.limit,
+            texture.opaque, texture.compact, texture.conversion);
 }
 
 void transfer(auto& archive, Of<Scene::MaterialTexture> auto& texture) {
@@ -202,6 +212,12 @@ void transfer(auto& archive, Of<Scene::Volume> auto& volume) {
     archive(volume.name, volume.kind, volume.transform, volume.bounds, volume.absorption, volume.scattering, volume.emission, volume.emissionRate,
             volume.anisotropy, volume.draineAlpha, volume.densityScale, volume.resolution, volume.density, volume.emissionGrid, volume.maskResolution,
             volume.mask, volume.densityGraph, volume.densityParameters, volume.densityTextures, volume.lightSet);
+    archive(volume.grids, volume.fieldValues, volume.densityField, volume.densityFactor, volume.albedo, volume.emissionFields, volume.clipping,
+            volume.fullPrecision);
+}
+
+void transfer(auto& archive, Of<Scene::SparseGrid> auto& grid) {
+    archive(grid.name, grid.indexToObject, grid.origin, grid.denseSize, grid.leaves, grid.tiles, grid.values, grid.channels, grid.maximum, grid.hash);
 }
 
 void transfer(auto& archive, Of<Scene::Camera> auto& camera) {

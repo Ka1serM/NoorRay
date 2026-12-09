@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -56,28 +57,36 @@ struct FrameRange {
 [[nodiscard]] std::expected<std::vector<std::string>, Core::Error> exportScene(const Object& depsgraph, const std::filesystem::path& path, bool approximate,
                                                                                std::optional<FrameRange> frames, const std::optional<EngineSettings>& options);
 
-//! The device and pipelines of an engine. A Vulkan device takes seconds to make, so the destructor keeps one idle device for the next engine.
+//! The device of an engine, which all engines share, and the pipelines and kept texture images that it takes alone and leaves to the next engine.
 class KeptDevice {
 public:
     KeptDevice() = default;
     KeptDevice(const KeptDevice&) = delete;
     KeptDevice& operator=(const KeptDevice&) = delete;
     ~KeptDevice();
-    //! Takes the idle device when there is one, else makes a device.
+    //! Takes the shared device, made once: by prepareDevice when the add-on loads, else by the first engine.
     [[nodiscard]] std::expected<void, Core::Error> open();
 
     NoorRHI::Device device;
     std::shared_ptr<Render::PipelineCache> pipelines;
+    //! The texture images of the last closed engine; after the device, so that they go first.
+    std::shared_ptr<Gpu::KeptImages> images;
+    //! True when the engine could not finish its frames, as after a GPU fault: the device is not shared any longer.
+    bool lost = false;
 };
 
-//! Makes the idle device on a thread, so that the first engine does not wait for it; an engine that opens meanwhile waits for the thread.
-void prepareIdleDevice();
-//! Frees the idle device; the module calls it when Python ends.
-void releaseIdleDevice();
+//! An engine that opens while the thread compiles the viewport kernels waits for it.
+void prepareDevice();
+//! Frees the shared device of the module; the module calls it when Python ends.
+void releaseDevice();
 
 //! A device and a session for one Python object: the Blender render engine creates one per viewport and one per final render.
 class Engine {
 public:
+    Engine() = default;
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+    ~Engine();
     [[nodiscard]] std::expected<void, Core::Error> open(std::uint32_t width, std::uint32_t height);
     //! Brings the scene to the Blender depsgraph; it reads the depsgraph through bpy, so the caller holds the GIL.
     [[nodiscard]] std::expected<void, Core::Error> sync(const Object& depsgraph, bool approximate);
@@ -93,7 +102,8 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> crop(Core::float4 window);
     //! Moves the camera of the scene to one eye of a stereo view: its transform and its horizontal sensor offset in metres.
     [[nodiscard]] std::expected<void, Core::Error> setEye(const Core::Transform& transform, float offsetX);
-    [[nodiscard]] std::expected<void, Core::Error> render();
+    //! Renders one frame; a viewport with shared images waits up to a limit for the GPU and OpenGL, and returns false without a frame past it.
+    [[nodiscard]] std::expected<bool, Core::Error> render();
     //! Denoises a final render that stopped before its samples; a complete one is denoised already.
     [[nodiscard]] std::expected<void, Core::Error> denoise();
     //! Writes the linear RGBA film, top row first.
@@ -108,7 +118,9 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> openCopy();
     //! Writes the newest finished frame as RGBA half floats, top row first, 8 bytes per pixel; false when there is no new frame to copy yet.
     [[nodiscard]] std::expected<bool, Core::Error> readCopy(std::span<std::uint32_t> pixels);
-    //! True when a rendered frame waits for readCopy.
+    //! True when a redraw has work: a finished frame to show, or room for the next frame. It needs no OpenGL context, so a timer can ask it.
+    bool isReady();
+    //! True when a rendered frame waits for readCopy or presentGl.
     bool isCopyPending() const {
         return std::ranges::any_of(copySerials, [](const std::uint64_t serial) { return serial != 0; });
     }
@@ -126,6 +138,8 @@ public:
 private:
     void setProjection(Scene::Camera& camera, const CameraView& view) const;
     [[nodiscard]] std::expected<void, Core::Error> submit(NoorRHI::CommandList&& list);
+    //! Drops the finished frames from inFlight, and notes whether the last of them was slow.
+    void retireFinished();
 
     //! The first member, so that it ends after the session.
     KeptDevice kept;
@@ -136,22 +150,25 @@ private:
     //! The render writes one image while OpenGL copies the other.
     std::array<NoorRHI::Image, GlInterop::slotCount> shared;
     GlInterop gl;
+    //! The slot of the last frame that wrote a shared image.
     std::size_t sharedSlot = 0;
-    //! True when the image of sharedSlot holds a frame that presentGl has not copied yet.
-    bool sharedPending = false;
     //! True when render writes the images of shared for readCopy instead of OpenGL.
     bool copies = false;
     //! The half-float frames of the shared images, which the GPU writes while the CPU reads the other.
     std::array<NoorRHI::Buffer<NoorRHI::uint2>, GlInterop::slotCount> packed;
     std::array<NoorRHI::Readback<NoorRHI::uint2>, GlInterop::slotCount> copied;
+    //! The frames of the shared images, and the order of those that wait for readCopy or presentGl; 0 has none.
     std::array<NoorRHI::Token, GlInterop::slotCount> copyTokens{};
-    //! The order of the frames that wait for readCopy; 0 has none.
     std::array<std::uint64_t, GlInterop::slotCount> copySerials{};
     std::uint64_t copySerial = 0;
     //! True once readCopy wrote a frame of the current images.
     bool copyShown = false;
     //! The frames that render submitted without a wait, oldest first.
     std::deque<NoorRHI::Token> inFlight;
+    //! When render submitted each frame of inFlight.
+    std::deque<std::chrono::steady_clock::time_point> submitted;
+    //! True when the last finished frame took longer than a redraw should wait: presentGl then shows only finished frames.
+    bool slow = false;
     SceneSync blender;
     std::vector<std::string> warnings;
     std::optional<CameraView> view;

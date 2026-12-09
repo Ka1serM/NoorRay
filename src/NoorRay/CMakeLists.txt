@@ -81,6 +81,8 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         BakeGraph
         AverageLightBake
         EncodeBc7
+        PrepareTexels
+        BuildBricks
     INCLUDES "${PROJECT_SOURCE_DIR}/external/SHARC/include")
 
 add_library(NoorRay STATIC ${noorray_sources} $<TARGET_OBJECTS:NoorRayShaders>)
@@ -93,5 +95,5 @@ target_compile_features(NoorRay PUBLIC cxx_std_23)
 target_compile_definitions(NoorRay PRIVATE NOORRAY_SAMPLER_BORDER=$<IF:$<STREQUAL:${NOORRHI_BACKEND},WebGpu>,0,1>)
 target_include_directories(NoorRay PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_include_directories(NoorRay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/NoorRayShaders")
-target_link_libraries(NoorRay PUBLIC NoorRHI::NoorRHI PRIVATE stb wuffs tinygltf tinyobjloader tinyexr)
+target_link_libraries(NoorRay PUBLIC NoorRHI::NoorRHI PRIVATE stb wuffs tinygltf tinyobjloader tinyexr tinyvdbio)
 target_precompile_headers(NoorRay PRIVATE <algorithm> <cstdint> <expected> <memory> <span> <string> <string_view> <vector>)

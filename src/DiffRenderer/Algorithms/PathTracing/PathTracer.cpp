@@ -47,6 +47,7 @@ std::array<float, DirectLighting::parameterCount> flatten(const PathParameters& 
     std::array<float, DirectLighting::parameterCount> values{};
     std::ranges::copy(parameters.albedos, values.begin());
     std::ranges::copy(parameters.translation, values.begin() + 6);
+    std::ranges::copy(parameters.specular, values.begin() + 9);
     return values;
 }
 
@@ -163,6 +164,8 @@ std::expected<void, Error> PathTracer::backward(const std::span<const float> ima
         result.albedos[index] = (*gradients)[index].value;
     for (std::size_t axis = 0; axis < 3; ++axis)
         result.translation[axis] = (*gradients)[6 + axis].value;
+    for (std::size_t index = 0; index < 2; ++index)
+        result.specular[index] = (*gradients)[9 + index].value;
     return {};
 }
 

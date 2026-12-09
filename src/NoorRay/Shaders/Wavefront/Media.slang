@@ -8,7 +8,7 @@ import Spectral.Wavelengths;
 static const uint mediumEventNone = 0u;
 static const uint mediumEventScatter = 1u;
 static const uint mediumEventAbsorb = 2u;
-static const uint maxTrackingSteps = 1024u;
+static const uint maxTrackingSteps = 4096u;
 
 struct MediumEvent {
     uint kind;
@@ -60,6 +60,27 @@ MediumRange mediumRange(SceneRecord scene, float3 origin, float3 direction, floa
     return range;
 }
 
+//! The majorant of the media from t on, the sum over the volumes, up to exit, where one of them changes.
+struct MediumSegment {
+    float majorant;
+    float exit;
+};
+
+MediumSegment mediumSegment(SceneRecord scene, float3 origin, float3 direction, float t, float tMax, bool gridOnly) {
+    MediumSegment segment;
+    segment.majorant = 0.0;
+    segment.exit = tMax;
+    for (uint index = 0; index < scene.counts.w; ++index) {
+        const VolumeRecord volume = scene.volumes[index];
+        if (gridOnly && !isGridVolume(volume))
+            continue;
+        float exit;
+        segment.majorant += volumeSegment(volume, origin, direction, t, tMax, exit);
+        segment.exit = min(segment.exit, exit);
+    }
+    return segment;
+}
+
 struct MediumCoefficients {
     float4 absorption;
     float4 scattering;
@@ -78,17 +99,22 @@ MediumCoefficients mediumAt(SceneRecord scene, float3 point, Wavelengths wavelen
         const VolumeRecord volume = scene.volumes[index];
         if (gridOnly && !isGridVolume(volume))
             continue;
+        float3 rate;
+        float3 albedo;
+        const float density = volumeSample(volume, point, rate, albedo);
         if (volume.maskResolution.w != 0)
-            coefficients.emission += max(wavelengths.upsample(volumeEmissionRate(volume, point)), 0.0);
-        const float density = volumeDensity(volume, point);
+            coefficients.emission += max(wavelengths.upsample(rate), 0.0);
         if (density <= 0.0)
             continue;
-        const float4 absorption = density * max(wavelengths.upsample(volume.absorption.xyz), 0.0);
-        const float4 scattering = density * max(wavelengths.upsample(volume.scattering.xyz), 0.0);
+        float3 rgbAbsorption;
+        float3 rgbScattering;
+        volumeCoefficients(volume, density, albedo, rgbAbsorption, rgbScattering);
+        const float4 absorption = max(wavelengths.upsample(rgbAbsorption), 0.0);
+        const float4 scattering = max(wavelengths.upsample(rgbScattering), 0.0);
         coefficients.absorption += absorption;
         coefficients.scattering += scattering;
         coefficients.emission += absorption * max(wavelengths.upsample(volume.emission.xyz), 0.0);
-        const float strength = maxComponent(volume.scattering.xyz) * density;
+        const float strength = maxComponent(rgbScattering);
         if (strength > strongest) {
             strongest = strength;
             coefficients.volume = index;
@@ -131,7 +157,8 @@ float4 homogeneousTransmittance(SceneRecord scene, float3 origin, float3 directi
     return exp(-depth);
 }
 
-//! Ratio tracking through the grid volumes between t0 and t1.
+//! Ratio tracking through the grid volumes between t0 and t1, with the majorant of each stretch where it holds: the cells of a brick volume, and
+//! nothing across its empty nodes.
 float4 gridTransmittance(SceneRecord scene, MediumRange range, float3 origin, float3 direction, float t0, float t1, Wavelengths wavelengths, uint seed) {
     float4 transmittance = float4(1.0, 1.0, 1.0, 1.0);
     const float end = min(t1, range.gridEnd);
@@ -139,12 +166,19 @@ float4 gridTransmittance(SceneRecord scene, MediumRange range, float3 origin, fl
         return transmittance;
     Random random = makeRandom(seed);
     float t = max(t0, range.gridStart);
+    MediumSegment segment = mediumSegment(scene, origin, direction, t, end, true);
     for (uint step = 0; step < maxTrackingSteps; ++step) {
-        t -= log(1.0 - random.next()) / range.gridMajorant;
         if (t >= end)
             return transmittance;
+        const float next = segment.majorant > 0.0 ? t - log(1.0 - random.next()) / segment.majorant : floatMax;
+        if (next >= segment.exit) {
+            t = segment.exit;
+            segment = mediumSegment(scene, origin, direction, t, end, true);
+            continue;
+        }
+        t = next;
         const MediumCoefficients medium = mediumAt(scene, origin + direction * t, wavelengths, true);
-        transmittance *= max(1.0 - (medium.absorption + medium.scattering) / range.gridMajorant, 0.0);
+        transmittance *= max(1.0 - (medium.absorption + medium.scattering) / segment.majorant, 0.0);
         if (all(transmittance <= 0.0))
             return transmittance;
     }
@@ -172,14 +206,23 @@ MediumEvent trackMedium(SceneRecord scene, MediumRange range, float3 origin, flo
     }
     Random random = makeRandom(seed);
     float t = range.tStart;
+    MediumSegment segment = mediumSegment(scene, origin, direction, t, range.tEnd, false);
     for (uint step = 0; step < maxTrackingSteps; ++step) {
-        t -= log(1.0 - random.next()) / range.majorant;
         if (t >= range.tEnd)
             return event;
+        //! The distances are memoryless, so a stretch that ends before the collision starts the next one afresh.
+        const float next = segment.majorant > 0.0 ? t - log(1.0 - random.next()) / segment.majorant : floatMax;
+        if (next >= segment.exit) {
+            t = segment.exit;
+            segment = mediumSegment(scene, origin, direction, t, range.tEnd, false);
+            continue;
+        }
+        t = next;
+        const float majorant = segment.majorant;
         const MediumCoefficients medium = mediumAt(scene, origin + direction * t, wavelengths);
         //! Every collision takes the emission, so a volume that only emits does too.
-        emitted += throughput * medium.emission / range.majorant;
-        const MediumProbabilities probabilities = mediumProbabilities(medium, range.majorant, wavelengths);
+        emitted += throughput * medium.emission / majorant;
+        const MediumProbabilities probabilities = mediumProbabilities(medium, majorant, wavelengths);
         const float absorbProbability = probabilities.absorb;
         const float scatterProbability = probabilities.scatter;
         const float nullProbability = probabilities.nullEvent;
@@ -190,7 +233,7 @@ MediumEvent trackMedium(SceneRecord scene, MediumRange range, float3 origin, flo
             return event;
         }
         if (u < absorbProbability + scatterProbability) {
-            throughput *= medium.scattering / (range.majorant * scatterProbability);
+            throughput *= medium.scattering / (majorant * scatterProbability);
             event.kind = mediumEventScatter;
             event.t = t;
             event.volume = medium.volume;
@@ -202,7 +245,7 @@ MediumEvent trackMedium(SceneRecord scene, MediumRange range, float3 origin, flo
             event.t = t;
             return event;
         }
-        throughput *= max(range.majorant - medium.absorption - medium.scattering, 0.0) / (range.majorant * nullProbability);
+        throughput *= max(majorant - medium.absorption - medium.scattering, 0.0) / (majorant * nullProbability);
     }
     return event;
 }
@@ -283,9 +326,14 @@ float3 rgbExtinction(SceneRecord scene, float3 point, bool gridOnly, out float3 
         const VolumeRecord volume = scene.volumes[index];
         if (gridOnly && !isGridVolume(volume))
             continue;
-        const float density = volumeDensity(volume, point);
-        extinction += density * max(volume.absorption.xyz + volume.scattering.xyz, 0.0);
-        scattering += density * max(volume.scattering.xyz, 0.0);
+        float3 rate;
+        float3 albedo;
+        const float density = volumeSample(volume, point, rate, albedo);
+        float3 absorption;
+        float3 scatter;
+        volumeCoefficients(volume, density, albedo, absorption, scatter);
+        extinction += absorption + scatter;
+        scattering += scatter;
     }
     return extinction;
 }

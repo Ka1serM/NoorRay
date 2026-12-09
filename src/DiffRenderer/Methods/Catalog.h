@@ -4,6 +4,7 @@
 #include <span>
 #include <string_view>
 
+#include "DiffRenderer/Methods/DirectVolume/DirectVolume.h"
 #include "DiffRenderer/Methods/GaussianSplatting/GaussianSplatting.h"
 #ifdef NOORRAY_GAUSSIAN_TRACING
 #include "DiffRenderer/Methods/GaussianTracing/GaussianTracing.h"
@@ -33,11 +34,12 @@ private:
     SdfGrid sdfGrid;
     VoxelGrid voxelGrid;
     MeshRasterization meshRasterization;
+    DirectVolume directVolume;
 #ifdef NOORRAY_GAUSSIAN_TRACING
     GaussianTracing gaussianTracing;
-    std::array<Method*, 6> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &meshRasterization};
+    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
 #else
-    std::array<Method*, 5> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization};
+    std::array<Method*, 6> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
 #endif
 };
 

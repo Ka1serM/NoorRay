@@ -33,12 +33,8 @@ float4 sampleTexture(MaterialTextureRecord record, ShadingContext context) {
     texture.value = record.texture;
     SamplerHandle sampler;
     sampler.value = record.sampler;
-    const float4 texel = texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
-                                           transformUvDirection(record, context.uvGradients.zw));
-    //! Colours scaled by alpha filter without the colours of clear texels, and the division gives the straight colour, as in Cycles.
-    if ((record.channel & textureChannelAssociated) != 0 && texel.w > 0.0)
-        return float4(texel.xyz / texel.w, texel.w);
-    return texel;
+    return decodeTexel(record, texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
+                                                  transformUvDirection(record, context.uvGradients.zw)));
 }
 
 static const uint materialTextureSlots = 11;

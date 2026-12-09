@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "NoorRay/Core/SharedBytes.h"
 #include "NoorRay/Format/BinaryWriter.h"
 #include "NoorRay/Format/SceneCodec.h"
 
@@ -27,6 +28,7 @@ public:
     Table graphs;
     Table programs;
     Table nodeTrees;
+    Table sparseGrids;
 
     void write(BinaryWriter& writer) const;
 };
@@ -66,6 +68,7 @@ private:
     void encode(const std::vector<T>& values) {
         encode(std::span<const T>(values));
     }
+    void encode(const Core::SharedBytes& values) { encode(std::span<const std::byte>(values)); }
     template <class T, std::size_t Count>
     void encode(const std::array<T, Count>& values) {
         for (const T& value : values)
@@ -88,6 +91,7 @@ private:
     void encode(const std::shared_ptr<const Materials::Graph>& graph);
     void encode(const std::shared_ptr<const Materials::Program>& program);
     void encode(const std::shared_ptr<const Materials::NodeTree>& tree);
+    void encode(const std::shared_ptr<const Scene::SparseGrid>& grid);
     template <class Object, class Source>
     void encodeShared(SharedObjects::Table& table, const Object* object, const Source& getSource);
 

@@ -9,6 +9,12 @@ void preprocess(uint3 id : SV_DispatchThreadID) {
 }
 
 [shader("compute")]
+[numthreads(256, 1, 1)]
+void gatherTiles(uint3 id : SV_DispatchThreadID) {
+    gatherSortedTiles(id);
+}
+
+[shader("compute")]
 [numthreads(1, 1, 1)]
 void countInstances() {
     countTileInstances();
@@ -33,13 +39,13 @@ void identifyRanges(uint3 id : SV_DispatchThreadID) {
 }
 
 [shader("compute")]
-[numthreads(16, 16, 1)]
+[numthreads(8, 8, 1)]
 void blend(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread : SV_GroupIndex) {
     blendTiles(group, local, thread);
 }
 
 [shader("compute")]
-[numthreads(16, 16, 1)]
+[numthreads(8, 8, 1)]
 void blendBackward(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint thread : SV_GroupIndex) {
     blendTilesBackward(group, local, thread);
 }

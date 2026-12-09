@@ -43,7 +43,7 @@ struct Options {
     std::uint32_t samples = 64;
     std::uint32_t width = 1280;
     std::uint32_t height = 720;
-    //! --reuse off|di|pt picks no reuse, ReSTIR DI or ReSTIR PT; without it the render settings of the scene file pick, else ReSTIR PT.
+    //! --reuse off|di|pt picks no reuse, ReSTIR DI or ReSTIR PT; without it the render settings of the scene file pick, else no reuse.
     std::optional<NoorRay::Render::Reuse> reuse;
     //! --gaussians off|emissive|scattering leaves the Gaussians out of the rays, shows their colour, or lights them; the scene file picks without it.
     std::optional<NoorRay::Render::GaussianShading> gaussianShading;
@@ -454,7 +454,7 @@ std::expected<void, Error> render(const Options& options) {
     }
     settings.maxSamples = options.samples;
     settings.wavefront.compilesInBackground = false;
-    settings.reuse = options.reuse.value_or(stored ? stored->reuse : NoorRay::Render::Reuse::Pt);
+    settings.reuse = options.reuse.value_or(stored ? stored->reuse : NoorRay::Render::Reuse::Off);
     settings.wavefront.gaussianShading = options.gaussianShading.value_or(stored ? stored->gaussianShading : NoorRay::Render::GaussianShading::Emissive);
     settings.denoiser = options.dlssRr ? NoorRay::Render::Denoiser::OpenDlssRr : NoorRay::Render::Denoiser::Off;
     //! A realtime run renders samples frames and keeps the last; any other run accumulates samples per pixel at once, without the settle of a viewport.

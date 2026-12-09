@@ -191,13 +191,9 @@ private:
         std::uint32_t slot = 0;
         std::uint32_t columns = 1;
         std::uint32_t rows = 1;
-        //! The texels hold colours scaled by alpha, which a lookup divides by alpha after the filter.
-        bool associated = false;
     };
-    //! None when the node has no image.
-    std::optional<ImageSlot> imageSlot(NodeRef node, Scene::TextureWrap wrap);
-    //! The straight colour and the alpha of a filtered texel that holds colours scaled by alpha, as Cycles' NODE_IMAGE_ALPHA_UNASSOCIATE.
-    Value unassociate(Value texel);
+    //! None when the node has no image. With unassociates, a link from the Alpha output makes the lookup divide the colours by alpha.
+    std::optional<ImageSlot> imageSlot(NodeRef node, Scene::TextureWrap wrap, bool unassociates);
     Value missingImage(const std::string& identifier);
     Value noise(const Context& context, NodeRef node, const std::string& identifier);
     Value voronoi(const Context& context, NodeRef node, const std::string& identifier);

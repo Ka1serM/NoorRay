@@ -1,6 +1,7 @@
 #include "NoorRay.Python/Engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -19,40 +20,71 @@ namespace NoorRay::Python {
 
 namespace {
 
-//! The device and pipelines that the last closed engine left for the next one, and the thread that prepares the first.
-struct IdleDevice {
+//! Shared by every engine as the device locks its queues, memory and descriptors; the caches and kept images hold one scene, so one engine takes them.
+struct SharedDevice {
     std::mutex mutex;
     NoorRHI::Device device;
-    std::shared_ptr<Render::PipelineCache> pipelines;
+    //! The pipeline caches of closed engines and of the warm-up, which the next engines take; the first holds the most compiled kernels.
+    std::vector<std::shared_ptr<Render::PipelineCache>> pipelines;
+    std::shared_ptr<Gpu::KeptImages> images;
     std::thread preparing;
 };
 
-IdleDevice& getIdleDevice() {
-    static IdleDevice idle;
-    return idle;
+//! The CPU records the next frame while the GPU renders one; more frames would only add latency.
+constexpr std::size_t framesInFlight = 2;
+//! Frames up to this show in step with redraws; a longer wait would hold Blender's whole interface, so the viewport then shows finished frames only.
+constexpr std::chrono::milliseconds syncLimit{100};
+//! A closed engine leaves at most this many pipeline caches; each holds the kernels of one scene.
+constexpr std::size_t keptPipelineCaches = 2;
+//! The warm-up renders until its kernels are compiled, but no longer than this.
+constexpr std::chrono::seconds warmUpLimit{120};
+
+SharedDevice& getSharedDevice() {
+    static SharedDevice shared;
+    return shared;
 }
 
-std::expected<void, Core::Error> makeDevice(NoorRHI::Device& device, std::shared_ptr<Render::PipelineCache>& pipelines) {
+std::expected<void, Core::Error> makeDevice(NoorRHI::Device& device) {
     std::expected<std::filesystem::path, Core::Error> cache = Core::getCacheDirectory();
     if (!cache)
         return std::unexpected(std::move(cache.error()));
     //! OpenDLSS-RR needs its Vulkan extensions when the device is made, so the device asks for them before the denoiser is known.
     static const Render::DlssRrExtensions extensions;
-    if (auto opened = Core::check(device.open({.enableValidation = std::getenv("NOORRAY_VALIDATION") != nullptr,
-                                               .applicationName = "NoorRay",
-                                               .extensions = &extensions,
-                                               .pipelineDirectory = *cache,
-                                               .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
-        !opened)
-        return opened;
-    pipelines = std::make_shared<Render::PipelineCache>();
-    return {};
+    return Core::check(device.open({.enableValidation = std::getenv("NOORRAY_VALIDATION") != nullptr,
+                                    .applicationName = "NoorRay",
+                                    .extensions = &extensions,
+                                    .pipelineDirectory = *cache,
+                                    .needs = {.adapterLimits = true, .indirectDraws = true, .optionalFeatures = true}}));
 }
 
-//! Waits for the thread that prepares the idle device, outside the lock that the thread takes.
-void finishPreparing(IdleDevice& idle) {
-    std::unique_lock lock(idle.mutex);
-    std::thread preparing = std::move(idle.preparing);
+//! Renders a small empty scene with the default settings until its kernels are compiled, so that the first viewport starts with them.
+std::expected<void, Core::Error> warmPipelines(NoorRHI::Device& device, const std::shared_ptr<Render::PipelineCache>& pipelines) {
+    Session::Session session;
+    if (auto opened = session.open(device, 64, 64, pipelines); !opened)
+        return opened;
+    session.getRenderer().setSettings(Render::RenderOptions{}.toRendererSettings());
+    const auto deadline = std::chrono::steady_clock::now() + warmUpLimit;
+    for (int frame = 0;; ++frame) {
+        if (auto updated = session.update(); !updated)
+            return updated;
+        NoorRHI::CommandList list(device);
+        if (auto recorded = session.record(list); !recorded)
+            return recorded;
+        auto token = Core::check(device.submit(std::move(list)));
+        if (!token)
+            return std::unexpected(std::move(token.error()));
+        if (auto waited = Core::check(device.wait(*token)); !waited)
+            return waited;
+        if ((frame >= 2 && session.getRenderer().getCompileNotice().empty()) || std::chrono::steady_clock::now() > deadline)
+            return {};
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+//! Waits for the thread that prepares the device, outside the lock that the thread takes.
+void finishPreparing(SharedDevice& shared) {
+    std::unique_lock lock(shared.mutex);
+    std::thread preparing = std::move(shared.preparing);
     lock.unlock();
     if (preparing.joinable())
         preparing.join();
@@ -61,64 +93,91 @@ void finishPreparing(IdleDevice& idle) {
 }
 
 std::expected<void, Core::Error> KeptDevice::open() {
-    IdleDevice& idle = getIdleDevice();
-    finishPreparing(idle);
-    {
-        std::lock_guard lock(idle.mutex);
-        if (idle.device) {
-            device = std::exchange(idle.device, {});
-            pipelines = std::move(idle.pipelines);
-            return {};
+    SharedDevice& shared = getSharedDevice();
+    //! An engine that opens while the add-on still prepares the device waits for it, and for its kernels, instead of making them a second time.
+    finishPreparing(shared);
+    std::lock_guard lock(shared.mutex);
+    if (!shared.device)
+        if (auto made = makeDevice(shared.device); !made) {
+            shared.device = {};
+            return made;
         }
+    device = shared.device;
+    if (!shared.pipelines.empty()) {
+        pipelines = std::move(shared.pipelines.front());
+        shared.pipelines.erase(shared.pipelines.begin());
+    } else {
+        pipelines = std::make_shared<Render::PipelineCache>();
     }
-    return makeDevice(device, pipelines);
+    images = shared.images ? std::move(shared.images) : std::make_shared<Gpu::KeptImages>();
+    return {};
 }
 
 KeptDevice::~KeptDevice() {
-    //! A device that cannot finish its work, as after a GPU fault, is not kept.
-    if (!device || !device.waitIdle())
+    if (!device)
         return;
-    IdleDevice& idle = getIdleDevice();
-    std::lock_guard lock(idle.mutex);
-    if (idle.device)
+    SharedDevice& shared = getSharedDevice();
+    std::lock_guard lock(shared.mutex);
+    //! A device that lost itself, as after a GPU fault, is not given to the next engine, which makes a new one; the engines that still hold it end with it.
+    if (lost) {
+        shared.device = {};
+        shared.pipelines.clear();
+        shared.images.reset();
         return;
-    idle.device = std::move(device);
-    idle.pipelines = std::move(pipelines);
+    }
+    if (!shared.images)
+        shared.images = std::move(images);
+    if (pipelines && shared.pipelines.size() < keptPipelineCaches)
+        shared.pipelines.push_back(std::move(pipelines));
 }
 
-void prepareIdleDevice() {
-    IdleDevice& idle = getIdleDevice();
-    std::lock_guard lock(idle.mutex);
-    if (idle.device || idle.preparing.joinable())
+void prepareDevice() {
+    SharedDevice& shared = getSharedDevice();
+    std::lock_guard lock(shared.mutex);
+    if (shared.device || shared.preparing.joinable())
         return;
-    idle.preparing = std::thread([&idle] {
-        NoorRHI::Device device;
-        std::shared_ptr<Render::PipelineCache> pipelines;
+    shared.preparing = std::thread([&shared] {
+        std::lock_guard prepared(shared.mutex);
+        if (shared.device)
+            return;
         //! The engine that opens next makes the device again and reports the error.
-        if (auto made = makeDevice(device, pipelines); !made) {
+        if (auto made = makeDevice(shared.device); !made) {
+            shared.device = {};
             Core::Log::warning("the device could not be prepared: {}", made.error().message);
             return;
         }
-        std::lock_guard lock(idle.mutex);
-        if (idle.device)
+        auto pipelines = std::make_shared<Render::PipelineCache>();
+        const auto start = std::chrono::steady_clock::now();
+        if (auto warmed = warmPipelines(shared.device, pipelines); !warmed) {
+            Core::Log::warning("the kernels could not be compiled ahead: {}", warmed.error().message);
             return;
-        idle.device = std::move(device);
-        idle.pipelines = std::move(pipelines);
+        }
+        shared.pipelines.insert(shared.pipelines.begin(), std::move(pipelines));
+        Core::Log::info("the device and its kernels are ready, {} ms after the add-on loaded",
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     });
 }
 
-void releaseIdleDevice() {
-    IdleDevice& idle = getIdleDevice();
-    finishPreparing(idle);
-    std::lock_guard lock(idle.mutex);
-    idle.pipelines.reset();
-    idle.device = {};
+void releaseDevice() {
+    SharedDevice& shared = getSharedDevice();
+    finishPreparing(shared);
+    std::lock_guard lock(shared.mutex);
+    shared.pipelines.clear();
+    shared.images.reset();
+    shared.device = {};
+}
+
+Engine::~Engine() {
+    //! The device is shared, so the engine waits for its own frames only; its resources go to the device, which frees them after the GPU used them.
+    for (const NoorRHI::Token token : inFlight)
+        if (!kept.device.isFinished(token) && !kept.device.wait(token))
+            kept.lost = true;
 }
 
 std::expected<void, Core::Error> Engine::open(const std::uint32_t width, const std::uint32_t height) {
     if (auto opened = kept.open(); !opened)
         return opened;
-    return session.open(kept.device, width, height, kept.pipelines);
+    return session.open(kept.device, width, height, kept.pipelines, kept.images);
 }
 
 namespace {
@@ -369,50 +428,66 @@ std::expected<void, Core::Error> Engine::crop(const Core::float4 window) {
     return {};
 }
 
-std::expected<void, Core::Error> Engine::render() {
+std::expected<bool, Core::Error> Engine::render() {
     Render::Renderer& renderer = session.getRenderer();
     const std::size_t slot = (sharedSlot + 1) % GlInterop::slotCount;
     const bool shares = (gl.isOpen() || copies) && shared[slot].getWidth() == getWidth() && shared[slot].getHeight() == getHeight();
-    if (shares && !copies)
-        if (auto waited = gl.waitForCopy(slot); !waited)
-            return waited;
+    retireFinished();
+    //! Blender's main thread draws every window, so past syncLimit the frame is skipped and the next redraw tries again.
+    if (shares) {
+        //! A frame that presentGl or readCopy has not taken yet stays: overwritten, a viewport that renders faster than it presents shows nothing.
+        if (copySerials[slot] != 0)
+            return false;
+        if (!copies) {
+            std::expected<bool, Core::Error> done = gl.waitForCopy(slot, slow ? std::chrono::nanoseconds::zero() : std::chrono::nanoseconds(syncLimit));
+            if (!done)
+                return std::unexpected(std::move(done.error()));
+            if (!*done)
+                return false;
+        }
+        retireFinished();
+        if (inFlight.size() >= framesInFlight)
+            return false;
+    }
     renderer.setSharedOutput(shares ? &shared[slot] : nullptr);
     if (auto updated = session.update(); !updated)
-        return updated;
+        return std::unexpected(std::move(updated.error()));
     NoorRHI::CommandList list(kept.device);
     if (changed)
         frames = 0;
     if (auto recorded = session.record(list); !recorded)
-        return recorded;
+        return std::unexpected(std::move(recorded.error()));
     if (changed)
         session.getScene().releaseTextureData();
     changed = false;
     ++frames;
-    const bool packs = copies && renderer.wroteSharedOutput();
-    if (packs) {
+    const bool wrote = shares && renderer.wroteSharedOutput();
+    if (wrote && copies) {
         if (auto packed = renderer.recordPackedCopy(list, shared[slot], this->packed[slot]); !packed)
-            return packed;
+            return std::unexpected(std::move(packed.error()));
         list.download(this->packed[slot], copied[slot]);
     }
-    //! The CPU records the next frame while the GPU renders this one; it waits only when more than slotCount frames are in flight.
+    //! The CPU records the next frame while the GPU renders this one.
     auto token = Core::check(kept.device.submit(std::move(list)));
     if (!token)
         return std::unexpected(std::move(token.error()));
-    while (!inFlight.empty() && kept.device.isFinished(inFlight.front()))
-        inFlight.pop_front();
     inFlight.push_back(*token);
-    if (packs) {
+    submitted.push_back(std::chrono::steady_clock::now());
+    if (wrote) {
+        sharedSlot = slot;
         copyTokens[slot] = *token;
         copySerials[slot] = ++copySerial;
     }
-    for (; inFlight.size() > GlInterop::slotCount; inFlight.pop_front())
+    //! A final render, or a viewport without shared images, waits when more than framesInFlight frames are in flight.
+    for (; inFlight.size() > framesInFlight; inFlight.pop_front(), submitted.pop_front())
         if (auto waited = Core::check(kept.device.wait(inFlight.front())); !waited)
-            return waited;
-    if (renderer.wroteSharedOutput()) {
-        sharedSlot = slot;
-        sharedPending = true;
-    }
-    return {};
+            return std::unexpected(std::move(waited.error()));
+    return true;
+}
+
+void Engine::retireFinished() {
+    for (; !inFlight.empty() && kept.device.isFinished(inFlight.front()); inFlight.pop_front(), submitted.pop_front())
+        slow = std::chrono::steady_clock::now() - submitted.front() > syncLimit;
 }
 
 std::expected<void, Core::Error> Engine::denoise() {
@@ -508,7 +583,7 @@ std::expected<void, Core::Error> Engine::openGl() {
     for (NoorRHI::Image& image : shared)
         if (auto opened = Core::check(image.open(kept.device, desc)); !opened)
             return opened;
-    sharedPending = false;
+    copySerials = {};
     copies = false;
     //! The new images hold no frame, so the next render traces one even when the film was complete.
     session.getRenderer().restartAccumulation();
@@ -536,7 +611,6 @@ std::expected<void, Core::Error> Engine::openCopy() {
     copySerials = {};
     copyShown = false;
     copies = true;
-    sharedPending = false;
     //! The new images hold no frame, so the next render traces one even when the film was complete.
     session.getRenderer().restartAccumulation();
     changed = true;
@@ -578,14 +652,33 @@ std::expected<bool, Core::Error> Engine::readCopy(const std::span<std::uint32_t>
     return true;
 }
 
+bool Engine::isReady() {
+    retireFinished();
+    for (std::size_t slot = 0; slot < GlInterop::slotCount; ++slot)
+        if (copySerials[slot] != 0 && kept.device.isFinished(copyTokens[slot]))
+            return true;
+    if (isComplete())
+        return false;
+    const std::size_t slot = (sharedSlot + 1) % GlInterop::slotCount;
+    return inFlight.size() < framesInFlight && copySerials[slot] == 0;
+}
+
 std::expected<bool, Core::Error> Engine::presentGl() {
     if (!gl.isOpen())
         return Core::fail(Core::ErrorCode::InvalidState, "the OpenGL film is not open");
-    if (!sharedPending)
+    //! Past the limit only a finished frame, so OpenGL waits for nothing and the target keeps the last frame while the GPU renders the next.
+    std::optional<std::size_t> finished;
+    for (std::size_t slot = 0; slot < GlInterop::slotCount; ++slot)
+        if (copySerials[slot] != 0 && (!slow || kept.device.isFinished(copyTokens[slot])) && (!finished || copySerials[slot] > copySerials[*finished]))
+            finished = slot;
+    if (!finished)
         return false;
-    sharedPending = false;
-    if (auto presented = gl.present(sharedSlot); !presented)
+    if (auto presented = gl.present(*finished); !presented)
         return std::unexpected(std::move(presented.error()));
+    const std::uint64_t serial = copySerials[*finished];
+    for (std::uint64_t& waiting : copySerials)
+        if (waiting <= serial)
+            waiting = 0;
     return true;
 }
 

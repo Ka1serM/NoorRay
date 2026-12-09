@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <numbers>
@@ -81,14 +82,17 @@ void removeOlder(std::map<Key, Record>& records, Scene::Scene& scene, const std:
     });
 }
 
-//! Cycles' texture limit of Simplify, in texels.
-std::uint32_t textureLimit(Reader& reader, const Object& depsgraph) {
+//! Cycles' texture limit of Simplify, in texels, and its texture resolution scale.
+std::pair<std::uint32_t, float> textureLimit(Reader& reader, const Object& depsgraph) {
     const Object scene = reader.get(depsgraph, "scene");
     const Object cycles = reader.find(scene, "cycles");
     if (!cycles || !reader.flag(reader.get(scene, "render"), "use_simplify"))
-        return 0;
-    const std::string limit = reader.text(cycles, reader.text(depsgraph, "mode") == "RENDER" ? "texture_limit_render" : "texture_limit");
-    return static_cast<std::uint32_t>(std::atoi(limit.c_str()));
+        return {0, 1.0f};
+    const bool render = reader.text(depsgraph, "mode") == "RENDER";
+    const std::string limit = reader.text(cycles, render ? "texture_limit_render" : "texture_limit");
+    //! An older Cycles has no texture resolution.
+    const char* resolution = render ? "texture_resolution_render" : "texture_resolution";
+    return {static_cast<std::uint32_t>(std::atoi(limit.c_str())), reader.find(cycles, resolution) ? reader.number(cycles, resolution) : 1.0f};
 }
 
 }
@@ -137,7 +141,7 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
     readUpdates(pass, depsgraph);
     //! A new depsgraph lists no updates for its data, and new data can take a freed address, so the records keyed by address go.
     const Source source{reader.pointer(depsgraph), static_cast<std::uint32_t>(reader.integer(reader.get(depsgraph, "scene"), "session_uid"))};
-    if (textures.setLimit(textureLimit(reader, depsgraph)))
+    if (const auto [texels, scale] = textureLimit(reader, depsgraph); textures.setLimit(texels, scale))
         pass.imagesChanged = true;
     const bool fresh = approximate != this->approximate || source != this->source;
     if (fresh)
@@ -551,7 +555,7 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
     return state;
 }
 
-const SceneSync::MaterialRecord* SceneSync::material(Pass& pass, const Object& material) {
+SceneSync::MaterialRecord* SceneSync::material(Pass& pass, const Object& material) {
     Reader& reader = pass.reader;
     if (!material) {
         if (!pass.scene.find(defaultMaterial.handle))
@@ -575,7 +579,9 @@ const SceneSync::MaterialRecord* SceneSync::material(Pass& pass, const Object& m
         else
             pass.scene.setMaterial(record.handle, result.material);
         record.needs = std::move(result.needs);
-        record.volume = std::move(result.volume);
+        record.hasVolume = result.volume;
+        record.volume.reset();
+        record.volumeRead = false;
         record.version = ++versions;
     }
     record.generation = generation;
@@ -617,11 +623,11 @@ const std::vector<Scene::MeshHandle>& SceneSync::resolveStrands(Pass& pass, cons
 const SceneSync::ObjectVolume* SceneSync::resolveVolume(Pass& pass, const Object& object, const std::uintptr_t original, const std::uintptr_t parent) {
     Reader& reader = pass.reader;
     Object slotMaterial;
-    const MaterialRecord* read = nullptr;
+    MaterialRecord* read = nullptr;
     for (const Object& slot : reader.items(reader.get(object, "material_slots"))) {
         const Object candidate = reader.find(slot, "material");
-        const MaterialRecord* record = candidate ? material(pass, candidate) : nullptr;
-        if (!record || !record->volume)
+        MaterialRecord* record = candidate ? material(pass, candidate) : nullptr;
+        if (!record || !record->hasVolume)
             continue;
         slotMaterial = candidate;
         read = record;
@@ -633,7 +639,7 @@ const SceneSync::ObjectVolume* SceneSync::resolveVolume(Pass& pass, const Object
     const Object data = reader.get(object, "data");
     const std::uintptr_t dataPointer = reader.pointer(data);
     const bool fluid = type == "MESH" && reader.helper("fluid_domain", std::array{object});
-    const Object path = type == "VOLUME" ? reader.helper("volume_path", std::array{data}) : Object();
+    const Object path = type == "VOLUME" ? reader.helper("volume_path", std::array{object, data}) : Object();
     const std::string pathText = path ? reader.text(path) : std::string();
     const std::uintptr_t materialOriginal = reader.pointer(reader.get(slotMaterial, "original"));
     const std::uintptr_t dataOriginal = reader.pointer(reader.get(data, "original"));
@@ -648,14 +654,29 @@ const SceneSync::ObjectVolume* SceneSync::resolveVolume(Pass& pass, const Object
         record.path = pathText;
         record.version = ++versions;
         if (type == "VOLUME" || fluid) {
-            GridSet grids(reader, pass.diagnostics, fluid ? object : path);
+            //! Grids that geometry nodes or modifiers make go through a file of their own, which goes once they are read.
+            std::string saved;
+            if (type == "VOLUME" && pathText.empty())
+                if (const Object written = reader.helper("volume_save", std::array{data}); written && !reader.failed())
+                    saved = reader.text(written);
+            GridSet grids = fluid ? GridSet(reader, pass.diagnostics, object) : GridSet(reader, pass.diagnostics, data, saved.empty() ? pathText : saved);
             record.volume = pass.materials.readVolume(*pass.trees.read(nodeTree(reader, slotMaterial)), reader.text(slotMaterial, "name"),
                                                       "ShaderNodeOutputMaterial", &grids);
-            if (record.volume && record.volume->density.empty())
+            if (!saved.empty()) {
+                std::error_code error;
+                std::filesystem::remove(saved, error);
+            }
+            if (record.volume && record.volume->grids.empty())
                 record.volume.reset();
         } else {
+            if (!read->volumeRead) {
+                read->volume = pass.materials.readVolume(*pass.trees.read(nodeTree(reader, slotMaterial)), reader.text(slotMaterial, "name"),
+                                                         "ShaderNodeOutputMaterial", nullptr);
+                read->volumeRead = true;
+            }
             record.volume = read->volume;
-            shapeVolume(pass, data, *record.volume);
+            if (record.volume)
+                shapeVolume(pass, data, *record.volume);
         }
     }
     record.generation = generation;

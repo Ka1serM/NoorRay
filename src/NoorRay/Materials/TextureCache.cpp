@@ -41,6 +41,8 @@ std::optional<Scene::Texture> decodePng(std::string& name, const std::span<const
         return std::nullopt;
     const std::uint32_t width = wuffs_base__pixel_config__width(&config.pixcfg);
     const std::uint32_t height = wuffs_base__pixel_config__height(&config.pixcfg);
+    const wuffs_base__pixel_format stored = wuffs_base__pixel_config__pixel_format(&config.pixcfg);
+    const bool opaque = wuffs_base__pixel_format__transparency(&stored) == WUFFS_BASE__PIXEL_ALPHA_TRANSPARENCY__OPAQUE;
     wuffs_base__pixel_config__set(&config.pixcfg, WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL, WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, width, height);
     Scene::Texture texture{std::move(name), srgb ? NoorRHI::ImageFormat::Rgba8Srgb : NoorRHI::ImageFormat::Rgba8Unorm, width, height, {}, {}};
     texture.data.resize(std::size_t{width} * height * 4);
@@ -60,6 +62,7 @@ std::optional<Scene::Texture> decodePng(std::string& name, const std::span<const
         return std::nullopt;
     }
     texture.levels.push_back({0, texture.data.size(), width, height});
+    texture.opaque = opaque;
     return texture;
 }
 
@@ -155,94 +158,6 @@ std::optional<Scene::Texture> TextureCache::decodeBlocks(const std::string& name
     return texture;
 }
 
-namespace {
-
-//! A BC1 block holds a clear texel only in its three-colour mode, where index 3 is clear.
-bool isOpaqueBc1(const std::byte* block) {
-    std::uint16_t first = 0;
-    std::uint16_t second = 0;
-    std::memcpy(&first, block, 2);
-    std::memcpy(&second, block + 2, 2);
-    if (first > second)
-        return true;
-    std::uint32_t indices = 0;
-    std::memcpy(&indices, block + 4, 4);
-    for (std::uint32_t texel = 0; texel < 16; ++texel)
-        if (((indices >> (texel * 2)) & 3u) == 3u)
-            return false;
-    return true;
-}
-
-//! A BC3 alpha block gives 255 at an index that picks an endpoint of 255, or the 255 of its six-value mode.
-bool isOpaqueBc3Alpha(const std::byte* block) {
-    const auto first = std::to_integer<std::uint32_t>(block[0]);
-    const auto second = std::to_integer<std::uint32_t>(block[1]);
-    if (first == 255 && second == 255)
-        return true;
-    std::uint64_t indices = 0;
-    std::memcpy(&indices, block + 2, 6);
-    for (std::uint32_t texel = 0; texel < 16; ++texel) {
-        const auto index = static_cast<std::uint32_t>((indices >> (texel * 3)) & 7u);
-        const bool opaque = (index == 0 && first == 255) || (index == 1 && second == 255) || (first <= second && index == 7);
-        if (!opaque)
-            return false;
-    }
-    return true;
-}
-
-template <class Block>
-bool allBlocks(const Scene::Texture& texture, const std::size_t blockBytes, const Block& isOpaque) {
-    for (std::size_t offset = 0; offset + blockBytes <= texture.data.size(); offset += blockBytes)
-        if (!isOpaque(texture.data.data() + offset))
-            return false;
-    return true;
-}
-
-}
-
-bool TextureCache::hasOpaqueAlpha(const Scene::Texture& texture) {
-    using NoorRHI::ImageFormat;
-    switch (texture.format) {
-    case ImageFormat::Rgba8Unorm:
-    case ImageFormat::Rgba8Srgb:
-        return allBlocks(texture, 4, [](const std::byte* texel) { return texel[3] == std::byte{255}; });
-    case ImageFormat::Rgba16Float:
-        return allBlocks(texture, 8, [](const std::byte* texel) {
-            Core::half alpha;
-            std::memcpy(&alpha.bits, texel + 6, sizeof(alpha.bits));
-            return Core::fromHalf(alpha) >= 1.0f;
-        });
-    case ImageFormat::Rgba32Float:
-        return allBlocks(texture, 16, [](const std::byte* texel) {
-            float alpha = 0.0f;
-            std::memcpy(&alpha, texel + 12, sizeof(alpha));
-            return alpha >= 1.0f;
-        });
-    case ImageFormat::Bc1Unorm:
-    case ImageFormat::Bc1Srgb:
-        return allBlocks(texture, 8, isOpaqueBc1);
-    case ImageFormat::Bc2Unorm:
-    case ImageFormat::Bc2Srgb:
-        return allBlocks(texture, 16, [](const std::byte* block) {
-            return std::ranges::all_of(std::span(block, 8), [](const std::byte value) { return value == std::byte{255}; });
-        });
-    case ImageFormat::Bc3Unorm:
-    case ImageFormat::Bc3Srgb:
-        return allBlocks(texture, 16, isOpaqueBc3Alpha);
-    case ImageFormat::Bc4Unorm:
-    case ImageFormat::Bc5Unorm:
-    case ImageFormat::Bc6hUfloat:
-    case ImageFormat::Bc6hSfloat:
-        return true;
-    case ImageFormat::Bc7Unorm:
-    case ImageFormat::Bc7Srgb:
-        //! The modes 0 to 3, whose lowest set bit is one of the low four bits, have no alpha.
-        return allBlocks(texture, 16, [](const std::byte* block) { return (std::to_integer<std::uint32_t>(block[0]) & 0x0Fu) != 0; });
-    default:
-        return false;
-    }
-}
-
 float TextureCache::srgbToLinear(const float encoded) {
     return encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
 }
@@ -267,16 +182,53 @@ Scene::Texture TextureCache::fromRgbaFloat(std::string name, const std::uint32_t
     return texture;
 }
 
+Scene::Texture TextureCache::fromTexels(std::string name, const NoorRHI::ImageFormat format, const std::uint32_t width, const std::uint32_t height,
+                                        const std::span<const std::byte> texels) {
+    Scene::Texture texture{std::move(name), format, width, height, {}, {}};
+    texture.data.assign(texels.begin(), texels.end());
+    texture.levels.push_back({0, texture.data.size(), width, height});
+    return texture;
+}
+
+void TextureCache::toHalfFloats(Scene::Texture& texture) {
+    if (texture.format != NoorRHI::ImageFormat::Rgba16Unorm && texture.format != NoorRHI::ImageFormat::Rgba32Float)
+        return;
+    const std::size_t count = std::size_t{texture.width} * texture.height * 4;
+    std::vector<float> values(count);
+    for (std::size_t index = 0; index < count; ++index)
+        if (texture.format == NoorRHI::ImageFormat::Rgba32Float) {
+            std::memcpy(&values[index], texture.data.data() + index * sizeof(float), sizeof(float));
+        } else {
+            std::uint16_t value = 0;
+            std::memcpy(&value, texture.data.data() + index * sizeof(value), sizeof(value));
+            values[index] = float(value) / 65535.0f;
+        }
+    Scene::Texture converted = fromRgbaFloat(std::move(texture.name), texture.width, texture.height, values);
+    converted.srgb = texture.srgb;
+    converted.alpha = texture.alpha;
+    converted.limit = texture.limit;
+    converted.opaque = texture.opaque;
+    texture = std::move(converted);
+}
+
 std::expected<Scene::Texture, Core::Error> TextureCache::decode(std::string name, const std::span<const std::byte> encoded, const ColorSpace colorSpace) {
     const auto* bytes = reinterpret_cast<const unsigned char*>(encoded.data());
     const int size = static_cast<int>(encoded.size());
-    //! The GPU decodes 8-bit sRGB texels; wider texels become linear here.
-    const auto linearize = [&](const std::span<float> values) {
-        if (colorSpace != ColorSpace::Srgb)
-            return;
-        for (std::size_t index = 0; index < values.size(); ++index)
+    //! The GPU decodes 8-bit sRGB texels; wider texels become linear here, and else stay as the file stores them, for the GPU to convert.
+    const bool linear = colorSpace == ColorSpace::Srgb;
+    const auto floats = [&](const float* pixels, const int width, const int height) {
+        const std::span<const float> values(pixels, std::size_t(width) * height * 4);
+        if (!linear) {
+            Scene::Texture texture =
+                fromTexels(std::move(name), NoorRHI::ImageFormat::Rgba32Float, std::uint32_t(width), std::uint32_t(height), std::as_bytes(values));
+            texture.compact = true;
+            return texture;
+        }
+        std::vector<float> encoded(values.begin(), values.end());
+        for (std::size_t index = 0; index < encoded.size(); ++index)
             if (index % 4 != 3)
-                values[index] = srgbToLinear(values[index]);
+                encoded[index] = srgbToLinear(encoded[index]);
+        return fromRgbaFloat(std::move(name), std::uint32_t(width), std::uint32_t(height), encoded);
     };
     if (IsEXRFromMemory(bytes, encoded.size()) == TINYEXR_SUCCESS) {
         float* pixels = nullptr;
@@ -288,31 +240,35 @@ std::expected<Scene::Texture, Core::Error> TextureCache::decode(std::string name
             return Core::fail(Core::ErrorCode::InvalidFile, std::format("{}: {}", name, reason));
         }
         const std::unique_ptr<float[], decltype(&std::free)> owned(pixels, &std::free);
-        linearize(std::span(pixels, std::size_t(width) * height * 4));
-        return fromRgbaFloat(std::move(name), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
-                             std::span(pixels, std::size_t(width) * height * 4));
+        return floats(pixels, width, height);
     }
     int width = 0, height = 0, channels = 0;
     if (stbi_is_hdr_from_memory(bytes, size)) {
         float* pixels = stbi_loadf_from_memory(bytes, size, &width, &height, &channels, 4);
         if (!pixels)
             return Core::fail(Core::ErrorCode::InvalidFile, std::format("{}: {}", name, stbi_failure_reason()));
-        linearize(std::span(pixels, std::size_t(width) * height * 4));
-        Scene::Texture texture = fromRgbaFloat(std::move(name), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
-                                               std::span(pixels, std::size_t(width) * height * 4));
+        Scene::Texture texture = floats(pixels, width, height);
         stbi_image_free(pixels);
+        texture.opaque = true;
         return texture;
     }
     if (stbi_is_16_bit_from_memory(bytes, size)) {
         stbi_us* pixels = stbi_load_16_from_memory(bytes, size, &width, &height, &channels, 4);
         if (!pixels)
             return Core::fail(Core::ErrorCode::InvalidFile, std::format("{}: {}", name, stbi_failure_reason()));
-        std::vector<float> values(std::size_t(width) * height * 4);
-        for (std::size_t index = 0; index < values.size(); ++index)
-            values[index] = float(pixels[index]) / 65535.0f;
+        const std::span<const stbi_us> texels(pixels, std::size_t(width) * height * 4);
+        Scene::Texture texture;
+        if (linear) {
+            std::vector<float> values(texels.size());
+            for (std::size_t index = 0; index < values.size(); ++index)
+                values[index] = index % 4 != 3 ? srgbToLinear(float(texels[index]) / 65535.0f) : float(texels[index]) / 65535.0f;
+            texture = fromRgbaFloat(std::move(name), std::uint32_t(width), std::uint32_t(height), values);
+        } else {
+            texture = fromTexels(std::move(name), NoorRHI::ImageFormat::Rgba16Unorm, std::uint32_t(width), std::uint32_t(height), std::as_bytes(texels));
+        }
         stbi_image_free(pixels);
-        linearize(values);
-        return fromRgbaFloat(std::move(name), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), values);
+        texture.opaque = channels == 1 || channels == 3;
+        return texture;
     }
     if (isPng(encoded))
         if (std::optional<Scene::Texture> texture = decodePng(name, encoded, colorSpace == ColorSpace::Srgb))
@@ -323,6 +279,8 @@ std::expected<Scene::Texture, Core::Error> TextureCache::decode(std::string name
     Scene::Texture texture = fromRgba8(std::move(name), static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
                                        std::span(pixels, std::size_t(width) * height * 4), colorSpace == ColorSpace::Srgb);
     stbi_image_free(pixels);
+    //! The file's own channels: gray and RGB images have no alpha.
+    texture.opaque = channels == 1 || channels == 3;
     return texture;
 }
 

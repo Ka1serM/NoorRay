@@ -7,10 +7,20 @@ static const float rayOffset = 1e-4;
 static const float screenOffset = 1e-3;
 static const float lightOffset = 2e-4;
 
+static const float specularSampleProbability = 0.5;
+
 struct Parameters : IDifferentiable {
     float3 albedoObject;
     float3 albedoGround;
     float3 translation;
+    float roughness;
+    float specular;
+};
+
+struct Material : IDifferentiable {
+    float3 albedo;
+    float roughness;
+    float specular;
 };
 
 struct Random {
@@ -88,7 +98,114 @@ Parameters loadParameters(Ptr<float> values) {
     parameters.albedoObject = float3(values[0], values[1], values[2]);
     parameters.albedoGround = float3(values[3], values[4], values[5]);
     parameters.translation = float3(values[6], values[7], values[8]);
+    parameters.roughness = values[9];
+    parameters.specular = values[10];
     return parameters;
+}
+
+[Differentiable]
+Material getMaterial(Parameters parameters, no_diff bool object) {
+    Material material;
+    material.albedo = object ? parameters.albedoObject : parameters.albedoGround;
+    material.roughness = object ? parameters.roughness : 1.0;
+    material.specular = object ? parameters.specular : 0.0;
+    return material;
+}
+
+[Differentiable]
+float getNormalDistribution(float alpha, float cosine) {
+    const float alphaSquared = alpha * alpha;
+    const float denominator = cosine * cosine * (alphaSquared - 1.0) + 1.0;
+    return alphaSquared / (pi * denominator * denominator);
+}
+
+[Differentiable]
+float getMasking(float alpha, float cosine) {
+    const float alphaSquared = alpha * alpha;
+    return 2.0 * cosine / (cosine + sqrt(alphaSquared + (1.0 - alphaSquared) * cosine * cosine));
+}
+
+[Differentiable]
+float getSchlickFresnel(float specular, float cosine) {
+    const float complement = 1.0 - max(cosine, 0.0);
+    const float squared = complement * complement;
+    return specular + (1.0 - specular) * squared * squared * complement;
+}
+
+[Differentiable]
+float3 evaluateBsdf(Material material, float3 normal, float3 toViewer, float3 toLight) {
+    const float3 diffuse = material.albedo / pi;
+    const float viewCosine = dot(normal, toViewer);
+    const float lightCosine = dot(normal, toLight);
+    if (material.specular <= 0.0 || viewCosine <= 0.0 || lightCosine <= 0.0)
+        return diffuse;
+    const float3 halfVector = normalize(toViewer + toLight);
+    const float alpha = material.roughness * material.roughness;
+    const float masking = getMasking(alpha, viewCosine) * getMasking(alpha, lightCosine);
+    const float fresnel = getSchlickFresnel(material.specular, dot(halfVector, toViewer));
+    return diffuse + fresnel * getNormalDistribution(alpha, dot(normal, halfVector)) * masking / (4.0 * viewCosine * lightCosine);
+}
+
+float getSpecularProbability(Material material, float viewCosine) {
+    return material.specular > 0.0 && viewCosine > 0.0 ? specularSampleProbability : 0.0;
+}
+
+float getBsdfDensity(Material material, float3 normal, float3 toViewer, float3 toLight) {
+    const float lightCosine = dot(normal, toLight);
+    if (lightCosine <= 0.0)
+        return 0.0;
+    const float diffuseDensity = lightCosine / pi;
+    const float viewCosine = dot(normal, toViewer);
+    const float probability = getSpecularProbability(material, viewCosine);
+    if (probability == 0.0)
+        return diffuseDensity;
+    const float alpha = material.roughness * material.roughness;
+    const float specularDensity = getMasking(alpha, viewCosine) * getNormalDistribution(alpha, dot(normal, normalize(toViewer + toLight))) / (4.0 * viewCosine);
+    return lerp(diffuseDensity, specularDensity, probability);
+}
+
+struct Frame {
+    float3 tangent;
+    float3 bitangent;
+    float3 normal;
+
+    __init(float3 axis) {
+        normal = axis;
+        const float sign = axis.z >= 0.0 ? 1.0 : -1.0;
+        const float a = -1.0 / (sign + axis.z);
+        const float b = axis.x * axis.y * a;
+        tangent = float3(1.0 + sign * axis.x * axis.x * a, sign * b, -sign * axis.x);
+        bitangent = float3(b, sign + axis.y * axis.y * a, -axis.y);
+    }
+
+    float3 toLocal(float3 value) {
+        return float3(dot(value, tangent), dot(value, bitangent), dot(value, normal));
+    }
+
+    float3 toWorld(float3 value) {
+        return value.x * tangent + value.y * bitangent + value.z * normal;
+    }
+}
+
+//! Heitz 2018, Sampling the GGX Distribution of Visible Normals.
+float3 sampleVisibleNormal(float3 view, float alpha, float2 random) {
+    const float3 stretched = normalize(float3(alpha * view.x, alpha * view.y, view.z));
+    const float lengthSquared = stretched.x * stretched.x + stretched.y * stretched.y;
+    const float3 first = lengthSquared > 0.0 ? float3(-stretched.y, stretched.x, 0.0) / sqrt(lengthSquared) : float3(1.0, 0.0, 0.0);
+    const float3 second = cross(stretched, first);
+    const float radius = sqrt(random.x);
+    const float angle = 2.0 * pi * random.y;
+    const float along = radius * cos(angle);
+    const float blend = 0.5 * (1.0 + stretched.z);
+    const float across = lerp(sqrt(1.0 - along * along), radius * sin(angle), blend);
+    const float3 normal = along * first + across * second + sqrt(max(0.0, 1.0 - along * along - across * across)) * stretched;
+    return normalize(float3(alpha * normal.x, alpha * normal.y, max(1e-6, normal.z)));
+}
+
+float3 sampleCosine(float2 random) {
+    const float radius = sqrt(random.x);
+    const float angle = 2.0 * pi * random.y;
+    return float3(radius * cos(angle), radius * sin(angle), sqrt(max(0.0, 1.0 - random.x)));
 }
 
 float3 getCameraDirection(Arguments arguments, float2 screen) {
@@ -160,24 +277,24 @@ float3 interpolateNormal(float3 position, float3 a, float3 b, float3 c, no_diff 
 }
 
 [Differentiable]
-float3 shade(float3 albedo, float3 position, float3 normal, no_diff float3 target, no_diff Light light) {
+float3 shade(Material material, float3 position, float3 normal, no_diff float3 viewer, no_diff float3 target, no_diff Light light) {
     const float3 toLight = target - position;
     const float distanceSquared = dot(toLight, toLight);
     const float geometry = dot(normal, toLight) * -dot(light.normal, toLight) / (distanceSquared * distanceSquared);
-    return albedo / pi * light.radiance * geometry;
+    const float3 bsdf = evaluateBsdf(material, normal, normalize(viewer - position), toLight / sqrt(distanceSquared));
+    return bsdf * light.radiance * geometry;
 }
 
 [Differentiable]
 float3 estimate(Parameters parameters, no_diff Triangle triangle, no_diff float3 origin, no_diff float3 direction, no_diff float3 target,
-                no_diff Light light) {
+                no_diff Light light, no_diff float scale) {
     const float3 offset = triangle.object ? parameters.translation - detach(parameters.translation) : float3(0.0);
     const float3 a = triangle.vertices[0] + offset;
     const float3 b = triangle.vertices[1] + offset;
     const float3 c = triangle.vertices[2] + offset;
     const float3 position = intersect(origin, direction, a, b, c);
-    const float3 albedo = triangle.object ? parameters.albedoObject : parameters.albedoGround;
     const float3 normal = interpolateNormal(position, a, b, c, triangle.normals);
-    return shade(albedo, position, normal, target, light) * light.area;
+    return shade(getMaterial(parameters, triangle.object), position, normal, origin, target, light) * scale;
 }
 
 struct Surface {
@@ -200,16 +317,60 @@ struct Surface {
     }
 }
 
+//! A point on the light and the detached weight 1 / (p_light + p_bsdf) in area measure, so both strategies sum by the balance heuristic.
 struct Shading {
     float3 target;
+    float scale;
     bool lit;
 }
 
-Shading prepare(Arguments arguments, Triangle triangle, float3 origin, float3 direction, Light light, inout Random random) {
+float getBalanceScale(Surface surface, Material material, float3 toViewer, float3 target, Light light) {
+    const float3 toLight = target - surface.position;
+    const float distanceSquared = dot(toLight, toLight);
+    const float3 direction = toLight * rsqrt(distanceSquared);
+    const float bsdfDensity = getBsdfDensity(material, surface.shadingNormal, toViewer, direction) * -dot(light.normal, direction) / distanceSquared;
+    return 1.0 / (1.0 / light.area + bsdfDensity);
+}
+
+float3 sampleBsdfDirection(Surface surface, Material material, float3 toViewer, inout Random random) {
+    const Frame frame = Frame(surface.shadingNormal);
+    const float choice = random.next();
+    const float2 point = float2(random.next(), random.next());
+    if (choice >= getSpecularProbability(material, dot(surface.shadingNormal, toViewer)))
+        return frame.toWorld(sampleCosine(point));
+    const float3 view = frame.toLocal(toViewer);
+    const float3 halfVector = frame.toWorld(sampleVisibleNormal(view, material.roughness * material.roughness, point));
+    return reflect(-toViewer, halfVector);
+}
+
+bool hitLight(Light light, float3 origin, float3 direction, out float3 target) {
+    target = float3(0.0);
+    const float facing = dot(light.normal, direction);
+    if (facing >= 0.0)
+        return false;
+    const float distance = dot(light.normal, light.corner - origin) / facing;
+    if (distance <= 0.0)
+        return false;
+    target = origin + distance * direction;
+    const float2 coordinates = light.getCoordinates(target);
+    return all(coordinates >= 0.0) && all(coordinates <= 1.0);
+}
+
+Shading prepare(Arguments arguments, Parameters parameters, Triangle triangle, float3 origin, float3 direction, Light light, bool bsdfSample,
+                inout Random random) {
     const Surface surface = Surface(triangle, origin, direction);
-    Shading shading;
-    shading.target = light.getPoint(float2(random.next(), random.next()));
+    const Material material = getMaterial(parameters, triangle.object);
+    const float3 toViewer = normalize(origin - surface.position);
+    Shading shading = {};
+    if (bsdfSample) {
+        if (!hitLight(light, surface.position, sampleBsdfDirection(surface, material, toViewer, random), shading.target))
+            return shading;
+    } else {
+        shading.target = light.getPoint(float2(random.next(), random.next()));
+    }
     shading.lit = surface.isLit(arguments, light, shading.target);
+    if (shading.lit)
+        shading.scale = getBalanceScale(surface, material, toViewer, shading.target, light);
     return shading;
 }
 
@@ -220,11 +381,12 @@ float3 getRadiance(Arguments arguments, Parameters parameters, float2 screen, Li
     if (!triangle.valid)
         return float3(0.0);
     float3 radiance = float3(0.0);
-    for (uint sample = 0; sample < arguments.lightSamples; ++sample) {
-        const Shading shading = prepare(arguments, triangle, origin, direction, light, random);
-        if (shading.lit)
-            radiance += estimate(parameters, triangle, origin, direction, shading.target, light);
-    }
+    for (uint sample = 0; sample < arguments.lightSamples; ++sample)
+        for (uint strategy = 0; strategy < 2; ++strategy) {
+            const Shading shading = prepare(arguments, parameters, triangle, origin, direction, light, strategy == 1, random);
+            if (shading.lit)
+                radiance += estimate(parameters, triangle, origin, direction, shading.target, light, shading.scale);
+        }
     return radiance / float(arguments.lightSamples);
 }
 
@@ -237,11 +399,11 @@ bool isInside(Arguments arguments, int2 pixel) {
     return all(pixel >= 0) && pixel.x < int(arguments.width) && pixel.y < int(arguments.height);
 }
 
-void addReduced(Arguments arguments, uint offset, float3 value) {
-    const float3 sum = WaveActiveSum(value);
+void addReduced<let N : int>(Arguments arguments, uint offset, vector<float, N> value) {
+    const vector<float, N> sum = WaveActiveSum(value);
     if (!WaveIsFirstLane())
         return;
-    for (uint channel = 0; channel < 3; ++channel)
+    for (uint channel = 0; channel < N; ++channel)
         if (sum[channel] != 0.0)
             atomicAdd(arguments.gradients + offset + channel, sum[channel]);
 }
@@ -340,9 +502,9 @@ float3 getShadowBoundary(Arguments arguments, Parameters parameters, Triangle tr
         Segment segment;
         if (!projectEdge(arguments, index, position, parameters.translation, light, segment))
             continue;
-        const float weight = (segment.clipEnd - segment.clipStart) * length(segment.end - segment.start);
-        total += weight;
-        if (random.next() * total <= weight)
+        const float extent = (segment.clipEnd - segment.clipStart) * length(segment.end - segment.start);
+        total += extent;
+        if (random.next() * total <= extent)
             chosen = segment;
     }
     if (total <= 0.0)
@@ -361,8 +523,7 @@ float3 getShadowBoundary(Arguments arguments, Parameters parameters, Triangle tr
     const float3 b = loadObjectPosition(arguments, edge.y, parameters.translation);
     const float edgeParameter = along * chosen.startDepth / (chosen.endDepth - along * (chosen.endDepth - chosen.startDepth));
     const float3 edgePoint = lerp(a, b, edgeParameter);
-    const float3 albedo = triangle.object ? parameters.albedoObject : parameters.albedoGround;
-    const float3 integrand = shade(albedo, surface.position, surface.shadingNormal, target, light) * visibility * total;
+    const float3 integrand = shade(getMaterial(parameters, triangle.object), surface.position, surface.shadingNormal, origin, target, light) * visibility * total;
     const float3 sideNormal = normalize(side);
     const float3 positionVelocity = triangle.object ? direction / dot(normal, direction) : float3(0.0);
     float3 velocity;
@@ -398,16 +559,19 @@ void gradientMain(uint3 id : SV_DispatchThreadID) {
             boundary += getShadowBoundary(arguments, parameters, triangle, origin, direction, light, weight, random);
         if ((arguments.terms & DirectLighting::interiorTerm) == 0)
             continue;
-        const Shading shading = prepare(arguments, triangle, origin, direction, light, random);
-        if (!shading.lit)
-            continue;
-        var pair = diffPair(parameters);
-        bwd_diff(estimate)(pair, triangle, origin, direction, shading.target, light, weight);
-        sum = Parameters.dadd(sum, pair.d);
+        for (uint strategy = 0; strategy < 2; ++strategy) {
+            const Shading shading = prepare(arguments, parameters, triangle, origin, direction, light, strategy == 1, random);
+            if (!shading.lit)
+                continue;
+            var pair = diffPair(parameters);
+            bwd_diff(estimate)(pair, triangle, origin, direction, shading.target, light, shading.scale, weight);
+            sum = Parameters.dadd(sum, pair.d);
+        }
     }
     addReduced(arguments, 0, sum.albedoObject);
     addReduced(arguments, 3, sum.albedoGround);
     addReduced(arguments, 6, sum.translation + boundary);
+    addReduced(arguments, 9, float2(sum.roughness, sum.specular));
 }
 
 float getWeightedRadiance(Arguments arguments, Parameters parameters, float2 screen, Light light, uint seed) {

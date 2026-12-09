@@ -24,8 +24,8 @@ public:
 
     struct GroupBuffers {
         NoorRHI::Buffer<float> parameters;
-        NoorRHI::Buffer<float> first;
-        NoorRHI::Buffer<float> second;
+        //! The Adam moments as bfloat16 pairs, the first moment in the low half of each word, as PERF-GS stores them.
+        NoorRHI::Buffer<NoorRHI::uint> moments;
         //! Work memory of each step, so it is not gathered when the densification changes the Gaussians.
         NoorRHI::Buffer<float> gradients;
     };
@@ -69,10 +69,13 @@ private:
     [[nodiscard]] std::expected<void, NoorRHI::Error> submit(NoorRHI::CommandList&& list) const;
     void setOptimizer(bool opacity);
     [[nodiscard]] std::expected<void, NoorRHI::Error> densify();
-    [[nodiscard]] std::expected<void, NoorRHI::Error> gather(NoorRHI::Buffer<float>& buffer, const NoorRHI::Buffer<NoorRHI::uint>& sources, std::uint32_t total,
+    template <class T>
+    [[nodiscard]] std::expected<void, NoorRHI::Error> gather(NoorRHI::Buffer<T>& buffer, const NoorRHI::Buffer<NoorRHI::uint>& sources, std::uint32_t total,
                                                              std::uint32_t stride);
     [[nodiscard]] std::expected<void, NoorRHI::Error> resetOpacity() const;
     void recordClear(NoorRHI::CommandList& list, NoorRHI::Ptr<float> destination, std::uint32_t count) const;
+    //! The trained floats of every stride of the group: the SH bands above the degree that trains have no gradient and keep zero moments.
+    std::uint32_t getActive(Group group) const;
     TileSplatting::DensifyArguments getDensifyArguments() const;
     float getPositionLearningRate() const;
     [[nodiscard]] std::expected<std::uint32_t, NoorRHI::Error> classify(const TileSplatting::DensifyArguments& densifyArguments);

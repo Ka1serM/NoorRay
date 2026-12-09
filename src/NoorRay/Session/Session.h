@@ -24,9 +24,10 @@ using PickResult = std::variant<std::monostate, Scene::InstanceHandle, Scene::Ga
 //! The scene, its GPU data and the renderer on one device: the API of the app, the command line tool and the Python module.
 class Session {
 public:
-    //! A session can share the pipelines of another session on the device, as the material previews do.
+    //! Shares another session's pipelines on the device, as the material previews do, and takes the texture images a closed session kept.
     [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::uint32_t width, std::uint32_t height,
-                                                        std::shared_ptr<Render::PipelineCache> pipelines = nullptr);
+                                                        std::shared_ptr<Render::PipelineCache> pipelines = nullptr,
+                                                        std::shared_ptr<Gpu::KeptImages> keptImages = nullptr);
     //! A session holds the animation of one file; importing a second animated file fails.
     [[nodiscard]] std::expected<void, Core::Error> importFile(const std::filesystem::path& path);
     //! The render settings of the last .nrs file that keeps them, which saveFile writes again.

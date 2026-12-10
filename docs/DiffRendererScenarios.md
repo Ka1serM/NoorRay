@@ -50,6 +50,7 @@ Each method must come close to its paper on at least one dataset before we use i
 | 3DGS (30k it) | 33.31 | 27.41 | 31.98 | Kerbl et al. 2023, Tab. 1, 6 |
 | 2DGS (30k it) | 33.07 (approx.) | — | — | Huang et al. 2024 |
 | Plenoxels | 31.71 | — | — | Fridovich-Keil et al. 2022 |
+| SVRaster (20k it) | 33.21 (lego 35.54) | 27.31 | 31.51 | Sun et al. 2025, per-scene tables of the supplement (Mip-NeRF 360 mean 27.33) |
 
 Check the exact values in the papers when a method is finished. Our ports may differ by a few tenths of a dB because of the random start and the float summation order.
 
@@ -61,6 +62,7 @@ Check the exact values in the papers when a method is finished. Our ports may di
 | `3dgrt` | 3D Gaussians, SH degree 3 | ray tracing of proxy meshes, sorted by peak | Scene, Object, Volume | the 3DGS training; composites linear radiance, as the spectral path tracer does |
 | `2dgs` | 2D Gaussian surfels | ray–splat intersection | Scene, Object, Volume | depth distortion and normal consistency terms |
 | `grid` | dense or sparse voxel grid: density + SH | emission–absorption ray marching | Scene, Object, Volume | Plenoxels-like, coarse-to-fine, TV regularizer |
+| `svraster` | sparse voxels of an octree: trilinear density on the grid points + SH degree 3 per voxel | rasterization of the voxels in a view-dependent order per tile, emission–absorption (SVRaster, Sun et al. 2025) | Scene, Object, Volume | the loss, schedule, pruning and subdivision of the official code; its own loss, not the shared one; Volume runs the Object setup in [−0.5, 0.5]³ |
 | `sdf` | SDF + colour voxel grid | sphere tracing of the opaque surface, relaxed boundary term (Wang et al. 2024) | Scene, Object | coarse-to-fine from 32³, redistancing after every step, mesh by marching cubes |
 | `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, xatlas textures; see the deviations below |
 | `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | slow, few views per step |

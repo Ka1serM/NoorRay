@@ -12,6 +12,7 @@
 #include "DiffRenderer/Methods/Mesh/MeshRasterization.h"
 #include "DiffRenderer/Methods/Method.h"
 #include "DiffRenderer/Methods/SdfGrid/SdfGrid.h"
+#include "DiffRenderer/Methods/SparseVoxels/SparseVoxels.h"
 #include "DiffRenderer/Methods/VoxelGrid/VoxelGrid.h"
 
 namespace DiffRenderer::Methods {
@@ -33,13 +34,14 @@ private:
     GaussianSplatting refinedSplatting{SplattingVariant::Refined};
     SdfGrid sdfGrid;
     VoxelGrid voxelGrid;
+    SparseVoxels sparseVoxels;
     MeshRasterization meshRasterization;
     DirectVolume directVolume;
 #ifdef NOORRAY_GAUSSIAN_TRACING
     GaussianTracing gaussianTracing;
-    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 8> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &sparseVoxels, &meshRasterization, &directVolume};
 #else
-    std::array<Method*, 6> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &sparseVoxels, &meshRasterization, &directVolume};
 #endif
 };
 

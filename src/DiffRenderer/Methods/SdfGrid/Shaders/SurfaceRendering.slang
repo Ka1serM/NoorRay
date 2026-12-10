@@ -1,5 +1,5 @@
 #include "Redistancing.slang"
-#include "SurfaceTracing.slang"
+#include "SurfaceGradients.slang"
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -21,18 +21,26 @@ void backward(uint3 id : SV_DispatchThreadID) {
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void seed(uint3 id : SV_DispatchThreadID) {
+void regularize(uint3 id : SV_DispatchThreadID) {
     const Arguments arguments = rootArguments<Arguments>();
     for (uint index = id.x; index < arguments.grid.size.w; index += arguments.threads)
-        seedNode(arguments, index);
+        addLaplacianGradient(arguments, index);
 }
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void flood(uint3 id : SV_DispatchThreadID) {
+void initializeSweep(uint3 id : SV_DispatchThreadID) {
     const Arguments arguments = rootArguments<Arguments>();
-    for (uint index = id.x; index < arguments.grid.size.w; index += arguments.threads)
-        floodNode(arguments, index);
+    for (uint word = id.x; word < arguments.count; word += arguments.threads)
+        initializeDistances(arguments, word);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void sweep(uint3 id : SV_DispatchThreadID) {
+    const Arguments arguments = rootArguments<Arguments>();
+    for (uint index = id.x; index < arguments.count; index += arguments.threads)
+        sweepNode(arguments, index);
 }
 
 [shader("compute")]
@@ -44,11 +52,17 @@ void redistance(uint3 id : SV_DispatchThreadID) {
 }
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
-void smooth(uint3 id : SV_DispatchThreadID) {
+[numthreads(1, 1, 1)]
+void accumulateMarginal(uint3 id : SV_DispatchThreadID) {
+    accumulateEnvironmentMarginal(rootArguments<Arguments>());
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void accumulateRows(uint3 id : SV_DispatchThreadID) {
     const Arguments arguments = rootArguments<Arguments>();
-    for (uint index = id.x; index < arguments.grid.size.w; index += arguments.threads)
-        addCurvatureGradient(arguments, index);
+    if (id.x < arguments.environmentHeight)
+        accumulateEnvironmentRow(arguments, id.x);
 }
 
 [shader("compute")]
@@ -56,7 +70,23 @@ void smooth(uint3 id : SV_DispatchThreadID) {
 void clear(uint3 id : SV_DispatchThreadID) {
     const Arguments arguments = rootArguments<Arguments>();
     for (uint index = id.x; index < arguments.count; index += arguments.threads)
-        arguments.clearTarget[index] = 0.0;
+        arguments.values[index] = 0.0;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void clampUnit(uint3 id : SV_DispatchThreadID) {
+    const Arguments arguments = rootArguments<Arguments>();
+    for (uint index = id.x; index < arguments.count; index += arguments.threads)
+        arguments.values[index] = clamp(arguments.values[index], 0.0, 1.0);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void clampPositive(uint3 id : SV_DispatchThreadID) {
+    const Arguments arguments = rootArguments<Arguments>();
+    for (uint index = id.x; index < arguments.count; index += arguments.threads)
+        arguments.values[index] = max(arguments.values[index], 0.0);
 }
 
 [shader("compute")]

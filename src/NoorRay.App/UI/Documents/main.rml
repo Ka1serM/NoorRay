@@ -91,9 +91,6 @@
                     <div class="menu-anchor">
                         <div class="menubar-trigger" data-class-on="menu == 'render'" data-event-click="menu = menu == 'render' ? '' : 'render'"><span>Render</span></div>
                         <div class="popover menu open" data-if="menu == 'render'">
-                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'raster'; renderMode()"><span>Raster</span><icon class="menu-check" name="check" data-if="renderSettings.mode == 'raster'"/></div>
-                            <div class="menu-item" data-event-click="menu = ''; renderSettings.mode = 'pathTraced'; renderMode()"><span>Path traced</span><icon class="menu-check" name="check" data-if="renderSettings.mode == 'pathTraced'"/></div>
-                            <div class="menu-separator"></div>
                             <menu-item data-event-click="menu = ''; renderRestart()">Restart accumulation</menu-item>
                             <menu-item data-event-click="menu = ''; inspector.tab = 'render'">Render settings</menu-item>
                         </div>

@@ -41,6 +41,7 @@ public:
     enum class EditAction { Delete, Cut, Copy, Paste, Duplicate, SelectAll };
 
     void openFile(const std::filesystem::path& path, bool replace);
+    void openDefaultScene();
     void select(const Session::PickResult& picked);
     void sceneChanged();
 

@@ -27,6 +27,7 @@ struct ViewSource {
 
 struct DatasetSource {
     std::vector<ViewSource> train;
+    std::vector<ViewSource> validation;
     std::vector<ViewSource> test;
 };
 
@@ -35,6 +36,8 @@ Camera makeCamera(const Matrix3& rotation, const Vector3& translation, const Noo
 void setBounds(Dataset& dataset, const std::vector<ViewSource>& train);
 //! Loads the images of every stride-th view, composites them on the background and downscales them.
 [[nodiscard]] std::expected<void, std::string> loadViews(Dataset& dataset, const DatasetSource& source, const LoadOptions& options);
+//! Reads the points and their colours of a binary or text COLMAP model folder.
+[[nodiscard]] std::expected<PointCloud, std::string> readColmapPoints(const std::filesystem::path& model);
 PointCloud makeRandomPoints(std::uint32_t count, float low, float high, std::uint64_t seed);
 //! Runs the task for every index in [0, count) on all cores.
 void parallelFor(std::size_t count, const std::function<void(std::size_t)>& task);

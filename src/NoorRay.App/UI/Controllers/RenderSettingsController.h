@@ -25,10 +25,12 @@ public:
 private:
     void onApply(Rml::Event& event);
     void onRestart();
+    bool onTick();
 
     Render::RenderOptions readOptions() const;
     //! Shows the render settings of an opened scene file; the viewport keeps its own frame count, as the add-on keeps its viewport samples.
     void showOptions(const Render::RenderOptions& options);
+    Render::RenderOptions readFinalOptions() const;
     Render::RendererSettings read() const;
     void apply(const Render::RendererSettings& settings);
 
@@ -36,6 +38,7 @@ private:
     AppModel& app;
     Session::Session& session;
     ViewportElementInstancer& viewports;
+    int seedFrame = 0;
 };
 
 }

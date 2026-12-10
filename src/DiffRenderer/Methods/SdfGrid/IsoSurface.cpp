@@ -1,5 +1,6 @@
 #include "DiffRenderer/Methods/SdfGrid/IsoSurface.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
@@ -26,15 +27,13 @@ class Extractor {
 public:
     Extractor(const std::span<const float> values, const SurfaceRendering::Grid& grid) : values(values), grid(grid) {}
 
-    void run() {
+    IsoSurface run() {
         for (std::uint32_t z = 0; z + 1 < grid.size.z; ++z)
             for (std::uint32_t y = 0; y + 1 < grid.size.y; ++y)
                 for (std::uint32_t x = 0; x + 1 < grid.size.x; ++x)
                     addCell(x, y, z);
+        return std::move(surface);
     }
-
-    std::span<const Vertex> getVertices() const { return vertices; }
-    std::span<const std::array<std::uint32_t, 3>> getTriangles() const { return triangles; }
 
 private:
     std::uint32_t getIndex(const std::uint32_t x, const std::uint32_t y, const std::uint32_t z) const { return (z * grid.size.y + y) * grid.size.x + x; }
@@ -47,9 +46,14 @@ private:
                 grid.origin.z + static_cast<float>(z) * grid.origin.w};
     }
 
+    Vertex getVertex(const std::uint32_t index) const {
+        const float* position = surface.positions.data() + std::size_t{index} * 3;
+        return {position[0], position[1], position[2]};
+    }
+
     std::uint32_t getEdgeVertex(const std::uint32_t inside, const std::uint32_t outside) {
         const std::uint64_t key = std::uint64_t{std::min(inside, outside)} << 32 | std::max(inside, outside);
-        const auto [entry, added] = edgeVertices.try_emplace(key, static_cast<std::uint32_t>(vertices.size()));
+        const auto [entry, added] = edgeVertices.try_emplace(key, static_cast<std::uint32_t>(surface.positions.size() / 3));
         if (!added)
             return entry->second;
         const float a = values[inside];
@@ -57,14 +61,14 @@ private:
         const float t = a / (a - b);
         const Vertex p = getPosition(inside);
         const Vertex q = getPosition(outside);
-        vertices.push_back({p.x + t * (q.x - p.x), p.y + t * (q.y - p.y), p.z + t * (q.z - p.z)});
+        surface.positions.insert(surface.positions.end(), {p.x + t * (q.x - p.x), p.y + t * (q.y - p.y), p.z + t * (q.z - p.z)});
         return entry->second;
     }
 
     void addTriangle(std::uint32_t a, std::uint32_t b, std::uint32_t c, const std::uint32_t inside, const std::uint32_t outside) {
-        const Vertex p = vertices[a];
-        const Vertex q = vertices[b];
-        const Vertex r = vertices[c];
+        const Vertex p = getVertex(a);
+        const Vertex q = getVertex(b);
+        const Vertex r = getVertex(c);
         const Vertex u{q.x - p.x, q.y - p.y, q.z - p.z};
         const Vertex v{r.x - p.x, r.y - p.y, r.z - p.z};
         const Vertex normal{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
@@ -72,7 +76,7 @@ private:
         const Vertex to = getPosition(outside);
         if (normal.x * (to.x - from.x) + normal.y * (to.y - from.y) + normal.z * (to.z - from.z) < 0.0f)
             std::swap(b, c);
-        triangles.push_back({a, b, c});
+        surface.triangles.insert(surface.triangles.end(), {a, b, c});
     }
 
     void addCell(const std::uint32_t x, const std::uint32_t y, const std::uint32_t z) {
@@ -119,8 +123,7 @@ private:
 
     std::span<const float> values;
     const SurfaceRendering::Grid& grid;
-    std::vector<Vertex> vertices;
-    std::vector<std::array<std::uint32_t, 3>> triangles;
+    IsoSurface surface;
     std::unordered_map<std::uint64_t, std::uint32_t> edgeVertices;
 };
 
@@ -133,22 +136,27 @@ struct PlyFace {
 
 }
 
-std::expected<void, std::string> writeIsoSurface(const std::span<const float> values, const SurfaceRendering::Grid& grid, const std::filesystem::path& path) {
+std::expected<IsoSurface, std::string> extractIsoSurface(const std::span<const float> values, const SurfaceRendering::Grid& grid) {
     if (values.size() != grid.size.w || grid.size.x < 2 || grid.size.y < 2 || grid.size.z < 2)
         return std::unexpected("the iso-surface needs a grid of at least 2 nodes on each axis and one value for each node");
-    Extractor extractor(values, grid);
-    extractor.run();
+    return Extractor(values, grid).run();
+}
+
+std::expected<void, std::string> writeIsoSurface(const std::span<const float> values, const SurfaceRendering::Grid& grid, const std::filesystem::path& path) {
+    const std::expected<IsoSurface, std::string> surface = extractIsoSurface(values, grid);
+    if (!surface)
+        return std::unexpected(surface.error());
     std::ofstream file(path, std::ios::binary);
     if (!file)
         return std::unexpected(std::format("cannot open {}", path.string()));
+    const std::size_t triangleCount = surface->triangles.size() / 3;
     file << std::format("ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\n"
                         "element face {}\nproperty list uchar uint vertex_indices\nend_header\n",
-                        extractor.getVertices().size(), extractor.getTriangles().size());
-    file.write(reinterpret_cast<const char*>(extractor.getVertices().data()), static_cast<std::streamsize>(extractor.getVertices().size_bytes()));
-    std::vector<PlyFace> faces;
-    faces.reserve(extractor.getTriangles().size());
-    for (const std::array<std::uint32_t, 3>& triangle : extractor.getTriangles())
-        faces.push_back({3, triangle});
+                        surface->positions.size() / 3, triangleCount);
+    file.write(reinterpret_cast<const char*>(surface->positions.data()), static_cast<std::streamsize>(surface->positions.size() * sizeof(float)));
+    std::vector<PlyFace> faces(triangleCount);
+    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+        std::copy_n(surface->triangles.begin() + static_cast<std::ptrdiff_t>(triangle * 3), 3, faces[triangle].indices.begin());
     file.write(reinterpret_cast<const char*>(faces.data()), static_cast<std::streamsize>(faces.size() * sizeof(PlyFace)));
     if (!file)
         return std::unexpected(std::format("cannot write {}", path.string()));

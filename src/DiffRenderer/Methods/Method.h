@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -26,6 +27,9 @@ struct Settings {
     std::uint32_t shDegree = 3;
 };
 
+//! What a trained method gives to a scene: Gaussians, a mesh with materials, or an emission-absorption volume.
+enum class Result : std::uint8_t { None, Gaussians, Mesh, Volume };
+
 struct Description {
     std::string_view id;
     std::string_view name;
@@ -37,6 +41,7 @@ struct Description {
     bool object = false;
     bool volume = false;
     bool hasBoundaryTerm = false;
+    Result result = Result::None;
 };
 
 struct Statistics {
@@ -66,8 +71,12 @@ struct TrainedGaussians {
     bool antialiased = false;
 };
 
-//! A triangle mesh in the space of the dataset with the PBR materials of nvdiffrec: kd linear, ks as occlusion, roughness and metallic.
+//! The meaning of the three ks values of a trained mesh after its linear kd.
+enum class MeshShading : std::uint8_t { OcclusionRoughnessMetallic, TransmissionRoughnessMetallic };
+
+//! A triangle mesh in the space of the dataset with linear kd and three ks values, which shading names.
 struct TrainedMesh {
+    MeshShading shading = MeshShading::OcclusionRoughnessMetallic;
     std::vector<float> positions;
     std::vector<std::uint32_t> triangles;
     //! kd and ks of each vertex, six values each; only without a texture.
@@ -79,6 +88,18 @@ struct TrainedMesh {
     std::uint32_t textureHeight = 0;
     //! kd, ks and the tangent space normal of each texel, nine values each, rows from the top.
     std::vector<float> texels;
+    //! The kd alpha of each texel when the mesh was trained with depth peeling, or empty for an opaque mesh.
+    std::vector<float> texelAlphas;
+};
+
+//! A dense emission-absorption volume in the space of the dataset, x fastest: the extinction per unit length and the colour of each cell.
+struct TrainedVolume {
+    NoorRHI::float3 lower{};
+    NoorRHI::float3 upper{};
+    std::array<std::uint32_t, 3> resolution{};
+    std::vector<float> densities;
+    //! Three values per cell in the encoding of the dataset images.
+    std::vector<float> colors;
 };
 
 //! A representation and its differentiable renderer, trained on the views of a dataset.
@@ -95,6 +116,7 @@ public:
     virtual Statistics getStatistics() const = 0;
     [[nodiscard]] virtual std::expected<std::optional<TrainedGaussians>, NoorRHI::Error> readGaussians() { return std::nullopt; }
     [[nodiscard]] virtual std::expected<std::optional<TrainedMesh>, NoorRHI::Error> readMesh() { return std::nullopt; }
+    [[nodiscard]] virtual std::expected<std::optional<TrainedVolume>, NoorRHI::Error> readVolume() { return std::nullopt; }
     //! Frees the GPU memory; the comparison closes each method after its final evaluation, so the next one has the whole GPU.
     virtual void close() {}
 };

@@ -46,13 +46,11 @@
 
 .recon-chart line-chart { height: 160dp; }
 
-.recon-chart-empty { text-align: center; font-size: 11dp; color: #737373; }
 
 .recon-views { display: flex; align-items: center; gap: 8dp; }
 
 .recon-view { min-width: 64dp; font-size: 12dp; color: #fafafa; text-align: center; }
 
-.recon-root { flex: 1 1 0; min-width: 0; font-size: 12dp; color: #a1a1a1; }
 
 .recon-datasets { flex: 1 1 auto; min-height: 120dp; display: flex; flex-direction: column; gap: 2dp; overflow-y: auto; }
 
@@ -76,7 +74,7 @@
 
 @media (theme: light) {
     .recon-state, .recon-method-name, .recon-dataset-name, .recon-view { color: #0a0a0a; }
-    .recon-method-detail, .recon-dataset-kind, .recon-root, .recon-chart-head { color: #737373; }
+    .recon-method-detail, .recon-dataset-kind, .recon-chart-head { color: #737373; }
     .recon-bar, .recon-slider { background-color: #e5e5e5; }
     .recon-bar-fill { background-color: #171717; }
     .recon-method { border-color: #e5e5e5; background-color: #ffffff; }

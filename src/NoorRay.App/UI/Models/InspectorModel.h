@@ -76,6 +76,7 @@ struct EnvironmentModel {
     NumberField strength = 1.0f;
     NumberField rotation = 0.0f;
     bool visibleToCamera = false;
+    bool filmTransparent = false;
 };
 
 void bind(Rml::DataModelConstructor& model, InspectorModel& inspector, EnvironmentModel& environment);

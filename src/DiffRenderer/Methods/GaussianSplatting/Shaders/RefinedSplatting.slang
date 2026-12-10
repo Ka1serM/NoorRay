@@ -1,6 +1,7 @@
 import TileRendering;
 
 export static const bool refined = true;
+export static const bool faster = false;
 
 [shader("compute")]
 [numthreads(256, 1, 1)]

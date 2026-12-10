@@ -793,7 +793,14 @@ std::expected<void, Core::Error> NodeCatalog::setEnvironmentOutput(NodeTree& tre
         property.number.x = number(tree.properties, "noorray.rotation") + wanted.rotation - compiled.rotation;
         storeProperty(tree.properties, std::move(property));
     }
-    if (wanted.visibleToCamera == compiled.visibleToCamera)
+    if (wanted.opaque != compiled.opaque) {
+        NodeProperty film;
+        film.name = "film_transparent";
+        film.kind = NodePropertyKind::Boolean;
+        film.integer = wanted.opaque ? 0 : 1;
+        storeProperty(tree.properties, std::move(film));
+    }
+    if (wanted.visibleToCamera == compiled.visibleToCamera || !wanted.opaque)
         return {};
     NodeProperty camera;
     camera.name = "cycles_visibility.camera";

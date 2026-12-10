@@ -85,6 +85,30 @@ std::vector<float> interleave(const SurfaceMesh& mesh) {
     return values;
 }
 
+float linearFromSrgb(const float value) {
+    return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
+//! The uniform weight of laplace_regularizer_const of nvdiffrec: twice the incident triangle count, at least one.
+std::vector<float> countLaplaceNorms(const SurfaceMesh& mesh) {
+    std::vector<float> norms(mesh.getVertexCount(), 0.0f);
+    for (const std::uint32_t vertex : mesh.triangles)
+        norms[vertex] += 2.0f;
+    for (float& norm : norms)
+        norm = std::max(norm, 1.0f);
+    return norms;
+}
+
+//! The mip chain of texture2d_mip of nvdiffrec: each level halves the one before it while both sides are above one texel.
+std::vector<uint4> makeMipLevels(const std::uint32_t width, const std::uint32_t height) {
+    std::vector<uint4> levels{{width, height, 0, 0}};
+    while (levels.back().x > 1 && levels.back().y > 1) {
+        const uint4 last = levels.back();
+        levels.push_back({last.x / 2, last.y / 2, last.z + last.x * last.y, 0});
+    }
+    return levels;
+}
+
 std::expected<void, Error> submit(Device& device, CommandList&& list) {
     std::expected<Token, Error> token = device.submit(std::move(list));
     if (!token)
@@ -94,24 +118,34 @@ std::expected<void, Error> submit(Device& device, CommandList&& list) {
 
 }
 
-std::expected<void, Error> MeshRasterizer::open(Device& target, const std::size_t maxPixels, const float3 background, const bool antialiasing,
+std::expected<void, Error> MeshRasterizer::open(Device& target, const std::size_t pixels, const float3 background, const bool antialiasing,
                                                 const float nearDistance, const float farDistance) {
     device = &target;
+    maxPixels = pixels;
     nearPlane = nearDistance;
     farPlane = farDistance;
     for (auto [pipeline, shader] :
-         std::array<std::pair<ComputePipeline*, const Shader*>, 14>{{{&clear, &MeshRasterizing::clear},
+         std::array<std::pair<ComputePipeline*, const Shader*>, 23>{{{&clear, &MeshRasterizing::clear},
                                                                      {&project, &MeshRasterizing::projectVertices},
                                                                      {&accumulateNormals, &MeshRasterizing::accumulateNormals},
                                                                      {&finishNormals, &MeshRasterizing::finishNormals},
-                                                                     {&normalBackward, &MeshRasterizing::normalBackward},
-                                                                     {&faceNormalBackward, &MeshRasterizing::faceNormalBackward},
-                                                                     {&clampMaterials, &MeshRasterizing::clampMaterials},
+                                                                     {&buildMips, &MeshRasterizing::buildMips},
                                                                      {&resolve, &MeshRasterizing::resolve},
                                                                      {&shade, &MeshRasterizing::shadePixels},
+                                                                     {&composite, &MeshRasterizing::composite},
                                                                      {&antialias, &MeshRasterizing::antialias},
+                                                                     {&finish, &MeshRasterizing::finish},
+                                                                     {&startBackward, &MeshRasterizing::startBackward},
                                                                      {&antialiasBackward, &MeshRasterizing::antialiasBackward},
+                                                                     {&compositeBackward, &MeshRasterizing::compositeBackward},
                                                                      {&shadeBackward, &MeshRasterizing::shadeBackward},
+                                                                     {&tangentBackward, &MeshRasterizing::tangentBackward},
+                                                                     {&normalBackward, &MeshRasterizing::normalBackward},
+                                                                     {&faceBackward, &MeshRasterizing::faceBackward},
+                                                                     {&spreadMips, &MeshRasterizing::spreadMips},
+                                                                     {&accumulateLaplacian, &MeshRasterizing::accumulateLaplacian},
+                                                                     {&laplacianBackward, &MeshRasterizing::laplacianBackward},
+                                                                     {&clampMaterials, &MeshRasterizing::clampMaterials},
                                                                      {&gatherGradients, &MeshRasterizing::gatherGradients},
                                                                      {&gatherTexelGradients, &MeshRasterizing::gatherTexelGradients}}})
         if (std::expected<void, Error> opened = pipeline->open(target, *shader); !opened)
@@ -119,34 +153,60 @@ std::expected<void, Error> MeshRasterizer::open(Device& target, const std::size_
     const GraphicsPipelineDesc rasterDesc{.vertex = MeshRasterizing::rasterVertex,
                                           .fragment = MeshRasterizing::rasterFragment,
                                           .state = {.cull = CullMode::None, .depthCompare = CompareOp::Less, .depthTest = true, .depthWrite = true},
-                                          .colorFormat = ImageFormat::R32Float,
+                                          .colorFormat = ImageFormat::Rg32Float,
                                           .depthFormat = ImageFormat::D32Float};
     if (std::expected<void, Error> opened = raster.open(target, rasterDesc); !opened)
         return opened;
-    for (std::expected<void, Error> step : {rasterBuffer.open(target, maxPixels), shaded.open(target, maxPixels * 3), image.open(target, maxPixels * 3),
-                                            imageGradient.open(target, maxPixels * 3), shadedGradient.open(target, maxPixels * 3),
+    for (std::expected<void, Error> step : {peelDepth.open(target, maxPixels), image.open(target, maxPixels * 3), imageGradient.open(target, maxPixels * 3),
                                             splitSum.open(target, std::size_t{MeshRasterizing::splitSumSize} * MeshRasterizing::splitSumSize)})
         if (!step)
             return step;
     if (std::expected<void, Error> uploaded = splitSum.upload(makeSplitSum()); !uploaded)
         return uploaded;
     arguments = {};
-    arguments.background = {background.x, background.y, background.z, 0.0f};
-    arguments.raster = rasterBuffer.getPtr();
-    arguments.shaded = shaded.getPtr();
+    setBackground(background);
+    arguments.peelDepth = peelDepth.getPtr();
     arguments.image = image.getPtr();
     arguments.imageGradient = imageGradient.getPtr();
-    arguments.shadedGradient = shadedGradient.getPtr();
     arguments.splitSum = splitSum.getPtr();
     arguments.antialiasing = antialiasing ? 1u : 0u;
     arguments.minimumRoughness = EnvironmentLight::minimumRoughness;
-    return {};
+    arguments.relativeLaplace = 1;
+    return setLayers(1);
 }
 
-void MeshRasterizer::setRegularizers(const std::uint32_t seed, const float smoothWeight, const float occlusionWeight) {
+void MeshRasterizer::setBackground(const float3 background) {
+    arguments.background = {linearFromSrgb(background.x), linearFromSrgb(background.y), linearFromSrgb(background.z), 0.0f};
+}
+
+void MeshRasterizer::setRegularizers(const std::uint32_t seed, const MeshRasterizing::Weights& weights) {
     arguments.seed = seed;
-    arguments.smoothWeight = smoothWeight;
-    arguments.occlusionWeight = occlusionWeight;
+    arguments.weights = weights;
+}
+
+std::expected<void, Error> MeshRasterizer::setLayers(const std::uint32_t count) {
+    const std::uint32_t layers = std::clamp(count, 1u, MeshRasterizing::maxLayers);
+    if (layers == arguments.layerCount)
+        return {};
+    const std::size_t values = maxPixels * layers;
+    for (std::expected<void, Error> step :
+         {rasterBuffer.open(*device, values), surface.open(*device, values), regularizers.open(*device, values), blended.open(*device, values),
+          compositeBuffer.open(*device, values), compositeGradient.open(*device, values), blendedGradient.open(*device, values),
+          surfaceGradient.open(*device, values), regularizerGradient.open(*device, values)})
+        if (!step)
+            return step;
+    arguments.raster = rasterBuffer.getPtr();
+    arguments.surface = surface.getPtr();
+    arguments.regularizers = regularizers.getPtr();
+    arguments.blended = blended.getPtr();
+    arguments.composite = compositeBuffer.getPtr();
+    arguments.compositeGradient = compositeGradient.getPtr();
+    arguments.blendedGradient = blendedGradient.getPtr();
+    arguments.surfaceGradient = surfaceGradient.getPtr();
+    arguments.regularizerGradient = regularizerGradient.getPtr();
+    arguments.layerCount = layers;
+    arguments.translucent = layers > 1 ? 1u : 0u;
+    return {};
 }
 
 void MeshRasterizer::close() {
@@ -157,17 +217,32 @@ std::expected<void, Error> MeshRasterizer::upload(const SurfaceMesh& mesh) {
     const std::size_t vertices = mesh.getVertexCount();
     const std::vector<std::int32_t> oppositeVertices = mesh.findOppositeVertices();
     const std::size_t materialValues = vertices * MeshRasterizing::vertexChannels;
-    for (std::expected<void, Error> step :
-         {positions.open(*device, vertices * 3), vertexMaterials.open(*device, materialValues), triangles.open(*device, mesh.triangles.size()),
-          opposites.open(*device, oppositeVertices.size()), clip.open(*device, vertices), clipGradient.open(*device, vertices * 4),
-          vertexMaterialAccumulator.open(*device, materialValues), positionGradient.open(*device, vertices * 3),
-          vertexMaterialGradient.open(*device, materialValues), normalSums.open(*device, vertices * 3), tangentSums.open(*device, vertices * 3),
-          normals.open(*device, vertices * 3), tangents.open(*device, vertices * 3), normalGradient.open(*device, vertices * 3),
-          normalSumGradient.open(*device, vertices * 3), shadingPositionGradient.open(*device, vertices * 3)})
+    for (std::expected<void, Error> step : {positions.open(*device, vertices * 3),
+                                            vertexMaterials.open(*device, materialValues),
+                                            triangles.open(*device, mesh.triangles.size()),
+                                            opposites.open(*device, oppositeVertices.size()),
+                                            clip.open(*device, vertices),
+                                            clipGradient.open(*device, vertices * 4),
+                                            vertexMaterialAccumulator.open(*device, materialValues),
+                                            positionGradient.open(*device, vertices * 3),
+                                            vertexMaterialGradient.open(*device, materialValues),
+                                            normalSums.open(*device, vertices * 3),
+                                            tangentSums.open(*device, vertices * 3),
+                                            normals.open(*device, vertices * 3),
+                                            tangents.open(*device, vertices * 3),
+                                            normalGradient.open(*device, vertices * 3),
+                                            tangentGradient.open(*device, vertices * 3),
+                                            normalSumGradient.open(*device, vertices * 3),
+                                            tangentSumGradient.open(*device, vertices * 3),
+                                            shadingPositionGradient.open(*device, vertices * 3),
+                                            anchors.open(*device, vertices * 3),
+                                            laplaceNorms.open(*device, vertices),
+                                            laplaceTerms.open(*device, vertices * 3)})
         if (!step)
             return step;
-    for (std::expected<void, Error> step : {positions.upload(asFloats(mesh.positions)), vertexMaterials.upload(interleave(mesh)),
-                                            triangles.upload(mesh.triangles), opposites.upload(oppositeVertices)})
+    for (std::expected<void, Error> step :
+         {positions.upload(asFloats(mesh.positions)), anchors.upload(asFloats(mesh.positions)), vertexMaterials.upload(interleave(mesh)),
+          triangles.upload(mesh.triangles), opposites.upload(oppositeVertices), laplaceNorms.upload(countLaplaceNorms(mesh))})
         if (!step)
             return step;
     arguments.positions = positions.getPtr();
@@ -177,8 +252,13 @@ std::expected<void, Error> MeshRasterizer::upload(const SurfaceMesh& mesh) {
     arguments.normals = normals.getPtr();
     arguments.tangents = tangents.getPtr();
     arguments.normalGradient = normalGradient.getPtr();
+    arguments.tangentGradient = tangentGradient.getPtr();
     arguments.normalSumGradient = normalSumGradient.getPtr();
+    arguments.tangentSumGradient = tangentSumGradient.getPtr();
     arguments.shadingPositionGradient = shadingPositionGradient.getPtr();
+    arguments.anchors = anchors.getPtr();
+    arguments.laplaceNorms = laplaceNorms.getPtr();
+    arguments.laplaceTerms = laplaceTerms.getPtr();
     arguments.triangles = triangles.getPtr();
     arguments.opposites = opposites.getPtr();
     arguments.clip = clip.getPtr();
@@ -190,14 +270,22 @@ std::expected<void, Error> MeshRasterizer::upload(const SurfaceMesh& mesh) {
     arguments.triangleCount = static_cast<uint>(mesh.getTriangleCount());
     arguments.textureWidth = 0;
     arguments.textureHeight = 0;
+    arguments.mipLevelCount = 0;
+    arguments.texelCount = 0;
+    mipLevelCount = 0;
     return {};
 }
 
 std::expected<void, Error> MeshRasterizer::setTexture(const TextureAtlas& atlas, const std::span<const float> values) {
+    if (values.size() != atlas.getTexelCount() * MeshRasterizing::texelChannels)
+        return fail(ErrorCode::InvalidArgument, "the texture values do not fit the atlas");
+    const std::vector<uint4> levels = makeMipLevels(atlas.width, atlas.height);
+    const std::size_t total = std::size_t{levels.back().z} + std::size_t{levels.back().x} * levels.back().y;
+    const std::size_t totalValues = total * MeshRasterizing::texelChannels;
     for (std::expected<void, Error> step :
-         {uvs.open(*device, atlas.uvs.size()), uvTriangles.open(*device, atlas.uvTriangles.size()), texels.open(*device, values.size()),
-          texelAccumulator.open(*device, values.size()), texelGradient.open(*device, values.size()), uvs.upload(atlas.uvs),
-          uvTriangles.upload(atlas.uvTriangles), texels.upload(values)})
+         {uvs.open(*device, atlas.uvs.size()), uvTriangles.open(*device, atlas.uvTriangles.size()), texels.open(*device, totalValues),
+          texelAccumulator.open(*device, totalValues), texelGradient.open(*device, values.size()), mipLevels.open(*device, levels.size()),
+          uvs.upload(atlas.uvs), uvTriangles.upload(atlas.uvTriangles), texels.upload(values), mipLevels.upload(levels)})
         if (!step)
             return step;
     arguments.uvs = uvs.getPtr();
@@ -205,13 +293,37 @@ std::expected<void, Error> MeshRasterizer::setTexture(const TextureAtlas& atlas,
     arguments.texels = texels.getPtr();
     arguments.texelAccumulator = texelAccumulator.getPtr();
     arguments.texelGradient = texelGradient.getPtr();
+    arguments.mipLevels = mipLevels.getPtr();
     arguments.textureWidth = atlas.width;
     arguments.textureHeight = atlas.height;
+    arguments.texelCount = static_cast<uint>(total);
+    mipLevelCount = static_cast<std::uint32_t>(levels.size());
+    arguments.mipLevelCount = mipLevelCount;
     return {};
 }
 
 std::expected<void, Error> MeshRasterizer::downloadTexture(const std::span<float> values) const {
     return texels.download(values);
+}
+
+std::expected<void, Error> MeshRasterizer::uploadParameters(const std::span<const float> values, const std::span<const float> materials) {
+    if (std::expected<void, Error> uploaded = positions.upload(values); !uploaded)
+        return uploaded;
+    return arguments.textureWidth > 0 ? texels.upload(materials) : vertexMaterials.upload(materials);
+}
+
+std::expected<void, Error> MeshRasterizer::downloadGradients(const std::span<float> values, const std::span<float> materials) const {
+    if (std::expected<void, Error> downloaded = positionGradient.download(values); !downloaded)
+        return downloaded;
+    return arguments.textureWidth > 0 ? texelGradient.download(materials) : vertexMaterialGradient.download(materials);
+}
+
+std::expected<void, Error> MeshRasterizer::downloadComposite(const std::span<float4> values) const {
+    return compositeBuffer.download(values);
+}
+
+std::expected<void, Error> MeshRasterizer::setImageGradient(const std::span<const float> values) {
+    return imageGradient.upload(values);
 }
 
 std::expected<void, Error> MeshRasterizer::download(SurfaceMesh& mesh) const {
@@ -233,11 +345,11 @@ std::expected<void, Error> MeshRasterizer::download(SurfaceMesh& mesh) const {
 std::expected<void, Error> MeshRasterizer::openTargets(const std::uint32_t width, const std::uint32_t height) {
     if (ids && ids.getWidth() == width && ids.getHeight() == height)
         return {};
-    if (std::size_t{width} * height > rasterBuffer.getSize())
+    if (std::size_t{width} * height > maxPixels)
         return fail(ErrorCode::InvalidArgument, "the view has more pixels than the rasterizer was opened for");
     if (std::expected<void, Error> opened = ids.open(*device, {.width = width,
                                                                .height = height,
-                                                               .format = ImageFormat::R32Float,
+                                                               .format = ImageFormat::Rg32Float,
                                                                .usage = ImageUsage::ColorAttachment | ImageUsage::Sampled | ImageUsage::Bindless});
         !opened)
         return opened;
@@ -258,6 +370,18 @@ MeshRasterizing::Projection MeshRasterizer::makeProjection(const Scenes::Camera&
             camera.height};
 }
 
+MeshRasterizing::Arguments MeshRasterizer::getLayerArguments(const std::uint32_t layer) const {
+    MeshRasterizing::Arguments result = arguments;
+    result.layer = layer;
+    return result;
+}
+
+MeshRasterizing::Arguments MeshRasterizer::getLevelArguments(const std::uint32_t level) const {
+    MeshRasterizing::Arguments result = arguments;
+    result.mipLevel = level;
+    return result;
+}
+
 std::expected<void, Error> MeshRasterizer::recordForward(CommandList& list, const Scenes::Camera& camera) {
     if (std::expected<void, Error> opened = openTargets(camera.width, camera.height); !opened)
         return opened;
@@ -266,27 +390,55 @@ std::expected<void, Error> MeshRasterizer::recordForward(CommandList& list, cons
     const float3 position = camera.getPosition();
     arguments.cameraPosition = {position.x, position.y, position.z, 0.0f};
     const DispatchSize pixels{camera.width, camera.height};
-    list.dispatch(clear, {std::max(arguments.vertexCount * MeshRasterizing::vertexChannels, getTexelValueCount())}, arguments);
+    list.dispatch(clear, {std::max(arguments.vertexCount * MeshRasterizing::vertexChannels, arguments.texelCount * MeshRasterizing::texelChannels)}, arguments);
     list.dispatch(project, {arguments.vertexCount}, arguments);
     list.dispatch(accumulateNormals, {arguments.triangleCount}, arguments);
     list.dispatch(finishNormals, {arguments.vertexCount}, arguments);
-    list.beginRender({.color = &ids, .depth = &depth, .clearColor = {0.0f, 0.0f, 0.0f, 0.0f}});
-    list.draw(raster, arguments.triangleCount * 3, 1, arguments);
-    list.endRender();
-    list.dispatch(resolve, pixels, arguments);
-    list.dispatch(shade, pixels, arguments);
-    list.dispatch(antialias, pixels, arguments);
+    for (std::uint32_t level = 1; level < mipLevelCount; ++level) {
+        const std::uint32_t texelCount = (arguments.textureWidth >> level) * (arguments.textureHeight >> level);
+        list.dispatch(buildMips, {texelCount * MeshRasterizing::texelChannels}, getLevelArguments(level));
+    }
+    for (std::uint32_t layer = 0; layer < arguments.layerCount; ++layer) {
+        const MeshRasterizing::Arguments layerArguments = getLayerArguments(layer);
+        list.beginRender({.color = &ids, .depth = &depth, .clearColor = {0.0f, 0.0f, 0.0f, 0.0f}});
+        list.draw(raster, arguments.triangleCount * 3, 1, layerArguments);
+        list.endRender();
+        list.dispatch(resolve, pixels, layerArguments);
+        list.dispatch(shade, pixels, layerArguments);
+    }
+    for (std::uint32_t layer = arguments.layerCount; layer-- > 0;) {
+        const MeshRasterizing::Arguments layerArguments = getLayerArguments(layer);
+        list.dispatch(composite, pixels, layerArguments);
+        list.dispatch(antialias, pixels, layerArguments);
+    }
+    list.dispatch(finish, pixels, arguments);
     return {};
 }
 
 void MeshRasterizer::recordBackward(CommandList& list) const {
     const DispatchSize pixels{arguments.projection.width, arguments.projection.height};
-    list.dispatch(antialiasBackward, pixels, arguments);
-    list.dispatch(shadeBackward, pixels, arguments);
+    const bool textured = arguments.textureWidth > 0;
+    list.dispatch(startBackward, pixels, arguments);
+    for (std::uint32_t layer = 0; layer < arguments.layerCount; ++layer) {
+        const MeshRasterizing::Arguments layerArguments = getLayerArguments(layer);
+        list.dispatch(antialiasBackward, pixels, layerArguments);
+        list.dispatch(compositeBackward, pixels, layerArguments);
+        list.dispatch(shadeBackward, pixels, layerArguments);
+    }
+    if (textured)
+        list.dispatch(tangentBackward, {arguments.vertexCount}, arguments);
     list.dispatch(normalBackward, {arguments.vertexCount}, arguments);
-    list.dispatch(faceNormalBackward, {arguments.triangleCount}, arguments);
+    list.dispatch(faceBackward, {arguments.triangleCount}, arguments);
+    if (arguments.weights.laplace > 0.0f) {
+        list.dispatch(accumulateLaplacian, {arguments.triangleCount}, arguments);
+        list.dispatch(laplacianBackward, {arguments.triangleCount}, arguments);
+    }
+    for (std::uint32_t level = mipLevelCount; level-- > 1;) {
+        const std::uint32_t finerTexels = (arguments.textureWidth >> (level - 1)) * (arguments.textureHeight >> (level - 1));
+        list.dispatch(spreadMips, {finerTexels * MeshRasterizing::texelChannels}, getLevelArguments(level));
+    }
     list.dispatch(gatherGradients, {arguments.vertexCount * MeshRasterizing::vertexChannels}, arguments);
-    if (arguments.textureWidth > 0)
+    if (textured)
         list.dispatch(gatherTexelGradients, {getTexelValueCount()}, arguments);
 }
 

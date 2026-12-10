@@ -185,10 +185,14 @@ std::expected<void, std::string> loadViews(Dataset& dataset, const DatasetSource
     std::expected<std::vector<View>, std::string> train = loadStridedViews(source.train, options.trainStride, dataset, options.downscale);
     if (!train)
         return std::unexpected(std::move(train.error()));
+    std::expected<std::vector<View>, std::string> validation = loadStridedViews(source.validation, options.testStride, dataset, options.downscale);
+    if (!validation)
+        return std::unexpected(std::move(validation.error()));
     std::expected<std::vector<View>, std::string> test = loadStridedViews(source.test, options.testStride, dataset, options.downscale);
     if (!test)
         return std::unexpected(std::move(test.error()));
     dataset.train = std::move(*train);
+    dataset.validation = std::move(*validation);
     dataset.test = std::move(*test);
     return {};
 }
@@ -267,6 +271,17 @@ std::expected<Dataset, std::string> loadDataset(const std::string_view id, const
     dataset->id = info->id;
     dataset->name = info->name;
     dataset->kind = info->kind;
+    return dataset;
+}
+
+std::expected<Dataset, std::string> loadSyntheticFolder(const std::filesystem::path& folder, const LoadOptions& options) {
+    const std::string name = folder.filename().string();
+    std::expected<Dataset, std::string> dataset = loadNerfSynthetic(name, folder, options);
+    if (!dataset)
+        return dataset;
+    dataset->id = name;
+    dataset->name = name;
+    dataset->kind = Kind::Object;
     return dataset;
 }
 

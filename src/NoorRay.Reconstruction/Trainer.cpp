@@ -7,6 +7,7 @@
 #include <chrono>
 #include <format>
 #include <random>
+#include <span>
 #include <utility>
 
 #include "DiffRenderer/Scenes/Loading.h"
@@ -67,8 +68,8 @@ float toSrgb(const float value) {
 }
 
 //! The occlusion of nvdiffrec darkens all of the shading; the Principled BSDF has no input for it, so it darkens the base colour.
-Core::float3 getBaseColor(const float* kd, const float occlusion) {
-    const float scale = 1.0f - occlusion;
+Core::float3 getBaseColor(const float* kd, const DiffRenderer::Methods::MeshShading shading) {
+    const float scale = shading == DiffRenderer::Methods::MeshShading::OcclusionRoughnessMetallic ? 1.0f - kd[3] : 1.0f;
     return {kd[0] * scale, kd[1] * scale, kd[2] * scale};
 }
 
@@ -88,8 +89,9 @@ std::vector<Scene::Texture> toTextures(const DiffRenderer::Methods::TrainedMesh&
     std::vector<std::array<std::uint8_t, 4>> normal(count);
     for (std::size_t texel = 0; texel < count; ++texel) {
         const float* value = trained.texels.data() + texel * 9;
-        const Core::float3 color = getBaseColor(value, value[3]);
-        base[texel] = {toByte(toSrgb(color.x)), toByte(toSrgb(color.y)), toByte(toSrgb(color.z)), 255};
+        const Core::float3 color = getBaseColor(value, trained.shading);
+        const std::uint8_t alpha = trained.texelAlphas.empty() ? 255 : toByte(trained.texelAlphas[texel]);
+        base[texel] = {toByte(toSrgb(color.x)), toByte(toSrgb(color.y)), toByte(toSrgb(color.z)), alpha};
         surface[texel] = {toByte(value[3]), toByte(value[4]), toByte(value[5]), 255};
         normal[texel] = {toByte(value[6] * 0.5f + 0.5f), toByte(value[7] * 0.5f + 0.5f), toByte(value[8] * 0.5f + 0.5f), 255};
     }
@@ -107,23 +109,24 @@ TrainerMesh toMesh(const DiffRenderer::Methods::TrainedMesh& trained) {
         positions[vertex] = {trained.positions[vertex * 3], trained.positions[vertex * 3 + 1], trained.positions[vertex * 3 + 2]};
     const std::vector<Core::float3> normals = Import::MeshBuilder::computeNormals(positions, trained.triangles);
     Import::MeshData data;
-    TrainerMesh result;
+    TrainerMesh result{.shading = trained.shading, .translucent = !trained.texelAlphas.empty()};
     if (trained.texels.empty()) {
         data.positions = positions;
         data.normals = normals;
         data.indices = trained.triangles;
         data.colors.resize(vertices);
-        float roughness = 0.0f;
-        float metallic = 0.0f;
+        Core::float3 shape{};
         for (std::size_t vertex = 0; vertex < vertices; ++vertex) {
             const float* value = trained.vertexMaterials.data() + vertex * 6;
-            const Core::float3 color = getBaseColor(value, value[3]);
+            const Core::float3 color = getBaseColor(value, trained.shading);
             data.colors[vertex] = {color.x, color.y, color.z, 1.0f};
-            roughness += value[4];
-            metallic += value[5];
+            shape = shape + Core::float3{value[3], value[4], value[5]};
         }
-        result.roughness = vertices > 0 ? roughness / static_cast<float>(vertices) : 0.5f;
-        result.metallic = vertices > 0 ? metallic / static_cast<float>(vertices) : 0.0f;
+        const float share = vertices > 0 ? 1.0f / static_cast<float>(vertices) : 0.0f;
+        const bool transmits = trained.shading == DiffRenderer::Methods::MeshShading::TransmissionRoughnessMetallic;
+        result.transmission = transmits ? shape.x * share : 0.0f;
+        result.roughness = shape.y * share;
+        result.metallic = shape.z * share;
     } else {
         const std::size_t split = trained.uvs.size() / 2;
         data.positions.resize(split);
@@ -140,6 +143,48 @@ TrainerMesh toMesh(const DiffRenderer::Methods::TrainedMesh& trained) {
     }
     result.mesh = Import::MeshBuilder::build(std::move(data));
     return result;
+}
+
+float toLinear(const float value) {
+    return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
+std::uint32_t packRgb9e5(const Core::float3 value) {
+    constexpr float largest = 65408.0f;
+    const float red = std::clamp(value.x, 0.0f, largest);
+    const float green = std::clamp(value.y, 0.0f, largest);
+    const float blue = std::clamp(value.z, 0.0f, largest);
+    const float peak = std::max({red, green, blue});
+    if (peak <= 0.0f)
+        return 0;
+    int exponent = std::max(-16, static_cast<int>(std::floor(std::log2(peak)))) + 16;
+    float scale = std::exp2(static_cast<float>(exponent - 24));
+    if (std::floor(peak / scale + 0.5f) >= 512.0f) {
+        ++exponent;
+        scale *= 2.0f;
+    }
+    const auto toMantissa = [scale](const float channel) { return static_cast<std::uint32_t>(std::floor(channel / scale + 0.5f)); };
+    return toMantissa(red) | toMantissa(green) << 9 | toMantissa(blue) << 18 | static_cast<std::uint32_t>(exponent) << 27;
+}
+
+//! The emission-absorption model: the density absorbs and emits its linear colour, and nothing scatters. The coefficients are per scene unit.
+Scene::Volume toVolume(const DiffRenderer::Methods::TrainedVolume& trained, const float sceneScale) {
+    const float perSceneUnit = 1.0f / sceneScale;
+    Scene::Volume volume{.kind = Scene::VolumeKind::Grid,
+                         .bounds = {{trained.lower.x, trained.lower.y, trained.lower.z}, {trained.upper.x, trained.upper.y, trained.upper.z}},
+                         .absorption = {perSceneUnit, perSceneUnit, perSceneUnit},
+                         .scattering = {},
+                         .resolution = {trained.resolution[0], trained.resolution[1], trained.resolution[2]}};
+    volume.density.resize(trained.densities.size());
+    volume.emissionGrid.resize(trained.densities.size());
+    for (std::size_t cell = 0; cell < trained.densities.size(); ++cell) {
+        const float density = trained.densities[cell];
+        const float* color = trained.colors.data() + cell * 3;
+        volume.density[cell] = Core::toHalf(density).bits;
+        const float emission = density * perSceneUnit;
+        volume.emissionGrid[cell] = packRgb9e5({emission * toLinear(color[0]), emission * toLinear(color[1]), emission * toLinear(color[2])});
+    }
+    return volume;
 }
 
 }
@@ -237,7 +282,7 @@ void Trainer::fail(std::string message) {
 std::expected<DiffRenderer::Scenes::Dataset, std::string> Trainer::loadFolder(const std::stop_token& token, const std::filesystem::path& folder) {
     if (detectDataset(folder) == DatasetKind::Synthetic) {
         setStage(Stage::Loading, "Loading the renders", 0.0f);
-        return DiffRenderer::Scenes::loadNerfSynthetic(folder.filename().string(), folder, {});
+        return DiffRenderer::Scenes::loadSyntheticFolder(folder, {});
     }
     std::expected<ColmapDataset, Core::Error> colmap =
         runColmap(folder, token, [this](const ColmapProgress& progress) { setStage(Stage::Colmap, progress.stage, progress.fraction); });
@@ -257,9 +302,12 @@ bool Trainer::load(const std::stop_token token, const std::filesystem::path& pho
         fail("The dataset has no training views");
         return false;
     }
-    loaded->id = "photos";
-    loaded->name = photos.filename().string();
-    loaded->kind = detectDataset(photos) == DatasetKind::Synthetic ? DiffRenderer::Scenes::Kind::Object : DiffRenderer::Scenes::Kind::Scene;
+    const bool synthetic = detectDataset(photos) == DatasetKind::Synthetic;
+    if (!synthetic) {
+        loaded->id = "photos";
+        loaded->name = photos.filename().string();
+        loaded->kind = DiffRenderer::Scenes::Kind::Scene;
+    }
     auto opened = std::make_unique<DiffRenderer::Scenes::Dataset>(std::move(*loaded));
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -277,10 +325,13 @@ bool Trainer::load(const std::stop_token token, const std::filesystem::path& pho
         fail(created.error().message);
         return false;
     }
+    const Alignment aligned(*opened, synthetic ? DatasetFrame::Blender : DatasetFrame::FittedToCameras);
     std::lock_guard lock(mutex);
     dataset = std::move(opened);
+    alignment = aligned;
     status.stage = Stage::Ready;
-    status.message = std::format("{} photographs, {} for the test", dataset->train.size() + dataset->test.size(), dataset->test.size());
+    status.message = std::format("{} train, {} validation, {} test views, {} start points", dataset->train.size(), dataset->validation.size(),
+                                 dataset->test.size(), dataset->points.positions.size());
     status.progress = 1.0f;
     return true;
 }
@@ -298,14 +349,14 @@ bool Trainer::openMethod(const std::string& id, const int iterations) {
         status.iterations = iterations;
         status.loss = 0.0;
         status.psnr = 0.0;
+        status.finalPsnr = false;
         status.primitives = 0;
-        status.hasResult = false;
-        status.resultIsMesh = false;
+        status.result = DiffRenderer::Methods::Result::None;
         status.training = wantTraining;
     }
     if (!method || !method->supports(dataset->kind)) {
         method = nullptr;
-        setStage(Stage::Ready, std::format("The method {} does not train on photographs", id), 1.0f);
+        setStage(Stage::Ready, std::format("The method {} does not train on this dataset", id), 1.0f);
         return false;
     }
     DiffRenderer::Methods::Settings settings;
@@ -316,18 +367,9 @@ bool Trainer::openMethod(const std::string& id, const int iterations) {
         setStage(Stage::Ready, std::format("The method {} does not open: {}", id, opened.error().message), 1.0f);
         return false;
     }
-    const std::expected<std::optional<DiffRenderer::Methods::TrainedGaussians>, NoorRHI::Error> initial = method->readGaussians();
-    if (!initial)
-        setStage(Stage::Ready, std::format("The Gaussians do not read back: {}", initial.error().message), 1.0f);
-    bool hasMesh = false;
-    if (initial && !*initial) {
-        const std::expected<std::optional<DiffRenderer::Methods::TrainedMesh>, NoorRHI::Error> mesh = method->readMesh();
-        hasMesh = mesh && mesh->has_value();
-    }
     std::lock_guard lock(mutex);
     status.primitives = method->getStatistics().primitives;
-    status.hasResult = (initial && initial->has_value()) || hasMesh;
-    status.resultIsMesh = hasMesh;
+    status.result = method->getDescription().result;
     return true;
 }
 
@@ -346,14 +388,14 @@ bool Trainer::step(const int iterations) {
         setStage(Stage::Ready, std::format("The training failed at iteration {}: {}", iteration, stepped.error().message), 1.0f);
         method = nullptr;
         std::lock_guard lock(mutex);
-        status.hasResult = false;
+        status.result = DiffRenderer::Methods::Result::None;
         return false;
     }
     ++iteration;
     const double milliseconds = getMilliseconds(start);
     const bool last = iteration >= iterations;
     if (last || iteration % evaluateEvery == 0)
-        evaluate();
+        evaluate(last);
     std::lock_guard lock(mutex);
     status.iteration = iteration;
     status.loss = *stepped;
@@ -367,12 +409,14 @@ bool Trainer::step(const int iterations) {
     return true;
 }
 
-void Trainer::evaluate() {
+void Trainer::evaluate(const bool final) {
+    const std::span<const DiffRenderer::Scenes::View> views = final ? std::span<const DiffRenderer::Scenes::View>(dataset->test) : dataset->getEvaluationViews();
+    const std::size_t limit = final ? views.size() : evaluatedViews;
     double psnr = 0.0;
     std::size_t count = 0;
-    const std::size_t stride = std::max<std::size_t>(dataset->test.size() / evaluatedViews, 1);
-    for (std::size_t index = 0; index < dataset->test.size() && count < evaluatedViews; index += stride) {
-        const DiffRenderer::Scenes::View& view = dataset->test[index];
+    const std::size_t stride = std::max<std::size_t>(views.size() / limit, 1);
+    for (std::size_t index = 0; index < views.size() && count < limit; index += stride) {
+        const DiffRenderer::Scenes::View& view = views[index];
         DiffRenderer::Core::Image image(view.camera.width, view.camera.height);
         if (!method->render(view.camera, image))
             return;
@@ -384,30 +428,46 @@ void Trainer::evaluate() {
         return;
     std::lock_guard lock(mutex);
     status.psnr = psnr / static_cast<double>(count);
+    status.finalPsnr = final;
+}
+
+std::expected<std::optional<TrainerResult>, NoorRHI::Error> Trainer::convertResult() {
+    using DiffRenderer::Methods::Result;
+    switch (method->getDescription().result) {
+    case Result::Gaussians: {
+        std::expected<std::optional<DiffRenderer::Methods::TrainedGaussians>, NoorRHI::Error> trained = method->readGaussians();
+        if (!trained || !*trained)
+            return std::unexpected(trained ? NoorRHI::Error{.message = "the method has no Gaussians"} : std::move(trained.error()));
+        return TrainerResult{toCloud(**trained), iteration};
+    }
+    case Result::Mesh: {
+        std::expected<std::optional<DiffRenderer::Methods::TrainedMesh>, NoorRHI::Error> trained = method->readMesh();
+        if (!trained || !*trained)
+            return std::unexpected(trained ? NoorRHI::Error{.message = "the method has no mesh"} : std::move(trained.error()));
+        return TrainerResult{toMesh(**trained), iteration};
+    }
+    case Result::Volume: {
+        std::expected<std::optional<DiffRenderer::Methods::TrainedVolume>, NoorRHI::Error> trained = method->readVolume();
+        if (!trained || !*trained)
+            return std::unexpected(trained ? NoorRHI::Error{.message = "the method has no volume"} : std::move(trained.error()));
+        return TrainerResult{toVolume(**trained, alignment.getScale()), iteration};
+    }
+    case Result::None:
+        break;
+    }
+    return std::nullopt;
 }
 
 void Trainer::readResult() {
-    std::expected<std::optional<DiffRenderer::Methods::TrainedGaussians>, NoorRHI::Error> trained;
-    std::expected<std::optional<DiffRenderer::Methods::TrainedMesh>, NoorRHI::Error> mesh;
-    if (method && iteration > 0) {
-        trained = method->readGaussians();
-        if (trained && !*trained)
-            mesh = method->readMesh();
-    }
-    const bool read = trained && mesh;
-    if (!read)
-        setStage(Stage::Ready, std::format("The result does not read back: {}", (trained ? mesh.error() : trained.error()).message), 1.0f);
-    std::optional<TrainerResult> converted;
-    if (read && *trained)
-        converted = TrainerResult{toCloud(**trained), iteration};
-    else if (read && *mesh)
-        converted = TrainerResult{toMesh(**mesh), iteration};
+    std::expected<std::optional<TrainerResult>, NoorRHI::Error> converted = std::optional<TrainerResult>();
+    if (method && iteration > 0)
+        converted = convertResult();
+    if (!converted)
+        setStage(Stage::Ready, std::format("The result does not read back: {}", converted.error().message), 1.0f);
     std::lock_guard lock(mutex);
     status.readingResult = false;
-    if (!read)
-        status.hasResult = false;
-    if (converted)
-        result = std::move(converted);
+    if (converted && *converted)
+        result = std::move(*converted);
 }
 
 bool Trainer::render(const DiffRenderer::Scenes::Camera& requested) {

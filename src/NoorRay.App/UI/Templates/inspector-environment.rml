@@ -11,7 +11,6 @@
         <div class="attr-row"><p class="attr-label">Strength</p><div class="attr-control"><div class="input num" step="0.1" min="0" speed="0.01"><input class="input-field" type="text" data-value="environment.strength" data-event-change="environmentApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
         <div class="attr-row"><p class="attr-label">Rotation</p><div class="attr-control"><div class="input num" step="1" speed="0.5"><input class="input-field" type="text" data-value="environment.rotation" data-event-change="environmentApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div><span class="num-unit">°</span></div></div>
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="environment.visibleToCamera" data-event-change="environmentApply()">Visible to camera</switch></div>
-        <div class="attr-row"><p class="attr-label"></p><p class="attr-note small text-muted">When hidden, the background is black; the environment still lights the scene and shows in reflections.</p></div>
     </div>
 </body>
 </template>

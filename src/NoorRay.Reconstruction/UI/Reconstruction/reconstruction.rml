@@ -20,19 +20,16 @@
         <div class="float-body recon-body">
             <div class="recon-column">
                 <p class="recon-section">Datasets</p>
-                <div class="attr-row"><p class="attr-label">Folder</p><div class="attr-control recon-folder"><p class="recon-root clip">{{ recon.datasetsRoot }}</p><button class="button" data-event-click="reconDatasetsRoot()"><span>Change…</span></button><button class="button" data-event-click="reconRescan()"><span>Rescan</span></button></div></div>
+                <div class="attr-row"><p class="attr-label">Folder</p><div class="attr-control recon-folder"><div class="input recon-path"><input class="input-field" type="text" data-value="recon.datasetsRoot"/></div><button class="button" data-event-click="reconDatasetsRoot()"><span>Browse…</span></button><button class="button" data-event-click="reconRescan()"><span>Scan</span></button></div></div>
                 <div class="recon-datasets">
                     <button class="recon-dataset" data-for="row, i : recon.datasets" data-class-on="row.folder == recon.folder" data-class-disabled="recon.busy" data-event-click="reconDataset(i)">
                         <span class="recon-dataset-name">{{ row.group != '' ? row.group + ' / ' : '' }}{{ row.name }}</span>
                         <span class="recon-dataset-kind">{{ row.kind }}</span>
                     </button>
-                    <p class="attr-note" data-if="recon.datasets.size == 0">This folder has no datasets: a dataset is a folder with photographs, with sparse/0, or with transforms_train.json, directly in it or one folder below.</p>
+                    <p class="attr-note" data-if="recon.datasets.size == 0">No datasets in this folder.</p>
                 </div>
 
-                <p class="recon-section">Other folder</p>
-                <div class="attr-row"><p class="attr-label">Path</p><div class="attr-control recon-folder"><div class="input recon-path"><input class="input-field" type="text" data-value="recon.folder"/></div><button class="button" data-event-click="reconOpen()"><span>Browse…</span></button></div></div>
-                <div class="attr-row"><p class="attr-label"></p><div class="attr-control"><button class="button primary" data-class-disabled="recon.folder == ''" data-event-click="reconLoad()"><span>Load</span></button></div></div>
-                <div class="attr-row"><p class="attr-label"></p><p class="attr-note">COLMAP finds the camera poses of plain photographs first; a folder with sparse/0 or an earlier colmap/ result skips it.</p></div>
+
                 <div class="attr-row"><p class="attr-label">State</p><div class="attr-control"><p class="recon-state" data-class-failed="recon.failed">{{ recon.stage }}{{ recon.busy ? '  ' + recon.progress + ' %' : '' }}</p></div></div>
                 <div class="attr-row" data-if="recon.message != ''"><p class="attr-label"></p><p class="attr-note">{{ recon.message }}</p></div>
                 <div class="recon-bar" data-if="recon.busy"><div class="recon-bar-fill" data-style-width="recon.progress + '%'"></div></div>
@@ -50,7 +47,6 @@
                     <div class="num recon-count" step="500" min="100" max="100000" speed="10" integer><input class="input-field" type="text" data-value="recon.iterations"/><div class="num-spin"><div class="num-up"></div><div class="num-down"></div></div></div>
                     <div class="slider recon-slider" min="1000" max="30000"><div class="slider-fill" data-style-width="(recon.iterations &lt; 1000 ? 0 : (recon.iterations &gt; 30000 ? 30000 : recon.iterations) - 1000) / 29000 * 100 + '%'"></div></div>
                 </div></div>
-                <div class="attr-row"><p class="attr-label"></p><p class="attr-note">A new count applies when the training starts again.</p></div>
 
                 <div class="recon-actions">
                     <button class="button primary wide" data-if="!recon.training" data-class-disabled="!recon.ready" data-event-click="reconTrain()"><span>{{ recon.trained ? 'Continue' : 'Train' }}</span></button>
@@ -61,7 +57,7 @@
                 <div class="recon-stats">
                     <div class="meta-item"><p class="meta-label">Iteration</p><p class="meta-value">{{ recon.iteration }}</p></div>
                     <div class="meta-item"><p class="meta-label">Loss</p><p class="meta-value">{{ recon.loss }}</p></div>
-                    <div class="meta-item"><p class="meta-label">Test PSNR</p><p class="meta-value">{{ recon.psnr }}</p></div>
+                    <div class="meta-item"><p class="meta-label">PSNR</p><p class="meta-value">{{ recon.psnr }}</p></div>
                     <div class="meta-item"><p class="meta-label">Speed</p><p class="meta-value">{{ recon.speed }}</p></div>
                     <div class="meta-item"><p class="meta-label">Primitives</p><p class="meta-value">{{ recon.primitives }}</p></div>
                 </div>
@@ -69,17 +65,15 @@
                 <div class="recon-chart">
                     <div class="recon-chart-head"><span>Loss</span><span class="ml-auto">Smoothing</span><input type="range" min="0" max="0.99" step="0.01" data-value="recon.smoothing"/><span class="recon-chart-number">{{ recon.smoothing | format(2) }}</span></div>
                     <line-chart id="recon-loss" scale="log" data-attr-smoothing="recon.smoothing"/>
-                    <p class="recon-chart-empty" data-if="!recon.hasHistory">The loss shows here while the method trains.</p>
-                    <div class="recon-chart-head" data-style-display="recon.hasPsnr ? 'flex' : 'none'"><span>Test PSNR in dB</span></div>
+                                        <div class="recon-chart-head" data-style-display="recon.hasPsnr ? 'flex' : 'none'"><span>PSNR in dB</span></div>
                     <line-chart id="recon-psnr" data-style-display="recon.hasPsnr ? 'block' : 'none'"/>
                 </div>
 
                 <p class="recon-section">Scene</p>
-                <div class="attr-row"><p class="attr-label">{{ recon.resultIsMesh ? 'Mesh' : 'Gaussians' }}</p><div class="attr-control recon-views">
+                <div class="attr-row"><p class="attr-label">{{ recon.resultName }}</p><div class="attr-control recon-views">
                     <button class="button" data-class-disabled="!recon.trained || !recon.hasResult || recon.adding" data-event-click="reconAdd()"><span>{{ recon.added ? 'Update in scene' : 'Add to scene' }}</span></button>
                     <label class="toggle" data-if="recon.added"><input type="checkbox" data-checked="recon.live" data-event-change="reconLive()"/><span class="toggle-knob"></span><span>Live</span></label>
                 </div></div>
-                <div class="attr-row"><p class="attr-label"></p><p class="attr-note">The path tracer renders the result with the meshes, lights and volumes of the scene. Live updates it while the method trains.</p></div>
 
                 <p class="recon-section">Viewport</p>
                 <div class="attr-row"><p class="attr-label">Photograph</p><div class="attr-control recon-views">
@@ -87,7 +81,6 @@
                     <p class="recon-view">{{ recon.viewCount > 0 ? (recon.view + 1) + ' / ' + recon.viewCount : '–' }}</p>
                     <button class="button" data-class-disabled="recon.viewCount == 0" data-event-click="reconView(1)"><span>›</span></button>
                 </div></div>
-                <div class="attr-row"><p class="attr-label"></p><p class="attr-note">Moves the viewport camera to a training photograph. The viewport shows the method's own render; orbit, pan and fly as usual.</p></div>
                 <div class="attr-row"><p class="attr-label"></p><div class="attr-control"><button class="button" data-class-primary="recon.previewing" data-class-disabled="!recon.ready" data-event-click="reconPathTracer()"><span>{{ recon.previewing ? 'Back to scene' : 'Show training preview' }}</span></button></div></div>
             </div>
         </div>

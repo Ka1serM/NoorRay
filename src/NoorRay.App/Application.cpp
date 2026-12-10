@@ -58,7 +58,7 @@ std::expected<void, RmlKit::Core::Error> Application::startup() {
         return RmlKit::Core::fail("gpu", opened.error().message);
     if (auto opened = materialPreviews.open(); !opened)
         return RmlKit::Core::fail("gpu", opened.error().message);
-    inspector.showEnvironment();
+    scene.openDefaultScene();
     getRouter().open();
     getRouter().show("editor");
     if (app.materialEditorOpen)

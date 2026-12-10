@@ -237,7 +237,8 @@ void InspectorController::showEnvironment() {
     shown.color = hexOf(environment.color);
     shown.strength = environment.strength;
     shown.rotation = environment.rotation * degrees;
-    shown.visibleToCamera = environment.visibleToCamera;
+    shown.filmTransparent = !environment.opaque;
+    shown.visibleToCamera = environment.visibleToCamera || shown.filmTransparent;
     model.dirty("environment");
 }
 
@@ -321,7 +322,8 @@ void InspectorController::onApplyEnvironment(Rml::Event& event) {
     const EnvironmentModel& shown = app.environment;
     environment.strength = std::max<float>(shown.strength, 0.0f);
     environment.rotation = shown.rotation / degrees;
-    environment.visibleToCamera = shown.visibleToCamera;
+    environment.opaque = !shown.filmTransparent;
+    environment.visibleToCamera = shown.visibleToCamera && environment.opaque;
     storeEnvironment(environment);
     viewports.invalidate();
     model.dirty("environment");

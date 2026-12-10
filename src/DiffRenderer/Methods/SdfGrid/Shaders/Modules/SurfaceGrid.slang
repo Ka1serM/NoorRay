@@ -5,8 +5,7 @@
 typealias Arguments = SurfaceRendering::Arguments;
 typealias Grid = SurfaceRendering::Grid;
 
-static const uint shCoefficients = SurfaceRendering::shCoefficients;
-static const uint colourChannels = SurfaceRendering::colourChannels;
+static const uint materialChannels = SurfaceRendering::materialChannels;
 static const float pi = 3.14159265358979;
 
 struct Random {
@@ -27,6 +26,12 @@ struct Random {
         state = hash(state);
         return float(state >> 8) * (1.0 / 16777216.0);
     }
+
+    [mutating]
+    float2 next2() {
+        const float first = next();
+        return float2(first, next());
+    }
 }
 
 struct Cell {
@@ -40,18 +45,32 @@ struct Cell {
     }
 
     float getWeight(uint corner) {
-        const float3 bits = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
-        const float3 weights = lerp(1.0 - fraction, fraction, bits);
-        return weights.x * weights.y * weights.z;
+        return getCornerWeight(corner, fraction);
     }
+}
 
-    //! The derivatives of getWeight along x, y and z, in grid units.
-    float3 getSlope(uint corner) {
-        const float3 bits = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
-        const float3 weights = lerp(1.0 - fraction, fraction, bits);
-        const float3 signs = bits * 2.0 - 1.0;
-        return signs * float3(weights.y * weights.z, weights.x * weights.z, weights.x * weights.y);
-    }
+[Differentiable]
+float getCornerWeight(no_diff uint corner, float3 fraction) {
+    const float3 bits = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
+    const float3 weights = bits * fraction + (1.0 - bits) * (1.0 - fraction);
+    return weights.x * weights.y * weights.z;
+}
+
+//! The derivatives of getCornerWeight along x, y and z, in grid units.
+[Differentiable]
+float3 getCornerSlope(no_diff uint corner, float3 fraction) {
+    const float3 bits = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
+    const float3 weights = bits * fraction + (1.0 - bits) * (1.0 - fraction);
+    const float3 signs = bits * 2.0 - 1.0;
+    return signs * float3(weights.y * weights.z, weights.x * weights.z, weights.x * weights.y);
+}
+
+float3 getUpperBound(Grid grid) {
+    return grid.origin.xyz + float3(grid.size.xyz - 1) * grid.origin.w;
+}
+
+bool isInside(Grid grid, float3 position) {
+    return all(position > grid.origin.xyz) && all(position < getUpperBound(grid));
 }
 
 Cell getCell(Grid grid, float3 position) {
@@ -78,6 +97,12 @@ bool isNode(Grid grid, int3 node) {
     return all(node >= 0) && all(node < int3(grid.size.xyz));
 }
 
+int3 getNeighbourOffset(uint neighbour) {
+    int3 offset = int3(0);
+    offset[neighbour / 2] = (neighbour & 1) != 0 ? 1 : -1;
+    return offset;
+}
+
 float sampleScalar(Ptr<float> values, Cell cell) {
     float value = 0.0;
     [ForceUnroll]
@@ -90,7 +115,7 @@ float3 sampleSlope(Ptr<float> values, Cell cell, float voxel) {
     float3 slope = float3(0.0);
     [ForceUnroll]
     for (uint corner = 0; corner < 8; ++corner)
-        slope += cell.getSlope(corner) * values[cell.getCorner(corner)];
+        slope += getCornerSlope(corner, cell.fraction) * values[cell.getCorner(corner)];
     return slope / voxel;
 }
 
@@ -98,8 +123,9 @@ float sampleSdf(Arguments arguments, float3 position) {
     return sampleScalar(arguments.sdf, getCell(arguments.grid, position));
 }
 
-float3 sampleSdfSlope(Arguments arguments, float3 position) {
-    return sampleSlope(arguments.sdf, getCell(arguments.grid, position), arguments.grid.origin.w);
+//! The directional derivative of the SDF along the unit direction, with the gradient normalized as in the code of Wang et al. 2024.
+float getDirectionalSlope(Arguments arguments, Cell cell, float3 direction) {
+    return dot(normalize(sampleSlope(arguments.sdf, cell, arguments.grid.origin.w)), direction);
 }
 
 void addScalarGradient(AtomicPtr<float> gradients, Cell cell, float gradient) {
@@ -110,63 +136,121 @@ void addScalarGradient(AtomicPtr<float> gradients, Cell cell, float gradient) {
         atomicAdd(gradients + cell.getCorner(corner), cell.getWeight(corner) * gradient);
 }
 
-void getShBasis(float3 direction, uint active, out float basis[shCoefficients]) {
-    const float x = direction.x;
-    const float y = direction.y;
-    const float z = direction.z;
-    basis[0] = 0.28209479177387814;
-    basis[1] = -0.4886025119029199 * y;
-    basis[2] = 0.4886025119029199 * z;
-    basis[3] = -0.4886025119029199 * x;
-    basis[4] = 1.0925484305920792 * x * y;
-    basis[5] = -1.0925484305920792 * y * z;
-    basis[6] = 0.31539156525252005 * (2.0 * z * z - x * x - y * y);
-    basis[7] = -1.0925484305920792 * x * z;
-    basis[8] = 0.5462742152960396 * (x * x - y * y);
-    for (uint coefficient = active; coefficient < shCoefficients; ++coefficient)
-        basis[coefficient] = 0.0;
+struct Material : IDifferentiable {
+    float3 albedo;
+    float roughness;
+    float metallic;
 }
 
-float3 sigmoid(float3 value) {
-    return 1.0 / (1.0 + exp(-value));
+//! The SDF and the material at the eight corners of one cell, as the differentiable inputs of the shading.
+struct CellValues : IDifferentiable {
+    float sdf[8];
+    float3 albedo[8];
+    float roughness[8];
+    float metallic[8];
 }
 
-float3 getCornerLogits(Arguments arguments, uint node, float basis[shCoefficients]) {
-    const Ptr<float> values = arguments.colour + node * colourChannels;
-    float3 logits = float3(0.0);
-    for (uint coefficient = 0; coefficient < arguments.activeCoefficients; ++coefficient)
-        logits += basis[coefficient] * float3(values[coefficient * 3], values[coefficient * 3 + 1], values[coefficient * 3 + 2]);
-    return logits;
+CellValues loadCell(Arguments arguments, Cell cell) {
+    CellValues values;
+    [ForceUnroll]
+    for (uint corner = 0; corner < 8; ++corner) {
+        const uint node = cell.getCorner(corner);
+        const Ptr<float> material = arguments.material + node * materialChannels;
+        values.sdf[corner] = arguments.sdf[node];
+        values.albedo[corner] = float3(material[0], material[1], material[2]);
+        values.roughness[corner] = material[3];
+        values.metallic[corner] = material[4];
+    }
+    return values;
 }
 
-float3 getColourLogits(Arguments arguments, Cell cell, float basis[shCoefficients]) {
-    float3 logits = float3(0.0);
+[Differentiable]
+float interpolateSdf(CellValues values, float3 fraction) {
+    float value = 0.0;
     [ForceUnroll]
     for (uint corner = 0; corner < 8; ++corner)
-        logits += cell.getWeight(corner) * getCornerLogits(arguments, cell.getCorner(corner), basis);
-    return logits;
+        value += getCornerWeight(corner, fraction) * values.sdf[corner];
+    return value;
 }
 
-//! The derivative of the colour logits along the direction, in world units.
-float3 getColourLogitSlope(Arguments arguments, Cell cell, float basis[shCoefficients], float3 direction) {
+[Differentiable]
+float3 interpolateSdfSlope(CellValues values, float3 fraction, no_diff float voxel) {
     float3 slope = float3(0.0);
     [ForceUnroll]
     for (uint corner = 0; corner < 8; ++corner)
-        slope += dot(cell.getSlope(corner), direction) * getCornerLogits(arguments, cell.getCorner(corner), basis);
-    return slope / arguments.grid.origin.w;
+        slope += getCornerSlope(corner, fraction) * values.sdf[corner];
+    return slope / voxel;
 }
 
-void addColourGradient(Arguments arguments, Cell cell, float basis[shCoefficients], float3 logitGradient) {
+[Differentiable]
+Material interpolateMaterial(CellValues values, float3 fraction) {
+    Material material;
+    material.albedo = float3(0.0);
+    material.roughness = 0.0;
+    material.metallic = 0.0;
     [ForceUnroll]
     for (uint corner = 0; corner < 8; ++corner) {
-        const float3 gradient = cell.getWeight(corner) * logitGradient;
-        const AtomicPtr<float> gradients = arguments.colourGradient + cell.getCorner(corner) * colourChannels;
-        for (uint coefficient = 0; coefficient < arguments.activeCoefficients; ++coefficient) {
-            atomicAdd(gradients + coefficient * 3, basis[coefficient] * gradient.x);
-            atomicAdd(gradients + coefficient * 3 + 1, basis[coefficient] * gradient.y);
-            atomicAdd(gradients + coefficient * 3 + 2, basis[coefficient] * gradient.z);
+        const float weight = getCornerWeight(corner, fraction);
+        material.albedo += weight * values.albedo[corner];
+        material.roughness += weight * values.roughness[corner];
+        material.metallic += weight * values.metallic[corner];
+    }
+    return material;
+}
+
+Material sampleMaterial(Arguments arguments, Cell cell) {
+    return interpolateMaterial(loadCell(arguments, cell), cell.fraction);
+}
+
+float3 sampleNormal(Arguments arguments, Cell cell) {
+    return normalize(sampleSlope(arguments.sdf, cell, arguments.grid.origin.w));
+}
+
+//! Sums the gradients of the samples of one pixel that land in the same cell, so that each cell costs one set of atomics per run of samples.
+struct PendingCell {
+    static const uint emptyBase = 0xffffffffu;
+    Cell cell;
+    CellValues.Differential gradient;
+
+    __init() {
+        cell.base = emptyBase;
+        cell.rowStride = 0;
+        cell.sliceStride = 0;
+        cell.fraction = float3(0.0);
+        gradient = CellValues.dzero();
+    }
+
+    [mutating]
+    void add(Arguments arguments, Cell target, CellValues.Differential value) {
+        if (target.base == cell.base) {
+            gradient = CellValues.dadd(gradient, value);
+            return;
+        }
+        flush(arguments);
+        cell = target;
+        gradient = value;
+    }
+
+    void flush(Arguments arguments) {
+        if (cell.base == emptyBase)
+            return;
+        [ForceUnroll]
+        for (uint corner = 0; corner < 8; ++corner) {
+            const uint node = cell.getCorner(corner);
+            const AtomicPtr<float> material = arguments.materialGradient + node * materialChannels;
+            addFinite(arguments.sdfGradient + node, gradient.sdf[corner]);
+            addFinite(material, gradient.albedo[corner].x);
+            addFinite(material + 1, gradient.albedo[corner].y);
+            addFinite(material + 2, gradient.albedo[corner].z);
+            addFinite(material + 3, gradient.roughness[corner]);
+            addFinite(material + 4, gradient.metallic[corner]);
         }
     }
+}
+
+void addFinite(AtomicPtr<float> target, float value) {
+    if (value != 0.0 && isfinite(value))
+        atomicAdd(target, value);
 }
 
 float2 getEnvironmentCoordinate(Arguments arguments, float3 direction) {
@@ -181,44 +265,57 @@ uint getEnvironmentTexel(Arguments arguments, int2 texel) {
     return (y * arguments.environmentWidth + x) * 3;
 }
 
-float3 getEnvironmentLogits(Arguments arguments, float3 direction, out int2 base, out float2 fraction) {
-    const float2 coordinate = getEnvironmentCoordinate(arguments, direction);
-    base = int2(floor(coordinate));
-    fraction = coordinate - float2(base);
-    float3 logits = float3(0.0);
-    [ForceUnroll]
-    for (uint corner = 0; corner < 4; ++corner) {
-        const int2 offset = int2(int(corner & 1), int(corner >> 1));
-        const float2 weights = lerp(1.0 - fraction, fraction, float2(offset));
-        const uint texel = getEnvironmentTexel(arguments, base + offset);
-        logits += weights.x * weights.y * float3(arguments.environment[texel], arguments.environment[texel + 1], arguments.environment[texel + 2]);
+float3 loadEnvironment(Arguments arguments, uint texel) {
+    return float3(arguments.environment[texel], arguments.environment[texel + 1], arguments.environment[texel + 2]);
+}
+
+//! A bilinear lookup of the environment map with the texels that receive its gradient.
+struct EnvironmentLookup {
+    int2 base;
+    float2 fraction;
+    float3 radiance;
+
+    __init(Arguments arguments, float3 direction) {
+        const float2 coordinate = getEnvironmentCoordinate(arguments, direction);
+        base = int2(floor(coordinate));
+        fraction = coordinate - float2(base);
+        radiance = float3(0.0);
+        [ForceUnroll]
+        for (uint corner = 0; corner < 4; ++corner)
+            radiance += getWeight(corner) * loadEnvironment(arguments, getEnvironmentTexel(arguments, base + getOffset(corner)));
     }
-    return logits;
+
+    int2 getOffset(uint corner) {
+        return int2(int(corner & 1), int(corner >> 1));
+    }
+
+    float getWeight(uint corner) {
+        const float2 weights = lerp(1.0 - fraction, fraction, float2(getOffset(corner)));
+        return weights.x * weights.y;
+    }
+
+    void addGradient(Arguments arguments, float3 gradient) {
+        if (all(gradient == 0.0))
+            return;
+        [ForceUnroll]
+        for (uint corner = 0; corner < 4; ++corner) {
+            const uint texel = getEnvironmentTexel(arguments, base + getOffset(corner));
+            const float3 value = getWeight(corner) * gradient;
+            addFinite(arguments.environmentGradient + texel, value.x);
+            addFinite(arguments.environmentGradient + texel + 1, value.y);
+            addFinite(arguments.environmentGradient + texel + 2, value.z);
+        }
+    }
 }
 
 float3 getBackground(Arguments arguments, float3 direction) {
     if (arguments.background.w == 0.0)
         return arguments.background.xyz;
-    int2 base;
-    float2 fraction;
-    return sigmoid(getEnvironmentLogits(arguments, direction, base, fraction));
+    return EnvironmentLookup(arguments, direction).radiance;
 }
 
-void addBackgroundGradient(Arguments arguments, float3 direction, float3 colourGradient) {
+void addBackgroundGradient(Arguments arguments, float3 direction, float3 gradient) {
     if (arguments.background.w == 0.0)
         return;
-    int2 base;
-    float2 fraction;
-    const float3 colour = sigmoid(getEnvironmentLogits(arguments, direction, base, fraction));
-    const float3 logitGradient = colourGradient * colour * (1.0 - colour);
-    [ForceUnroll]
-    for (uint corner = 0; corner < 4; ++corner) {
-        const int2 offset = int2(int(corner & 1), int(corner >> 1));
-        const float2 weights = lerp(1.0 - fraction, fraction, float2(offset));
-        const uint texel = getEnvironmentTexel(arguments, base + offset);
-        const float3 gradient = weights.x * weights.y * logitGradient;
-        atomicAdd(arguments.environmentGradient + texel, gradient.x);
-        atomicAdd(arguments.environmentGradient + texel + 1, gradient.y);
-        atomicAdd(arguments.environmentGradient + texel + 2, gradient.z);
-    }
+    EnvironmentLookup(arguments, direction).addGradient(arguments, gradient);
 }

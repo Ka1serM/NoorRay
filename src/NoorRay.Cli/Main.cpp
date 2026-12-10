@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -13,6 +14,9 @@
 #include <string_view>
 #include <vector>
 
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
 #include <tinyexr.h>
 
 #include "NoorRHI/Commands/TimestampQuery.h"
@@ -70,7 +74,7 @@ struct Options {
     std::optional<FrameRange> frames;
 };
 
-constexpr std::string_view usage = "Usage: noorray <scene> <output.exr> [samples [width height]] [--reuse off|di|pt] [--gaussians off|emissive|scattering] "
+constexpr std::string_view usage = "Usage: noorray <scene> <output.exr|output.png> [samples [width height]] [--reuse off|di|pt] [--gaussians off|emissive|scattering] "
                                    "[--no-temporal] [--no-cache] [--timings | --profile] [--depth N] [--pool N] [--scale S] [--clamp C] [--exact-volumes]\n"
                                    "       [--frames N | --frames A-B] [--open-dlss-rr] [--open-dlss-rr-dump folder]\n"
                                    "       noorray --previews <scene> <folder>";
@@ -289,6 +293,36 @@ std::expected<void, Error> writeExr(const std::filesystem::path& path, const std
     return NoorRay::Core::fail(ErrorCode::Io, text);
 }
 
+std::uint8_t encodeSrgb(const float linear) {
+    const float clamped = std::clamp(linear, 0.0f, 1.0f);
+    const float encoded = clamped <= 0.0031308f ? clamped * 12.92f : 1.055f * std::pow(clamped, 1.0f / 2.4f) - 0.055f;
+    return static_cast<std::uint8_t>(std::lround(encoded * 255.0f));
+}
+
+//! The film holds premultiplied linear colour; a PNG holds straight sRGB colour, as Blender's Standard view writes it.
+std::expected<void, Error> writePng(const std::filesystem::path& path, const std::span<const NoorRHI::float4> pixels, const std::uint32_t width,
+                                    const std::uint32_t height) {
+    std::vector<std::uint8_t> rgba;
+    rgba.reserve(pixels.size() * 4);
+    for (const NoorRHI::float4& pixel : pixels) {
+        const float alpha = std::clamp(pixel.w, 0.0f, 1.0f);
+        const float scale = alpha > 0.0f ? 1.0f / alpha : 0.0f;
+        rgba.insert(rgba.end(), {encodeSrgb(pixel.x * scale), encodeSrgb(pixel.y * scale), encodeSrgb(pixel.z * scale),
+                                 static_cast<std::uint8_t>(std::lround(alpha * 255.0f))});
+    }
+    const int stride = static_cast<int>(width) * 4;
+    if (stbi_write_png(path.string().c_str(), static_cast<int>(width), static_cast<int>(height), 4, rgba.data(), stride) != 0)
+        return {};
+    return NoorRay::Core::fail(ErrorCode::Io, std::format("stbi_write_png failed for {}", path.string()));
+}
+
+std::expected<void, Error> writeImage(const std::filesystem::path& path, const std::span<const NoorRHI::float4> pixels, const std::uint32_t width,
+                                      const std::uint32_t height) {
+    if (path.extension() == ".png")
+        return writePng(path, pixels, width, height);
+    return writeExr(path, pixels, width, height);
+}
+
 std::expected<void, Error> openDevice(NoorRHI::Device& device) {
     std::expected<std::filesystem::path, Error> cache = NoorRay::Core::getCacheDirectory();
     if (!cache)
@@ -425,7 +459,7 @@ std::expected<void, Error> renderFrame(NoorRHI::Device& device, NoorRay::Session
     auto pixels = NoorRay::Core::check(readback.read());
     if (!pixels)
         return std::unexpected(pixels.error());
-    if (auto written = writeExr(path, *pixels, options.width, options.height); !written)
+    if (auto written = writeImage(path, *pixels, options.width, options.height); !written)
         return written;
     std::printf("%s\n", path.string().c_str());
     return {};

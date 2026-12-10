@@ -41,19 +41,26 @@ Methods::SurfaceMesh makeColoredSphere(const bool inverted) {
     return mesh;
 }
 
-//! kd and ks of the vertices in the nine values of each texel, with a flat normal map.
-std::vector<float> bakeMaterials(const Methods::SurfaceMesh& mesh, const Methods::TextureAtlas& atlas) {
+}
+
+//! kd with an opaque alpha and ks of the vertices in the values of each texel, with a flat normal map.
+std::vector<float> bakeMeshMaterials(const Methods::SurfaceMesh& mesh, const Methods::TextureAtlas& atlas) {
     const std::vector<float> kd = Methods::bakeVertexValues(mesh, atlas, mesh.colors);
     const std::vector<float> ks = Methods::bakeVertexValues(mesh, atlas, mesh.materials);
     std::vector<float> texels(atlas.getTexelCount() * MeshRasterizing::texelChannels);
-    for (std::size_t texel = 0; texel < atlas.getTexelCount(); ++texel)
+    for (std::size_t texel = 0; texel < atlas.getTexelCount(); ++texel) {
+        float* value = texels.data() + texel * MeshRasterizing::texelChannels;
         for (std::size_t channel = 0; channel < 3; ++channel) {
-            texels[texel * MeshRasterizing::texelChannels + channel] = kd[texel * 3 + channel];
-            texels[texel * MeshRasterizing::texelChannels + 3 + channel] = ks[texel * 3 + channel];
-            texels[texel * MeshRasterizing::texelChannels + 6 + channel] = channel == 2 ? 1.0f : 0.0f;
+            value[MeshRasterizing::kdOffset + channel] = kd[texel * 3 + channel];
+            value[MeshRasterizing::ksOffset + channel] = ks[texel * 3 + channel];
+            value[MeshRasterizing::normalOffset + channel] = channel == 2 ? 1.0f : 0.0f;
         }
+        value[MeshRasterizing::kdOffset + 3] = 1.0f;
+    }
     return texels;
 }
+
+namespace {
 
 double getMeanDifference(const Core::Image& a, const Core::Image& b) {
     double sum = 0.0;
@@ -69,7 +76,7 @@ Result testMeshTexture(Device& device) {
     std::expected<Methods::TextureAtlas, std::string> atlas = Methods::unwrapMesh(mesh, textureResolution);
     if (!atlas)
         return std::unexpected(atlas.error());
-    const std::vector<float> texels = bakeMaterials(mesh, *atlas);
+    const std::vector<float> texels = bakeMeshMaterials(mesh, *atlas);
     const Scenes::Camera camera = makeCamera();
     Methods::MeshRasterizer rasterizer;
     Methods::TrainableLight light;

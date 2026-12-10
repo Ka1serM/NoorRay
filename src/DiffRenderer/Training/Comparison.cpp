@@ -186,8 +186,9 @@ std::expected<void, Error> Comparison::evaluate(const bool final) {
             return created;
     Evaluation evaluation{result.getIterations(), result.trainSeconds, 0.0, 0.0};
     std::size_t count = 0;
-    for (std::size_t index = 0; index < dataset->test.size(); index += stride) {
-        const Scenes::View& view = dataset->test[index];
+    const std::span<const Scenes::View> views = final ? std::span<const Scenes::View>(dataset->test) : dataset->getEvaluationViews();
+    for (std::size_t index = 0; index < views.size(); index += stride) {
+        const Scenes::View& view = views[index];
         if (render.getWidth() != view.camera.width || render.getHeight() != view.camera.height)
             render = Core::Image(view.camera.width, view.camera.height);
         const Clock::time_point start = Clock::now();

@@ -42,7 +42,7 @@ std::expected<void, Error> DirectVolume::open(Device& target, const Scenes::Data
     dataset = &source;
     stepSize = source.volume->stepSize;
     std::size_t pixels = 0;
-    for (const auto* views : {&source.train, &source.test})
+    for (const auto* views : {&source.train, &source.validation, &source.test})
         for (const Scenes::View& view : *views)
             pixels = std::max(pixels, std::size_t{view.camera.width} * view.camera.height);
     for (std::expected<void, Error> opened :

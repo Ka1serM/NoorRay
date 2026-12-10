@@ -4,15 +4,19 @@ namespace NoorRay::App {
 
 void bind(Rml::DataModelConstructor& model, RenderSettingsModel& state) {
     auto fields = model.RegisterStruct<RenderSettingsModel>();
-    fields.RegisterMember("mode", &RenderSettingsModel::mode);
     fields.RegisterMember("motionDivisor", &RenderSettingsModel::motionDivisor);
     fields.RegisterMember("denoiser", &RenderSettingsModel::denoiser);
     fields.RegisterMember("openDlssRrBuilt", &RenderSettingsModel::openDlssRrBuilt);
     fields.RegisterMember("maxFrames", &RenderSettingsModel::maxFrames);
+    fields.RegisterMember("renderSamples", &RenderSettingsModel::renderSamples);
+    fields.RegisterMember("adaptiveSampling", &RenderSettingsModel::adaptiveSampling);
+    fields.RegisterMember("adaptiveThreshold", &RenderSettingsModel::adaptiveThreshold);
+    fields.RegisterMember("adaptiveMinSamples", &RenderSettingsModel::adaptiveMinSamples);
     fields.RegisterMember("lightTree", &RenderSettingsModel::lightTree);
     fields.RegisterMember("gaussianShading", &RenderSettingsModel::gaussianShading);
     fields.RegisterMember("gaussianTracingBuilt", &RenderSettingsModel::gaussianTracingBuilt);
     fields.RegisterMember("seed", &RenderSettingsModel::seed);
+    fields.RegisterMember("animatedSeed", &RenderSettingsModel::animatedSeed);
     fields.RegisterMember("temporal", &RenderSettingsModel::temporal);
     fields.RegisterMember("reuse", &RenderSettingsModel::reuse);
     fields.RegisterMember("radianceCache", &RenderSettingsModel::radianceCache);
@@ -28,6 +32,8 @@ void bind(Rml::DataModelConstructor& model, RenderSettingsModel& state) {
     fields.RegisterMember("filterGlossy", &RenderSettingsModel::filterGlossy);
     fields.RegisterMember("filmExposure", &RenderSettingsModel::filmExposure);
     fields.RegisterMember("pixelFilter", &RenderSettingsModel::pixelFilter);
+    fields.RegisterMember("viewTransform", &RenderSettingsModel::viewTransform);
+    fields.RegisterMember("viewExposure", &RenderSettingsModel::viewExposure);
     model.Bind("renderSettings", &state);
 }
 

@@ -45,6 +45,8 @@ struct ViewportEvents {
     std::function<void()> opened;
     //! A scene file with the render settings of the add-on opened; the render settings take them.
     std::function<void(const Render::RenderOptions&)> optionsOpened;
+    //! The final render settings that a saved scene keeps.
+    std::function<Render::RenderOptions()> finalOptions;
 };
 
 class ViewportElementInstancer;

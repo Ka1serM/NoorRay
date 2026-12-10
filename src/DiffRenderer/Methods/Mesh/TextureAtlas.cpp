@@ -142,7 +142,8 @@ std::expected<TextureAtlas, std::string> unwrapMesh(const SurfaceMesh& mesh, con
     const xatlas::Mesh& unwrapped = atlas->meshes[0];
     if (unwrapped.indexCount != mesh.triangles.size())
         return std::unexpected("the unwrapped mesh has other triangles than the mesh");
-    TextureAtlas result{.width = atlas->width, .height = atlas->height};
+    //! xatlas_uvmap of nvdiffrec stretches the charts over the full square texture, which gives a mip chain down to one texel.
+    TextureAtlas result{.width = resolution, .height = resolution};
     const float2 scale{1.0f / static_cast<float>(atlas->width), 1.0f / static_cast<float>(atlas->height)};
     result.uvs.reserve(unwrapped.vertexCount);
     for (const xatlas::Vertex& vertex : std::span(unwrapped.vertexArray, unwrapped.vertexCount))
@@ -170,7 +171,7 @@ std::vector<float> bakeVertexValues(const SurfaceMesh& mesh, const TextureAtlas&
 }
 
 std::expected<void, std::string> saveTexturedObj(const SurfaceMesh& mesh, const TextureAtlas& atlas, const std::span<const float> texels,
-                                                 const std::filesystem::path& path) {
+                                                 const std::span<const float> alphas, const std::filesystem::path& path) {
     const std::string stem = path.stem().string();
     std::filesystem::path materialPath = path;
     materialPath.replace_extension(".mtl");
@@ -184,8 +185,19 @@ std::expected<void, std::string> saveTexturedObj(const SurfaceMesh& mesh, const 
         if (std::expected<void, std::string> saved = Core::savePng(image, path.parent_path() / std::format("{}{}.png", stem, map.suffix)); !saved)
             return saved;
     }
+    if (!alphas.empty()) {
+        Core::Image image(atlas.width, atlas.height);
+        image.setEncoding(Core::Image::Encoding::Srgb);
+        const std::span<float> pixels = image.getPixels();
+        for (std::size_t texel = 0; texel < atlas.getTexelCount(); ++texel)
+            std::fill_n(pixels.begin() + static_cast<std::ptrdiff_t>(texel * 3), 3, alphas[texel]);
+        if (std::expected<void, std::string> saved = Core::savePng(image, path.parent_path() / std::format("{}_d.png", stem)); !saved)
+            return saved;
+    }
     std::ofstream material(materialPath);
     material << std::format("newmtl texture\nillum 4\nKd 1 1 1\nKs 0 0 0\nmap_Kd {0}_kd.png\nmap_Ks {0}_ks.png\nbump {0}_n.png\n", stem);
+    if (!alphas.empty())
+        material << std::format("map_d {}_d.png\n", stem);
     if (!material)
         return std::unexpected(std::format("{} is not fully written", materialPath.string()));
     std::ofstream stream(path);

@@ -16,6 +16,7 @@
 #include "NoorRay.App/UI/Controllers/RowIndex.h"
 #include "NoorRay.Reconstruction/Alignment.h"
 #include "NoorRay.Reconstruction/Datasets.h"
+#include "NoorRay.Reconstruction/Placement.h"
 #include "NoorRay.Reconstruction/Source.h"
 #include "NoorRay.Reconstruction/Trainer.h"
 #include "NoorRay.Reconstruction/TrainingChart.h"
@@ -48,14 +49,14 @@ struct DatasetRow {
 };
 
 struct Model {
-    Rml::String datasetsRoot = NOORRAY_DATASETS;
+    Rml::String datasetsRoot;
     std::vector<DatasetRow> datasets;
     Rml::String folder;
     Rml::String stage;
     Rml::String message;
     float progress = 0.0f;
     std::vector<MethodRow> methods;
-    Rml::String method = "3dgs";
+    Rml::String method = "faster-gs";
     int iterations = 30000;
     int iteration = 0;
     Rml::String loss;
@@ -72,7 +73,7 @@ struct Model {
     bool training = false;
     bool failed = false;
     bool hasResult = false;
-    bool resultIsMesh = false;
+    Rml::String resultName;
     bool added = false;
     bool adding = false;
     bool live = false;
@@ -97,6 +98,26 @@ Rml::String getStageName(const Stage stage) {
     return {};
 }
 
+Rml::String getResultName(const DiffRenderer::Methods::Result result) {
+    switch (result) {
+    case DiffRenderer::Methods::Result::Gaussians:
+        return "Gaussians";
+    case DiffRenderer::Methods::Result::Mesh:
+        return "Mesh";
+    case DiffRenderer::Methods::Result::Volume:
+        return "Volume";
+    case DiffRenderer::Methods::Result::None:
+        break;
+    }
+    return "Result";
+}
+
+bool canPlace(const DiffRenderer::Methods::Result result) {
+    if (result == DiffRenderer::Methods::Result::Gaussians)
+        return Gpu::GaussianAccelerationStructure::isAvailable();
+    return result != DiffRenderer::Methods::Result::None;
+}
+
 Rml::String formatCount(const std::size_t count) {
     if (count >= 1'000'000)
         return std::format("{:.2f} M", static_cast<double>(count) / 1e6);
@@ -119,6 +140,8 @@ public:
             if (method->getDescription().scene)
                 state.methods.push_back(
                     {Rml::String(method->getDescription().id), Rml::String(method->getDescription().name), Rml::String(method->getDescription().renderer)});
+        const std::filesystem::path saved = loadDatasetsRoot();
+        state.datasetsRoot = saved.empty() ? Rml::String(NOORRAY_DATASETS) : saved.string();
         scan();
     }
 
@@ -156,11 +179,11 @@ public:
         state.iteration = status.iteration;
         state.trained = status.iteration > 0;
         state.loss = status.iteration > 0 ? std::format("{:.4f}", status.loss) : "–";
-        state.psnr = status.psnr > 0.0 ? std::format("{:.2f} dB", status.psnr) : "–";
+        state.psnr = status.psnr > 0.0 ? std::format("{:.2f} dB {}", status.psnr, status.finalPsnr ? "test" : "validation") : "–";
         state.speed = status.stepMilliseconds > 0.0 ? std::format("{:.0f} it/s", 1000.0 / status.stepMilliseconds) : "–";
         state.primitives = status.primitives > 0 ? formatCount(status.primitives) : "–";
-        state.hasResult = status.hasResult && (status.resultIsMesh || Gpu::GaussianAccelerationStructure::isAvailable());
-        state.resultIsMesh = status.resultIsMesh;
+        state.hasResult = canPlace(status.result);
+        state.resultName = getResultName(status.result);
         updateChart(status);
         updateCloud(status);
         state.previewing = shown && viewing;
@@ -170,7 +193,7 @@ public:
         }
         if (window)
             window->getModel().dirty("recon");
-        return state.busy || status.training || trainer.getStatus().readingResult || isOutdated(status);
+        return state.busy || status.training || status.readingResult || isOutdated(status);
     }
 
     void close() override {
@@ -228,7 +251,7 @@ private:
                 fields.RegisterMember("training", &Model::training);
                 fields.RegisterMember("failed", &Model::failed);
                 fields.RegisterMember("hasResult", &Model::hasResult);
-                fields.RegisterMember("resultIsMesh", &Model::resultIsMesh);
+                fields.RegisterMember("resultName", &Model::resultName);
                 fields.RegisterMember("added", &Model::added);
                 fields.RegisterMember("adding", &Model::adding);
                 fields.RegisterMember("live", &Model::live);
@@ -241,8 +264,6 @@ private:
         model.on("reconDatasetsRoot", [this] { onDatasetsRoot(); });
         model.on("reconRescan", [this] { onRescan(); });
         model.on("reconDataset", [this](const int row) { onDataset(row); });
-        model.on("reconOpen", [this] { onOpen(); });
-        model.on("reconLoad", [this] { onLoad(); });
         model.on("reconMethod", [this](const int row) { onMethod(row); });
         model.on("reconTrain", [this] { onTrain(); });
         model.on("reconRestart", [this] { onRestart(); });
@@ -254,8 +275,12 @@ private:
 
     void scan() {
         state.datasets.clear();
-        for (const DatasetEntry& entry : scanDatasets(std::filesystem::path(state.datasetsRoot)))
+        const std::filesystem::path root(state.datasetsRoot);
+        for (const DatasetEntry& entry : scanDatasets(root))
             state.datasets.push_back({Rml::String(entry.group), Rml::String(entry.name), getDatasetKindName(entry.kind), entry.folder.string()});
+        std::error_code error;
+        if (std::filesystem::is_directory(root, error))
+            saveDatasetsRoot(root);
     }
 
     void openFolder(const std::filesystem::path& folder) {
@@ -264,8 +289,7 @@ private:
         previewCamera.reset();
         shown = false;
         reported = false;
-        cloud = {};
-        placedMesh = {};
+        placed = {};
         state.added = false;
         state.adding = false;
         state.live = false;
@@ -281,7 +305,7 @@ private:
         if (!dataset)
             return;
         shown = true;
-        alignment = Alignment(*dataset);
+        alignment = trainer.getAlignment();
         display->open(alignment, alignment.getCameraBounds(*dataset));
         state.viewCount = static_cast<int>(dataset->train.size());
         showPreview();
@@ -289,15 +313,14 @@ private:
     }
 
     bool isOutdated(const TrainerStatus& status) const {
-        return state.added && state.live && status.hasResult && status.iteration > 0 && status.iteration != cloudIteration;
+        return state.added && state.live && state.hasResult && status.iteration > 0 && status.iteration != cloudIteration;
     }
 
     //! The status is older than the cloud that it takes, so a request that the status no longer lists has its result here or has none.
     void updateCloud(const TrainerStatus& status) {
         const Scene::Scene& scene = host->getSession().getScene();
-        if (state.added && !scene.find(cloud) && !scene.find(placedMesh.node)) {
-            cloud = {};
-            placedMesh = {};
+        if (state.added && !scene.find(placed.node)) {
+            placed = {};
             state.added = false;
             state.live = false;
         }
@@ -305,7 +328,7 @@ private:
             place(std::move(*taken));
         else if (!status.readingResult)
             state.adding = false;
-        const std::chrono::seconds interval = status.resultIsMesh ? meshRefreshInterval : refreshInterval;
+        const std::chrono::seconds interval = status.result == DiffRenderer::Methods::Result::Gaussians ? refreshInterval : meshRefreshInterval;
         if (status.readingResult || !isOutdated(status) || std::chrono::steady_clock::now() - placedAt < interval)
             return;
         trainer.requestResult();
@@ -316,10 +339,7 @@ private:
             return;
         cloudIteration = taken.iteration;
         placedAt = std::chrono::steady_clock::now();
-        if (Scene::GaussianCloud* cloudResult = std::get_if<Scene::GaussianCloud>(&taken.object))
-            placeCloud(std::move(*cloudResult));
-        else
-            placeMesh(std::move(std::get<TrainerMesh>(taken.object)));
+        placeObject(std::move(taken));
         if (!state.adding)
             return;
         state.adding = false;
@@ -329,78 +349,27 @@ private:
         host->reportDone(source, std::format("Added the result to the scene after {} iterations", cloudIteration));
     }
 
-    //! The mesh, material and textures of a placed mesh, which a refresh replaces together.
-    struct PlacedMesh {
-        Scene::NodeHandle node;
-        Scene::InstanceHandle instance;
-        Scene::MeshHandle mesh;
-        Scene::MaterialHandle material;
-        std::vector<Scene::TextureHandle> textures;
-    };
-
-    void placeMesh(TrainerMesh taken) {
+    void placeObject(TrainerResult taken) {
         Scene::Scene& scene = host->getSession().getScene();
+        if (Scene::GaussianCloud* cloud = std::get_if<Scene::GaussianCloud>(&taken.object)) {
+            if (Scene::GaussianCloud* existing = scene.findForTraining(placed.cloud)) {
+                cloud->name = std::move(existing->name);
+                cloud->transform = existing->transform;
+                *existing = std::move(*cloud);
+                scene.markGaussiansChanged();
+                host->redraw();
+                return;
+            }
+        }
+        //! A refresh keeps the transform and the name that the user gave the placed node.
         Core::Transform transform = alignment.getDatasetToScene();
         std::string name = trainer.getDataset()->name;
-        if (const Scene::Node* existing = scene.find(placedMesh.node)) {
+        if (const Scene::Node* existing = scene.find(placed.node)) {
             transform = existing->localTransform;
             name = existing->name;
-            removeMesh();
+            removePlaced(scene, placed);
         }
-        Scene::Material material{.name = name};
-        material.baseColor = {1.0f, 1.0f, 1.0f};
-        material.roughness = taken.roughness;
-        material.metallic = taken.metallic;
-        if (taken.textures.empty()) {
-            material.useVertexColor = true;
-        } else {
-            for (Scene::Texture& texture : taken.textures) {
-                texture.name = std::format("{} {}", name, texture.name);
-                placedMesh.textures.push_back(scene.addTexture(std::move(texture)));
-            }
-            material.roughness = 1.0f;
-            material.metallic = 1.0f;
-            material.texture(Scene::TextureSlot::BaseColor) = Scene::MaterialTexture{.texture = placedMesh.textures[0]};
-            material.texture(Scene::TextureSlot::Roughness) = Scene::MaterialTexture{.texture = placedMesh.textures[1], .channel = 1};
-            material.texture(Scene::TextureSlot::Metallic) = Scene::MaterialTexture{.texture = placedMesh.textures[1], .channel = 2};
-            material.texture(Scene::TextureSlot::Normal) = Scene::MaterialTexture{.texture = placedMesh.textures[2]};
-        }
-        placedMesh.material = scene.addMaterial(std::move(material));
-        taken.mesh.name = name;
-        placedMesh.mesh = scene.addMesh(std::move(taken.mesh));
-        placedMesh.instance =
-            scene.addInstance({.transform = transform, .mesh = placedMesh.mesh, .flags = Scene::InstanceFlags::DoubleSided, .material = placedMesh.material});
-        placedMesh.node = scene.addNode({std::move(name), transform, {}, placedMesh.instance});
-        state.added = true;
-        host->sceneChanged();
-    }
-
-    void removeMesh() {
-        Scene::Scene& scene = host->getSession().getScene();
-        scene.remove(placedMesh.node);
-        scene.remove(placedMesh.mesh);
-        scene.remove(placedMesh.material);
-        for (const Scene::TextureHandle texture : placedMesh.textures)
-            scene.remove(texture);
-        placedMesh = {};
-    }
-
-    void placeCloud(Scene::GaussianCloud taken) {
-        Scene::Scene& scene = host->getSession().getScene();
-        if (Scene::GaussianCloud* existing = scene.findForTraining(cloud)) {
-            taken.name = std::move(existing->name);
-            taken.transform = existing->transform;
-            *existing = std::move(taken);
-            scene.markGaussiansChanged();
-            host->redraw();
-            return;
-        }
-        const Core::Transform transform = alignment.getDatasetToScene();
-        std::string name = trainer.getDataset()->name;
-        taken.name = name;
-        taken.transform = transform;
-        cloud = scene.addGaussianCloud(std::move(taken));
-        scene.addNode({std::move(name), transform, {}, cloud});
+        placed = Reconstruction::place(scene, std::move(taken), transform, std::move(name));
         state.added = true;
         host->sceneChanged();
     }
@@ -475,17 +444,6 @@ private:
         openFolder(std::filesystem::path(state.datasets[index].folder));
     }
 
-    void onOpen() {
-        RmlKit::UI::FileDialog::openFolder(window ? window->getNative() : host->getWindow(), RmlKit::UI::FolderKind::Export, state.folder,
-                                           [this](const std::filesystem::path& folder) { openFolder(folder); });
-    }
-
-    void onLoad() {
-        if (state.folder.empty())
-            return;
-        openFolder(std::filesystem::path(state.folder));
-    }
-
     void onMethod(const int row) {
         const std::size_t index = App::rowIndex(row, state.methods.size(), "reconMethod");
         state.method = state.methods[index].id;
@@ -539,8 +497,7 @@ private:
     Model state;
     Rml::ElementDocument* shownDocument = nullptr;
     TrainingHistory history;
-    Scene::GaussianCloudHandle cloud;
-    PlacedMesh placedMesh;
+    Placed placed;
     int cloudIteration = 0;
     std::chrono::steady_clock::time_point placedAt;
     bool shown = false;

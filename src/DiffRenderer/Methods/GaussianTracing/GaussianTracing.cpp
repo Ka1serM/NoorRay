@@ -23,6 +23,7 @@ const Description description{
     .scene = true,
     .object = true,
     .volume = true,
+    .result = Result::Gaussians,
 };
 
 constexpr std::uint32_t gradientStride = 59;
@@ -45,7 +46,7 @@ std::expected<void, Error> GaussianTracing::open(Device& target, const Scenes::D
     if (std::expected<void, Error> opened = model.open(target, dataset, chosen, SplattingVariant::Original); !opened)
         return opened;
     background = {srgbToLinear(dataset.background.x), srgbToLinear(dataset.background.y), srgbToLinear(dataset.background.z), 0.0f};
-    for (const auto* views : {&dataset.train, &dataset.test})
+    for (const auto* views : {&dataset.train, &dataset.validation, &dataset.test})
         for (const Scenes::View& view : *views)
             maxPixels = std::max(maxPixels, view.camera.width * view.camera.height);
     for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 4>{{{&clearGradients, &GaussianRays::clearGradients},

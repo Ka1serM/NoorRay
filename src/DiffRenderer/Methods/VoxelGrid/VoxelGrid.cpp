@@ -90,7 +90,7 @@ std::expected<void, Error> VoxelGrid::open(Device& target, const Scenes::Dataset
     for (std::size_t index = 0; index < configuration.stageCount; ++index)
         stageStarts[index] = static_cast<int>(std::lround(configuration.stages[index].start * chosen.iterations));
     std::size_t pixels = 0;
-    for (const auto* views : {&source.train, &source.test})
+    for (const auto* views : {&source.train, &source.validation, &source.test})
         for (const Scenes::View& view : *views)
             pixels = std::max(pixels, std::size_t{view.camera.width} * view.camera.height);
     const std::size_t bricks = getCube(maxResolution / GridLayout::brickWidth);

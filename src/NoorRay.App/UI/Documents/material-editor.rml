@@ -39,7 +39,6 @@
                             <p class="type-label small">Texture</p>
                             <div class="texture-row"><button class="button texture-pick" tooltip="Choose an image file" data-event-click="materialTexture(p)"><icon class="texture-icon" name="image"/><span class="clip">{{ parameter.texture == '' ? 'Load an image' : parameter.texture }}</span></button><icon-btn variant="secondary" class="texture-clear" icon="x" data-if="parameter.texture != ''" tooltip="Remove the texture" data-event-click="materialTextureClear(p)"/></div>
                             <div class="param-option" data-if="parameter.texture != '' &amp;&amp; parameter.components == 1 &amp;&amp; parameter.name != 'Normal' &amp;&amp; parameter.name != 'Coat Normal'"><p class="type-label small">Channel</p><select class="input" data-value="parameter.channel" data-event-change="materialTextureChannel(p)"><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option><option value="a">Alpha</option></select></div>
-                            <p class="texture-hint small text-muted" data-if="parameter.name == 'Normal' || parameter.name == 'Coat Normal'">A tangent-space normal map. The value is its strength.</p>
                             <p class="texture-hint small text-muted" data-if="parameter.name != 'Normal' &amp;&amp; parameter.name != 'Coat Normal'">The texture is multiplied by the {{ parameter.components == 3 ? 'colour' : 'value' }}.</p>
                         </div>
                     </div>

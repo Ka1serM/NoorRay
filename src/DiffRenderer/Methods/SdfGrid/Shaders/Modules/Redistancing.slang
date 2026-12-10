@@ -1,78 +1,99 @@
+#pragma once
+
 #include "SurfaceGrid.slang"
 
-float3 getNodeWorld(Grid grid, int3 node) {
-    return grid.origin.xyz + float3(node) * grid.origin.w;
-}
+//! The parallel fast sweeping of Detrixhe et al. 2013 as in rgl-epfl/fastsweep, which Wang et al. 2024 run after every step.
+static const float unknownDistance = 1e15;
 
-float loadNode(Arguments arguments, int3 node) {
-    return arguments.sdf[getNodeIndex(arguments.grid, clamp(node, int3(0), int3(arguments.grid.size.xyz) - 1))];
-}
-
-bool isInterface(Arguments arguments, int3 node, float value) {
-    [ForceUnroll]
-    for (uint neighbour = 0; neighbour < 6; ++neighbour) {
-        int3 offset = int3(0);
-        offset[neighbour / 2] = (neighbour & 1) != 0 ? 1 : -1;
-        if (isNode(arguments.grid, node + offset) && ((loadNode(arguments, node + offset) > 0.0) != (value > 0.0)))
-            return true;
-    }
-    return false;
-}
-
-//! A node next to a sign change seeds the closest point of the zero level set by one Newton step along the central-difference gradient.
-void seedNode(Arguments arguments, uint index) {
+//! As scikit-fmm: a node with a sign change to a neighbour takes the distance of the linear zero crossings along the axes and stays fixed.
+void initializeDistances(Arguments arguments, uint word) {
     const Grid grid = arguments.grid;
-    const int3 node = getNodePosition(grid, index);
-    const float value = arguments.sdf[index];
-    if (!isInterface(arguments, node, value)) {
-        arguments.nextSeeds[index] = float4(0.0);
+    uint bits = 0;
+    for (uint bit = 0; bit < 32; ++bit) {
+        const uint index = word * 32 + bit;
+        if (index >= grid.size.w)
+            break;
+        const float value = arguments.sdf[index];
+        const int3 node = getNodePosition(grid, index);
+        float3 crossings = float3(unknownDistance);
+        bool border = false;
+        [ForceUnroll]
+        for (uint neighbour = 0; neighbour < 6; ++neighbour) {
+            const int3 other = node + getNeighbourOffset(neighbour);
+            if (!isNode(grid, other))
+                continue;
+            const float otherValue = arguments.sdf[getNodeIndex(grid, other)];
+            if (value * otherValue >= 0.0)
+                continue;
+            border = true;
+            const uint axis = neighbour / 2;
+            crossings[axis] = min(crossings[axis], grid.origin.w * value / (value - otherValue));
+        }
+        float inverseSum = 0.0;
+        [ForceUnroll]
+        for (uint axis = 0; axis < 3; ++axis)
+            if (crossings[axis] < unknownDistance)
+                inverseSum += 1.0 / (crossings[axis] * crossings[axis]);
+        const bool zero = value == 0.0;
+        arguments.distances[index] = zero ? 0.0 : (border ? sqrt(1.0 / inverseSum) : unknownDistance);
+        if (zero || border)
+            bits |= 1u << bit;
+    }
+    arguments.frozen[word] = bits;
+}
+
+bool isFrozen(Arguments arguments, uint index) {
+    return ((arguments.frozen[index >> 5] >> (index & 31)) & 1) != 0;
+}
+
+float loadDistance(Arguments arguments, int3 node) {
+    return isNode(arguments.grid, node) ? arguments.distances[getNodeIndex(arguments.grid, node)] : unknownDistance;
+}
+
+//! The Godunov upwind solution of |grad d| = 1 from the smallest neighbour on each axis, solve_eikonal of fastsweep with equal spacing.
+float solveEikonal(float current, float3 neighbours, float spacing) {
+    float3 sorted = neighbours;
+    if (sorted.x > sorted.y)
+        sorted.xy = sorted.yx;
+    if (sorted.y > sorted.z)
+        sorted.yz = sorted.zy;
+    if (sorted.x > sorted.y)
+        sorted.xy = sorted.yx;
+    if (sorted.x >= unknownDistance)
+        return current;
+    float distance = sorted.x + spacing;
+    if (distance > sorted.y) {
+        const float difference = sorted.x - sorted.y;
+        distance = 0.5 * (sorted.x + sorted.y + sqrt(2.0 * spacing * spacing - difference * difference));
+        if (distance > sorted.z) {
+            const float sum = sorted.x + sorted.y + sorted.z;
+            const float squares = dot(sorted, sorted);
+            distance = (sum + sqrt(sum * sum - 3.0 * (squares - spacing * spacing))) / 3.0;
+        }
+    }
+    return min(current, distance);
+}
+
+//! One node of one diagonal x + y + z = level; the nodes of a diagonal only read the neighbouring diagonals, so they update in place in parallel.
+void sweepNode(Arguments arguments, uint index) {
+    const Grid grid = arguments.grid;
+    const int x = int(arguments.sweepRange.x + index % arguments.sweepRange.z);
+    const int y = int(arguments.sweepRange.y + index / arguments.sweepRange.z);
+    const int z = int(arguments.sweepLevel) - x - y;
+    if (z < 0 || z >= int(grid.size.z) || x >= int(grid.size.x) || y >= int(grid.size.y))
         return;
-    }
-    float3 slope;
+    const int3 swept = int3(x, y, z);
+    const int3 node = select(arguments.sweepFlip.xyz != 0, int3(grid.size.xyz) - 1 - swept, swept);
+    const uint nodeIndex = getNodeIndex(grid, node);
+    if (isFrozen(arguments, nodeIndex))
+        return;
+    float3 neighbours;
     [ForceUnroll]
-    for (uint axis = 0; axis < 3; ++axis) {
-        int3 offset = int3(0);
-        offset[axis] = 1;
-        slope[axis] = (loadNode(arguments, node + offset) - loadNode(arguments, node - offset)) / (2.0 * grid.origin.w);
-    }
-    const float squared = dot(slope, slope);
-    const float3 position = getNodeWorld(grid, node);
-    const float3 closest = squared > 1e-12 ? position - value * slope / squared : position;
-    arguments.nextSeeds[index] = float4(closest, 1.0);
+    for (uint axis = 0; axis < 3; ++axis)
+        neighbours[axis] = min(loadDistance(arguments, node + getNeighbourOffset(axis * 2)), loadDistance(arguments, node + getNeighbourOffset(axis * 2 + 1)));
+    arguments.distances[nodeIndex] = solveEikonal(arguments.distances[nodeIndex], neighbours, grid.origin.w);
 }
 
-//! One pass of the 3D jump flooding of Rong and Tan 2006 over the 26 neighbours at the jump distance.
-void floodNode(Arguments arguments, uint index) {
-    const Grid grid = arguments.grid;
-    const int3 node = getNodePosition(grid, index);
-    const float3 position = getNodeWorld(grid, node);
-    float4 best = arguments.seeds[index];
-    float bestDistance = best.w != 0.0 ? length(best.xyz - position) : 1e30;
-    const int jump = int(arguments.jump);
-    for (uint neighbour = 0; neighbour < 27; ++neighbour) {
-        const int3 other = node + (int3(int(neighbour % 3), int((neighbour / 3) % 3), int(neighbour / 9)) - 1) * jump;
-        if (neighbour == 13 || !isNode(grid, other))
-            continue;
-        const float4 seed = arguments.seeds[getNodeIndex(grid, other)];
-        if (seed.w == 0.0)
-            continue;
-        const float distance = length(seed.xyz - position);
-        if (distance >= bestDistance)
-            continue;
-        best = seed;
-        bestDistance = distance;
-    }
-    arguments.nextSeeds[index] = best;
-}
-
-//! The nodes next to the surface keep their values, so that the zero level set stays where the optimizer put it; the signs never change.
 void applyDistance(Arguments arguments, uint index) {
-    const Grid grid = arguments.grid;
-    const int3 node = getNodePosition(grid, index);
-    const float value = arguments.sdf[index];
-    const float4 seed = arguments.seeds[index];
-    if (seed.w == 0.0 || isInterface(arguments, node, value))
-        return;
-    const float distance = max(length(seed.xyz - getNodeWorld(grid, node)), 1e-6);
-    arguments.sdf[index] = value > 0.0 ? distance : -distance;
+    arguments.sdf[index] = sign(arguments.sdf[index]) * arguments.distances[index];
 }

@@ -23,6 +23,7 @@ constexpr std::array<std::string_view, 2> denoiserNames{"off", "openDlssRr"};
 constexpr std::array<std::string_view, 3> reuseNames{"off", "di", "pt"};
 constexpr std::array<std::string_view, 3> gaussianShadingNames{"off", "emissive", "scattering"};
 constexpr std::array<std::string_view, 5> upscaleQualityNames{"native", "quality", "balanced", "performance", "ultraPerformance"};
+constexpr std::array<std::string_view, 3> viewTransformNames{"standard", "neutral", "agx"};
 
 template <class Enum, std::size_t Count>
 Rml::String nameOf(const std::array<std::string_view, Count>& names, const Enum value) {
@@ -41,7 +42,6 @@ Enum valueOf(const std::array<std::string_view, Count>& names, const Rml::String
 
 RenderSettingsController::RenderSettingsController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports)
     : model(model), app(app), session(session), viewports(viewports) {
-    model.on("renderMode", [this](Rml::Event& event) { onApply(event); });
     model.on("renderApply", [this](Rml::Event& event) { onApply(event); });
     model.on("renderRestart", [this] { onRestart(); });
     app.renderSettings.openDlssRrBuilt = Render::DlssRr::isBuilt();
@@ -52,6 +52,8 @@ RenderSettingsController::RenderSettingsController(RmlKit::UI::Model& model, App
         showOptions(options);
         apply(read());
     };
+    viewports.getEvents().finalOptions = [this] { return readFinalOptions(); };
+    viewports.getEvents().ticks.push_back([this] { return onTick(); });
     //! The editor starts with the defaults of the Blender add-on and of Cycles.
     apply(read());
 }
@@ -64,6 +66,13 @@ void RenderSettingsController::showOptions(const Render::RenderOptions& options)
     if (shown.gaussianTracingBuilt)
         shown.gaussianShading = nameOf(gaussianShadingNames, options.gaussianShading);
     shown.seed = static_cast<int>(options.seed & 0x7fffffffu);
+    shown.animatedSeed = false;
+    shown.renderSamples = static_cast<int>(std::max(options.samples, 1u));
+    shown.adaptiveSampling = options.adaptiveThreshold > 0.0f;
+    if (shown.adaptiveSampling) {
+        shown.adaptiveThreshold = options.adaptiveThreshold;
+        shown.adaptiveMinSamples = static_cast<int>(options.adaptiveMinSamples);
+    }
     shown.temporal = options.temporal;
     shown.reuse = nameOf(reuseNames, options.reuse);
     shown.radianceCache = options.radianceCache;
@@ -90,7 +99,7 @@ Render::RenderOptions RenderSettingsController::readOptions() const {
     options.denoiser = valueOf<Render::Denoiser>(denoiserNames, shown.denoiser);
     options.lightTree = shown.lightTree;
     options.gaussianShading = valueOf<Render::GaussianShading>(gaussianShadingNames, shown.gaussianShading);
-    options.seed = static_cast<std::uint32_t>(std::max(shown.seed, 0));
+    options.seed = static_cast<std::uint32_t>(std::max(shown.seed, 0)) + (shown.animatedSeed ? static_cast<std::uint32_t>(app.timeline.frame) : 0u);
     options.temporal = shown.temporal;
     options.reuse = valueOf<Render::Reuse>(reuseNames, shown.reuse);
     options.radianceCache = shown.radianceCache;
@@ -110,15 +119,31 @@ Render::RenderOptions RenderSettingsController::readOptions() const {
     return options;
 }
 
+//! Cycles' Noise Threshold: 0 takes one over the samples, and Min Samples 0 takes Cycles' guess from the threshold.
+Render::RenderOptions RenderSettingsController::readFinalOptions() const {
+    const RenderSettingsModel& shown = app.renderSettings;
+    Render::RenderOptions options = readOptions();
+    options.samples = static_cast<std::uint32_t>(std::max(shown.renderSamples, 1));
+    options.finalRender = true;
+    if (!shown.adaptiveSampling)
+        return options;
+    const float threshold = shown.adaptiveThreshold > 0.0f ? float(shown.adaptiveThreshold) : std::max(0.001f, 1.0f / float(options.samples));
+    options.adaptiveThreshold = threshold;
+    options.adaptiveMinSamples = shown.adaptiveMinSamples > 0 ? static_cast<std::uint32_t>(shown.adaptiveMinSamples)
+                                                              : std::max(4u, static_cast<std::uint32_t>(std::ceil(16.0f / std::pow(threshold, 0.3f))));
+    return options;
+}
+
 Render::RendererSettings RenderSettingsController::read() const {
+    const RenderSettingsModel& shown = app.renderSettings;
     Render::RendererSettings settings = readOptions().toRendererSettings();
-    settings.display = session.getRenderer().getSettings().display;
-    if (app.renderSettings.mode == "raster")
-        settings.shading = Render::Shading::Raster;
+    settings.display.toneMapping = valueOf<Render::ToneMapping>(viewTransformNames, shown.viewTransform);
+    settings.display.exposure = shown.viewExposure;
     return settings;
 }
 
 void RenderSettingsController::apply(const Render::RendererSettings& settings) {
+    seedFrame = app.timeline.frame;
     //! DLSS-RR keeps its history over camera moves, so a smaller viewport while moving only discards it.
     const Render::RendererSettings validated = settings.validated(false);
     const bool temporal = validated.temporal && validated.denoiser != Render::Denoiser::Off;
@@ -132,6 +157,12 @@ void RenderSettingsController::onApply(Rml::Event& event) {
     if (!FieldCommit::isCommit(event))
         return;
     apply(read());
+}
+
+bool RenderSettingsController::onTick() {
+    if (app.renderSettings.animatedSeed && seedFrame != app.timeline.frame)
+        apply(read());
+    return false;
 }
 
 void RenderSettingsController::onRestart() {

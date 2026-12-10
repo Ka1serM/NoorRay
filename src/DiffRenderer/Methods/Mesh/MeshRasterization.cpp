@@ -29,13 +29,11 @@ constexpr float refineEnd = 0.4f;
 constexpr float finestFraction = 1.0f / 12.0f;
 constexpr float maxTriangles = 400'000.0f;
 constexpr float positionRate = 1.0f;
-//! The learning rates of the materials and the light in the two passes of the nerf configurations of nvdiffrec.
-constexpr std::array<float, 2> materialRates{0.03f, 0.01f};
 constexpr int textureWarmup = 100;
-constexpr float finalDecay = 0.1f;
 constexpr std::uint32_t lightSize = 512;
 constexpr float smoothWeight = 0.03f;
-constexpr int smoothRamp = 500;
+//! The kd smoothness and the occlusion terms reach their weights after this many iterations of a pass.
+constexpr int regularizerRamp = 500;
 constexpr float occlusionWeight = 0.001f;
 constexpr std::uint32_t materialSeed = 1;
 constexpr std::uint32_t textureResolution = 2048;
@@ -45,14 +43,15 @@ constexpr float farFraction = 100.0f;
 constexpr Description description{
     .id = "mesh",
     .name = "Mesh + PBR (nvdiffrec)",
-    .representation = "triangle mesh with PBR materials on each vertex, then kd, ks and normal textures; a learned environment light",
-    .renderer = "hardware rasterizer with analytic antialiasing (nvdiffrast), split-sum image based lighting (nvdiffrec)",
+    .representation = "triangle mesh with PBR materials on each vertex, then mipmapped kd (with alpha), ks and normal textures; a learned environment light",
+    .renderer = "hardware rasterizer with depth peeling and analytic antialiasing (nvdiffrast), split-sum image based lighting (nvdiffrec)",
     .discontinuities = "analytic antialiasing of the silhouette edges",
     .reference = "Laine et al. 2020; Nicolet et al. 2021; Munkberg et al. 2022",
     .scene = true,
     .object = true,
     .volume = false,
     .hasBoundaryTerm = true,
+    .result = Result::Mesh,
 };
 
 std::expected<void, Error> submit(Device& device, CommandList&& list) {
@@ -78,14 +77,29 @@ SurfaceMesh makeStartSphere(const Scenes::Dataset& dataset) {
 }
 
 //! The random start of the materials of nvdiffrec: kd and the roughness and metallic values uniform in their ranges, the occlusion below 0.01.
-void randomizeMaterials(SurfaceMesh& mesh) {
+void randomizeMaterials(SurfaceMesh& mesh, const float minimumRoughness) {
     std::mt19937 random(materialSeed);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
     for (std::size_t vertex = 0; vertex < mesh.getVertexCount(); ++vertex) {
         mesh.colors[vertex] = {unit(random), unit(random), unit(random)};
         const float occlusion = 0.01f * unit(random);
-        const float roughness = EnvironmentLight::minimumRoughness + (1.0f - EnvironmentLight::minimumRoughness) * unit(random);
+        const float roughness = minimumRoughness + (1.0f - minimumRoughness) * unit(random);
         mesh.materials[vertex] = {occlusion, roughness, unit(random)};
+    }
+}
+
+//! The nine values kd, ks and normal of each texel that TrainedMesh and the OBJ maps hold, and the kd alpha apart.
+void splitTexels(const std::span<const float> texels, std::vector<float>& materials, std::vector<float>& alphas) {
+    constexpr std::size_t channels = MeshRasterizing::texelChannels;
+    const std::size_t count = texels.size() / channels;
+    materials.resize(count * 9);
+    alphas.resize(count);
+    for (std::size_t texel = 0; texel < count; ++texel) {
+        const float* value = texels.data() + texel * channels;
+        std::copy_n(value + MeshRasterizing::kdOffset, 3, materials.begin() + static_cast<std::ptrdiff_t>(texel * 9));
+        std::copy_n(value + MeshRasterizing::ksOffset, 3, materials.begin() + static_cast<std::ptrdiff_t>(texel * 9 + 3));
+        std::copy_n(value + MeshRasterizing::normalOffset, 3, materials.begin() + static_cast<std::ptrdiff_t>(texel * 9 + 6));
+        alphas[texel] = value[MeshRasterizing::kdOffset + 3];
     }
 }
 
@@ -99,6 +113,35 @@ float getDiagonal(const SurfaceMesh& mesh) {
     return (high - low).getLength();
 }
 
+//! The kd alpha that nvdiffrec draws uniformly for each texel when it peels more than one layer.
+void randomizeAlpha(std::vector<float>& texels) {
+    std::mt19937 random(materialSeed);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    for (std::size_t texel = 0; texel < texels.size() / MeshRasterizing::texelChannels; ++texel)
+        texels[texel * MeshRasterizing::texelChannels + MeshRasterizing::kdOffset + 3] = unit(random);
+}
+
+}
+
+MeshRasterization::SceneConfig MeshRasterization::findSceneConfig(const std::string_view datasetId) {
+    constexpr float nerfLaplace = 3000.0f;
+    if (datasetId == "nerf-chair")
+        return {.laplaceScale = nerfLaplace};
+    if (datasetId == "nerf-drums")
+        return {.minimumRoughness = 0.1f, .layers = 4, .laplaceScale = nerfLaplace};
+    if (datasetId == "nerf-ficus")
+        return {.minimumRoughness = 0.25f, .layers = 8, .laplaceScale = nerfLaplace};
+    if (datasetId == "nerf-hotdog")
+        return {.minimumRoughness = 0.25f, .laplaceScale = nerfLaplace, .lockLight = true};
+    if (datasetId == "nerf-lego")
+        return {.minimumRoughness = 0.25f, .laplaceScale = nerfLaplace};
+    if (datasetId == "nerf-materials")
+        return {.secondRate = 0.003f, .minimumRoughness = 0.1f, .laplaceScale = nerfLaplace, .relativeLaplace = false, .lockLight = true};
+    if (datasetId == "nerf-mic")
+        return {.minimumRoughness = 0.25f, .layers = 4, .laplaceScale = nerfLaplace};
+    if (datasetId == "nerf-ship")
+        return {.minimumRoughness = 0.1f, .layers = 4, .laplaceScale = nerfLaplace};
+    return {};
 }
 
 const Description& MeshRasterization::getDescription() const {
@@ -108,6 +151,9 @@ const Description& MeshRasterization::getDescription() const {
 std::expected<void, Error> MeshRasterization::open(Device& target, const Scenes::Dataset& dataset, const Settings& chosen) {
     device = &target;
     settings = chosen;
+    config = findSceneConfig(dataset.id);
+    background = dataset.background;
+    random.seed(static_cast<std::mt19937::result_type>(settings.seed));
     iteration = 0;
     textureStart = -1;
     lightBuilt = false;
@@ -117,10 +163,10 @@ std::expected<void, Error> MeshRasterization::open(Device& target, const Scenes:
     mesh = hull ? std::move(*hull) : makeStartSphere(dataset);
     startLength = getDiagonal(mesh) / startEdgesAcross;
     Remesher(mesh).remesh(startLength, startPasses);
-    randomizeMaterials(mesh);
+    randomizeMaterials(mesh, config.minimumRoughness);
     area = mesh.getArea();
     std::size_t maxPixels = 0;
-    for (const std::vector<Scenes::View>* views : {&dataset.train, &dataset.test})
+    for (const std::vector<Scenes::View>* views : {&dataset.train, &dataset.validation, &dataset.test})
         for (const Scenes::View& view : *views)
             maxPixels = std::max(maxPixels, std::size_t{view.camera.width} * view.camera.height);
     if (std::expected<void, Error> opened =
@@ -134,6 +180,8 @@ std::expected<void, Error> MeshRasterization::open(Device& target, const Scenes:
     if (std::expected<void, Error> opened = light.open(target, lightSize); !opened)
         return opened;
     rasterizer.setLight(light.getLight());
+    rasterizer.setMinimumRoughness(config.minimumRoughness);
+    rasterizer.setRelativeLaplacian(config.relativeLaplace);
     return setMesh();
 }
 
@@ -143,6 +191,16 @@ std::expected<void, Error> MeshRasterization::setMesh() {
     if (std::expected<void, Error> set = optimizer.setMesh(mesh); !set)
         return set;
     return restartMaterialMoments(mesh.getVertexCount() * MeshRasterizing::vertexChannels);
+}
+
+std::expected<void, Error> MeshRasterization::restartPositionMoments() {
+    const std::size_t count = mesh.getVertexCount() * 3;
+    for (std::expected<void, Error> step :
+         {positionFirst.open(*device, count), positionSecond.open(*device, count), positionFirst.clear(), positionSecond.clear()})
+        if (!step)
+            return step;
+    positionStep = 0;
+    return {};
 }
 
 std::expected<void, Error> MeshRasterization::restartMaterialMoments(const std::size_t count) {
@@ -155,16 +213,35 @@ std::expected<void, Error> MeshRasterization::restartMaterialMoments(const std::
     return {};
 }
 
-float MeshRasterization::getSchedule() const {
+int MeshRasterization::getPassIteration() const {
+    return iteration - (textureStart >= 0 ? textureStart : 0);
+}
+
+int MeshRasterization::getPassLength() const {
     const int lastRemesh = static_cast<int>(remeshEnd * static_cast<float>(settings.iterations));
-    const bool textured = textureStart >= 0;
-    const int start = textured ? textureStart : 0;
-    const int warmup = textured ? textureWarmup : 0;
-    const int length = std::max(1, (textured ? settings.iterations : lastRemesh) - start - warmup);
-    const int passIteration = iteration - start;
+    return std::max(1, textureStart >= 0 ? settings.iterations - textureStart : lastRemesh);
+}
+
+float MeshRasterization::getSchedule() const {
+    const int warmup = textureStart >= 0 ? textureWarmup : 0;
+    const int passIteration = getPassIteration();
     if (passIteration < warmup)
         return static_cast<float>(passIteration) / static_cast<float>(warmup);
-    return std::pow(finalDecay, static_cast<float>(passIteration - warmup) / static_cast<float>(length));
+    return std::pow(10.0f, -static_cast<float>(passIteration - warmup) / static_cast<float>(getPassLength()));
+}
+
+MeshRasterizing::Weights MeshRasterization::getWeights(const Target& target) const {
+    const Scenes::Camera& camera = target.view->camera;
+    const auto pixels = static_cast<float>(std::size_t{camera.width} * camera.height);
+    const float ramp = std::min(1.0f, static_cast<float>(getPassIteration()) / static_cast<float>(regularizerRamp));
+    MeshRasterizing::Weights weights{.smooth = smoothWeight * ramp / pixels, .occlusion = occlusionWeight * ramp / pixels};
+    if (!target.view->alpha.empty())
+        weights.alpha = 1.0f / pixels;
+    if (textureStart < 0)
+        return weights;
+    const float progress = static_cast<float>(getPassIteration()) / static_cast<float>(getPassLength());
+    weights.laplace = config.laplaceScale * std::max(0.0f, 1.0f - progress) / (3.0f * static_cast<float>(rasterizer.getVertexCount()));
+    return weights;
 }
 
 float MeshRasterization::getTargetLength() const {
@@ -192,44 +269,63 @@ std::expected<void, Error> MeshRasterization::startTexture() {
     std::vector<float> texels(atlas.getTexelCount() * MeshRasterizing::texelChannels);
     for (std::size_t texel = 0; texel < atlas.getTexelCount(); ++texel) {
         float* value = texels.data() + texel * MeshRasterizing::texelChannels;
-        std::copy_n(kd.begin() + static_cast<std::ptrdiff_t>(texel * 3), 3, value);
-        std::copy_n(ks.begin() + static_cast<std::ptrdiff_t>(texel * 3), 3, value + 3);
-        std::ranges::copy(std::array{0.0f, 0.0f, 1.0f}, value + 6);
+        std::copy_n(kd.begin() + static_cast<std::ptrdiff_t>(texel * 3), 3, value + MeshRasterizing::kdOffset);
+        value[MeshRasterizing::kdOffset + 3] = 1.0f;
+        std::copy_n(ks.begin() + static_cast<std::ptrdiff_t>(texel * 3), 3, value + MeshRasterizing::ksOffset);
+        std::ranges::copy(std::array{0.0f, 0.0f, 1.0f}, value + MeshRasterizing::normalOffset);
     }
-    if (std::expected<void, Error> set = rasterizer.setTexture(atlas, texels); !set)
-        return set;
+    if (config.layers > 1)
+        randomizeAlpha(texels);
+    for (std::expected<void, Error> step :
+         {rasterizer.setTexture(atlas, texels), rasterizer.setLayers(config.layers), light.restartMoments(), restartPositionMoments()})
+        if (!step)
+            return step;
     textureStart = iteration;
-    if (std::expected<void, Error> restarted = light.restartMoments(); !restarted)
-        return restarted;
     return restartMaterialMoments(texels.size());
 }
 
 std::expected<double, Error> MeshRasterization::step(const Target& target, Training::Loss& loss) {
     const Scenes::Camera& camera = target.view->camera;
     const bool textured = textureStart >= 0;
-    const auto pixels = static_cast<float>(std::size_t{camera.width} * camera.height);
-    const int passIteration = iteration - (textured ? textureStart : 0);
-    const float smoothRampFactor = std::min(1.0f, static_cast<float>(passIteration) / static_cast<float>(smoothRamp));
-    rasterizer.setRegularizers(static_cast<std::uint32_t>(iteration), smoothWeight * smoothRampFactor / pixels, occlusionWeight / pixels);
+    const bool lightTrained = !(textured && config.lockLight);
+    float3 viewBackground = background;
+    //! nvdiffrec trains on a random background behind the views with alpha.
+    if (!target.view->alpha.empty()) {
+        std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+        viewBackground = {unit(random), unit(random), unit(random)};
+    }
+    rasterizer.setBackground(viewBackground);
+    rasterizer.setTarget(target.image);
+    rasterizer.setRegularizers(static_cast<std::uint32_t>(iteration), getWeights(target));
     CommandList list(*device);
     light.recordBuild(list);
     light.recordClearGradients(list);
     if (std::expected<void, Error> recorded = rasterizer.recordForward(list, camera); !recorded)
         return std::unexpected(std::move(recorded.error()));
-    loss.record(list, rasterizer.getImage(), target.image, rasterizer.getImageGradient(), camera.width, camera.height);
+    const float3 shift{viewBackground.x - background.x, viewBackground.y - background.y, viewBackground.z - background.z};
+    loss.record(list, rasterizer.getImage(), target.image, rasterizer.getImageGradient(), camera.width, camera.height, shift);
     rasterizer.recordBackward(list);
-    light.recordBackward(list);
+    if (lightTrained)
+        light.recordBackward(list);
     const float schedule = getSchedule();
-    const float materialRate = materialRates[textured ? 1 : 0] * schedule * settings.learningRateScale;
+    const float rate = (textured ? config.secondRate : config.firstRate) * schedule * settings.learningRateScale;
     materialAdam.record(list,
                         {textured ? rasterizer.getTexels() : rasterizer.getVertexMaterials(),
                          textured ? rasterizer.getTexelGradient() : rasterizer.getVertexMaterialGradient(), materialFirst.getPtr(), materialSecond.getPtr(),
-                         textured ? rasterizer.getTexelValueCount() : rasterizer.getVertexCount() * MeshRasterizing::vertexChannels, materialRate},
+                         textured ? rasterizer.getTexelValueCount() : rasterizer.getVertexCount() * MeshRasterizing::vertexChannels, rate},
                         ++materialStep);
     rasterizer.recordClamp(list);
-    light.recordStep(list, materialAdam, materialRate);
+    if (lightTrained)
+        light.recordStep(list, materialAdam, rate);
     lightBuilt = false;
-    optimizer.record(list, rasterizer.getPositions(), rasterizer.getPositionGradient(), positionRate * schedule * getTargetLength() * settings.learningRateScale);
+    if (textured)
+        materialAdam.record(list,
+                            {rasterizer.getPositions(), rasterizer.getPositionGradient(), positionFirst.getPtr(), positionSecond.getPtr(),
+                             rasterizer.getVertexCount() * 3, rate},
+                            ++positionStep);
+    else
+        optimizer.record(list, rasterizer.getPositions(), rasterizer.getPositionGradient(),
+                         positionRate * schedule * getTargetLength() * settings.learningRateScale);
     loss.recordReadback(list);
     if (std::expected<void, Error> submitted = submit(*device, std::move(list)); !submitted)
         return std::unexpected(std::move(submitted.error()));
@@ -239,15 +335,15 @@ std::expected<double, Error> MeshRasterization::step(const Target& target, Train
     ++iteration;
     const int lastRemesh = static_cast<int>(remeshEnd * static_cast<float>(settings.iterations));
     const int interval = std::max(1, lastRemesh / remeshCount);
-    if (iteration % interval != 0 || iteration > lastRemesh)
+    if (textured || iteration % interval != 0 || iteration > lastRemesh)
         return value;
     atlas = {};
     if (std::expected<void, Error> remeshed = remesh(); !remeshed)
         return std::unexpected(std::move(remeshed.error()));
     if (iteration + interval <= lastRemesh)
         return value;
-    if (std::expected<void, Error> textured = startTexture(); !textured)
-        return std::unexpected(std::move(textured.error()));
+    if (std::expected<void, Error> started = startTexture(); !started)
+        return std::unexpected(std::move(started.error()));
     return value;
 }
 
@@ -259,6 +355,7 @@ std::expected<void, Error> MeshRasterization::render(const Scenes::Camera& camer
             return submitted;
         lightBuilt = true;
     }
+    rasterizer.setBackground(background);
     return rasterizer.render(camera, image);
 }
 
@@ -281,6 +378,8 @@ void MeshRasterization::close() {
     materialAdam = {};
     materialFirst = {};
     materialSecond = {};
+    positionFirst = {};
+    positionSecond = {};
     device = nullptr;
 }
 
@@ -311,7 +410,9 @@ std::expected<std::optional<TrainedMesh>, Error> MeshRasterization::readMesh() {
     result.uvTriangles = atlas.uvTriangles;
     result.textureWidth = atlas.width;
     result.textureHeight = atlas.height;
-    result.texels = std::move(texels);
+    splitTexels(texels, result.texels, result.texelAlphas);
+    if (rasterizer.getLayerCount() <= 1)
+        result.texelAlphas.clear();
     return result;
 }
 
@@ -338,7 +439,12 @@ std::expected<void, std::string> MeshRasterization::writeTrainedMesh(const Surfa
                                                                      const std::filesystem::path& path) const {
     if (texels.empty())
         return std::unexpected("the mesh has no trained texture to write");
-    return saveTexturedObj(trained, atlas, texels, path);
+    std::vector<float> materials;
+    std::vector<float> alphas;
+    splitTexels(texels, materials, alphas);
+    if (config.layers <= 1)
+        alphas.clear();
+    return saveTexturedObj(trained, atlas, materials, alphas, path);
 }
 
 }

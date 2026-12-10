@@ -12,8 +12,8 @@
 
 namespace DiffRenderer::Methods {
 
-//! Refined trains as 3DGS MCMC (Kheradmand et al. 2024) with the regularizers of the LichtFeld Studio preset of the pipeline and refines the views.
-enum class SplattingVariant : std::uint8_t { Original, Refined };
+//! Refined is 3DGS MCMC with the LichtFeld Studio regularizers and view refinement; Faster is Faster-GS (Hahlbohm et al. 2026) with MCMC.
+enum class SplattingVariant : std::uint8_t { Original, Refined, Faster };
 
 //! The Gaussians of 3DGS with their Adam state, schedules, densification and opacity reset, as Kerbl et al. 2023 train them for any renderer.
 class GaussianModel {
@@ -24,8 +24,9 @@ public:
 
     struct GroupBuffers {
         NoorRHI::Buffer<float> parameters;
-        //! The Adam moments as bfloat16 pairs, the first moment in the low half of each word, as PERF-GS stores them.
+        //! bfloat16 Adam moment pairs, the first in the low half, as PERF-GS stores them; Faster-GS keeps fp32 first moments here as float bits.
         NoorRHI::Buffer<NoorRHI::uint> moments;
+        NoorRHI::Buffer<float> secondMoments;
         //! Work memory of each step, so it is not gathered when the densification changes the Gaussians.
         NoorRHI::Buffer<float> gradients;
     };
@@ -34,6 +35,14 @@ public:
         bool densifying = false;
         bool densify = false;
         bool reset = false;
+        //! Recomputes the 3D filter of Mip-Splatting.
+        bool filter = false;
+        //! Sorts the Gaussians along a Morton curve.
+        bool reorder = false;
+        //! Prunes the transparent and degenerate Gaussians after the last step.
+        bool finish = false;
+
+        bool changesModel() const { return densify || reset || filter || reorder || finish; }
     };
 
     [[nodiscard]] std::expected<void, NoorRHI::Error> open(NoorRHI::Device& device, const Scenes::Dataset& dataset, const Settings& settings,
@@ -62,6 +71,7 @@ private:
         int densifyUntil = 15000;
         int densifyInterval = 100;
         int opacityResetInterval = 3000;
+        int reorderInterval = 5000;
     };
 
     [[nodiscard]] std::expected<void, NoorRHI::Error> openWorkBuffers(std::uint32_t capacity);
@@ -84,6 +94,10 @@ private:
     [[nodiscard]] std::expected<void, NoorRHI::Error> openSources();
     //! Moves the transparent Gaussians onto visible ones and adds Gaussians up to the cap, as 3DGS MCMC does.
     [[nodiscard]] std::expected<void, NoorRHI::Error> relocate();
+    //! Sorts the Gaussians along a 63-bit Morton curve over their bounds, after a prune of the transparent and degenerate ones if asked.
+    [[nodiscard]] std::expected<void, NoorRHI::Error> reorder(bool prune);
+    [[nodiscard]] std::expected<void, NoorRHI::Error> openFilter(const Scenes::Dataset& dataset);
+    [[nodiscard]] std::expected<void, NoorRHI::Error> computeFilters() const;
 
     NoorRHI::Device* device = nullptr;
     SplattingVariant variant = SplattingVariant::Original;
@@ -106,6 +120,10 @@ private:
     NoorRHI::ComputePipeline resetOpacities;
     NoorRHI::ComputePipeline injectNoise;
     NoorRHI::ComputePipeline addRegularization;
+    NoorRHI::ComputePipeline clampScales;
+    NoorRHI::ComputePipeline beginFilters;
+    NoorRHI::ComputePipeline measureFilters;
+    NoorRHI::ComputePipeline finishFilters;
     Training::GpuAdam adam;
     Training::PrefixScan scan;
 
@@ -122,6 +140,10 @@ private:
     NoorRHI::Buffer<NoorRHI::uint> children;
     NoorRHI::Buffer<NoorRHI::uint> newCount;
     NoorRHI::Readback<NoorRHI::uint> newCountReadback;
+    NoorRHI::Buffer<float> filters;
+    NoorRHI::Buffer<TileSplatting::FilterCamera> filterCameras;
+    NoorRHI::Buffer<NoorRHI::Atomic<NoorRHI::uint>> filterMaximum;
+    float filterScale = 0.0f;
 };
 
 }

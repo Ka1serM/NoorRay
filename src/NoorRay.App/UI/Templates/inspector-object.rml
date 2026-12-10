@@ -30,7 +30,6 @@
         <div class="attr-heading"><span class="body-strong">Material</span><div class="separator attr-rule"></div></div>
         <div class="attr-row" data-for="link : inspector.materials"><p class="attr-label">{{ link.label }}</p><div class="attr-control"><button class="button material-link" data-if="link.sceneIndex &gt;= 0" tooltip="Edit the material" data-event-click="materialOpen(link.sceneIndex)"><materialpreview class="preview-sphere material-tag" data-attr-material="link.sceneIndex"></materialpreview><span class="clip">{{ link.name }}</span></button><div class="button disabled material-link empty" data-if="link.sceneIndex &lt; 0" tooltip="Empty slot: drop a material on the object in the outliner"><div class="material-tag empty"></div><span class="clip">Empty</span></div></div></div>
         <div class="attr-row" data-if="inspector.materialOverride"><p class="attr-label"></p><btn class="wide" data-event-click="outlinerClearMaterial()">Use the mesh materials</btn></div>
-        <p class="attr-hint small text-muted" data-if="!inspector.materialOverride">Drag a material from the material manager onto the object to give it its own material.</p>
     </div>
 
     <div class="attr-section" data-if="inspector.kind == 'light'">

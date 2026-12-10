@@ -41,7 +41,13 @@ void rotateOntoY(const Core::float3 from, Core::float3 (&rows)[3]) {
 
 }
 
-Alignment::Alignment(const DiffRenderer::Scenes::Dataset& dataset) {
+Alignment::Alignment(const DiffRenderer::Scenes::Dataset& dataset, const DatasetFrame frame) {
+    if (frame == DatasetFrame::Blender) {
+        rows[0] = {1.0f, 0.0f, 0.0f};
+        rows[1] = {0.0f, 0.0f, 1.0f};
+        rows[2] = {0.0f, -1.0f, 0.0f};
+        return;
+    }
     Core::float3 up{};
     for (const DiffRenderer::Scenes::View& view : dataset.train)
         up = up - xyz(view.camera.worldToCamera[1]);

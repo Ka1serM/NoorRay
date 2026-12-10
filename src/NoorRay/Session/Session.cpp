@@ -66,8 +66,8 @@ std::expected<void, Core::Error> Session::setFrame(const int frame) {
     return animation.apply(frame, scene);
 }
 
-std::expected<void, Core::Error> Session::saveFile(const std::filesystem::path& path) const {
-    return Format::SceneWriter::write(scene, path, sceneOptions);
+std::expected<void, Core::Error> Session::saveFile(const std::filesystem::path& path, const Render::RenderOptions& options) const {
+    return Format::SceneWriter::write(scene, path, options);
 }
 
 std::expected<void, Core::Error> Session::resize(const std::uint32_t width, const std::uint32_t height) {

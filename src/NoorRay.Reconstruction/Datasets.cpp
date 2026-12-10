@@ -2,7 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
+#include <string>
 #include <tuple>
+
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
 
 namespace NoorRay::Reconstruction {
 
@@ -22,6 +27,15 @@ bool hasPhotos(const std::filesystem::path& folder) {
     return false;
 }
 
+std::filesystem::path getSettingsPath() {
+    char* const folder = SDL_GetPrefPath("", PRODUCT_NAME);
+    if (!folder)
+        return {};
+    std::filesystem::path path = std::filesystem::path(reinterpret_cast<const char8_t*>(folder)) / "reconstruction-root";
+    SDL_free(folder);
+    return path;
+}
+
 std::vector<std::filesystem::path> subfolders(const std::filesystem::path& folder) {
     std::vector<std::filesystem::path> folders;
     std::error_code error;
@@ -35,7 +49,7 @@ std::vector<std::filesystem::path> subfolders(const std::filesystem::path& folde
 
 std::optional<DatasetKind> detectDataset(const std::filesystem::path& folder) {
     std::error_code error;
-    if (std::filesystem::is_regular_file(folder / "transforms_train.json", error))
+    if (std::filesystem::is_regular_file(folder / "transforms_train.json", error) || std::filesystem::is_regular_file(folder / "transforms.json", error))
         return DatasetKind::Synthetic;
     if (std::filesystem::is_regular_file(folder / "sparse" / "0" / "images.bin", error))
         return DatasetKind::Posed;
@@ -45,6 +59,8 @@ std::optional<DatasetKind> detectDataset(const std::filesystem::path& folder) {
 }
 
 std::vector<DatasetEntry> scanDatasets(const std::filesystem::path& root) {
+    if (const std::optional<DatasetKind> kind = detectDataset(root))
+        return {{"", root.filename().string(), *kind, root}};
     std::vector<DatasetEntry> entries;
     for (const std::filesystem::path& folder : subfolders(root)) {
         if (const std::optional<DatasetKind> kind = detectDataset(folder)) {
@@ -62,13 +78,28 @@ std::vector<DatasetEntry> scanDatasets(const std::filesystem::path& root) {
 const char* getDatasetKindName(const DatasetKind kind) {
     switch (kind) {
     case DatasetKind::Posed:
-        return "COLMAP poses";
+        return "COLMAP";
     case DatasetKind::Synthetic:
-        return "synthetic, known poses";
+        return "synthetic";
     case DatasetKind::Photos:
-        return "photographs, COLMAP runs first";
+        return "photographs";
     }
     return "";
+}
+
+std::filesystem::path loadDatasetsRoot() {
+    std::ifstream file(getSettingsPath());
+    std::string root;
+    std::getline(file, root);
+    return root;
+}
+
+void saveDatasetsRoot(const std::filesystem::path& root) {
+    const std::filesystem::path path = getSettingsPath();
+    if (path.empty())
+        return;
+    std::ofstream file(path, std::ios::trunc);
+    file << root.string() << '\n';
 }
 
 }

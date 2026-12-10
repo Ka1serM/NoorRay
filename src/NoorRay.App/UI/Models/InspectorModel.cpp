@@ -61,6 +61,7 @@ void bind(Rml::DataModelConstructor& model, InspectorModel& inspector, Environme
     environmentFields.RegisterMember("strength", &EnvironmentModel::strength);
     environmentFields.RegisterMember("rotation", &EnvironmentModel::rotation);
     environmentFields.RegisterMember("visibleToCamera", &EnvironmentModel::visibleToCamera);
+    environmentFields.RegisterMember("filmTransparent", &EnvironmentModel::filmTransparent);
     model.Bind("inspector", &inspector);
     model.Bind("environment", &environment);
 }

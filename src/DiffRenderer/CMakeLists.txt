@@ -20,6 +20,7 @@ set(GaussianTracingShaderIncludes ${noorray_shader_includes})
 set(TrainingShaderIncludes ${noorray_shader_includes})
 #! The entry files of Gaussian tracing only import the modules that trace.
 set(GaussianTracingShaderOptions RAY_QUERIES)
+set(PathTracedShaderOptions RAY_QUERIES)
 file(GLOB shader_folders LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/Algorithms/*" "${CMAKE_CURRENT_SOURCE_DIR}/Methods/*" "${CMAKE_CURRENT_SOURCE_DIR}/Training")
 if(NOT NOORRAY_GAUSSIAN_TRACING)
     list(FILTER shader_folders EXCLUDE REGEX "/GaussianTracing$")

@@ -67,8 +67,11 @@ Camera makeNerfCamera(const std::array<double, 16>& cameraToWorld, const double 
     return makeCamera(rotation, translation, {f, f, center, center}, imageSize, imageSize);
 }
 
+//! One transforms.json with a "split" in each frame, before its transform_matrix, replaces the three files of the NeRF layout.
 std::expected<std::vector<ViewSource>, std::string> readTransforms(const std::filesystem::path& folder, const std::string_view split) {
-    const std::filesystem::path path = folder / std::format("transforms_{}.json", split);
+    const std::filesystem::path single = folder / "transforms.json";
+    const bool combined = !std::filesystem::exists(folder / std::format("transforms_{}.json", split)) && std::filesystem::exists(single);
+    const std::filesystem::path path = combined ? single : folder / std::format("transforms_{}.json", split);
     std::ifstream stream(path);
     if (!stream)
         return std::unexpected(std::format("{} does not open", path.string()));
@@ -82,7 +85,8 @@ std::expected<std::vector<ViewSource>, std::string> readTransforms(const std::fi
     std::vector<ViewSource> views;
     while (scanner.seekKey("file_path")) {
         const std::optional<std::string> file = scanner.readString();
-        if (!file || !scanner.seekKey("transform_matrix"))
+        const std::optional<std::string> frameSplit = combined && scanner.seekKey("split") ? scanner.readString() : std::nullopt;
+        if (!file || (combined && !frameSplit) || !scanner.seekKey("transform_matrix"))
             return std::unexpected(std::format("{} has a frame without file_path or transform_matrix", path.string()));
         std::array<double, 16> matrix{};
         for (double& value : matrix) {
@@ -91,10 +95,22 @@ std::expected<std::vector<ViewSource>, std::string> readTransforms(const std::fi
                 return std::unexpected(std::format("{} has an incomplete transform_matrix", path.string()));
             value = *number;
         }
+        if (combined && *frameSplit != split)
+            continue;
         const std::filesystem::path relative(*file + ".png");
         views.push_back({relative.stem().string(), makeNerfCamera(matrix, focal), folder / relative});
     }
     return views;
+}
+
+//! The points that COLMAP triangulated from the train views at their known poses, or the random cube of 3DGS when the folder has no model.
+std::expected<PointCloud, std::string> loadStartPoints(const std::filesystem::path& model) {
+    if (!std::filesystem::exists(model / "points3D.bin") && !std::filesystem::exists(model / "points3D.txt"))
+        return makeRandomPoints(startPointCount, -startPointBound, startPointBound, startPointSeed);
+    std::expected<PointCloud, std::string> points = readColmapPoints(model);
+    if (points && points->positions.empty())
+        return std::unexpected(std::format("{} has no points", model.string()));
+    return points;
 }
 
 }
@@ -111,9 +127,19 @@ std::expected<Dataset, std::string> loadNerfSynthetic(const std::string_view obj
         return std::unexpected(std::format("{} has no train or test views", object));
     source.train = std::move(*train);
     source.test = std::move(*test);
+    if (std::filesystem::exists(folder / "transforms_val.json") || std::filesystem::exists(folder / "transforms.json")) {
+        std::expected<std::vector<ViewSource>, std::string> validation = readTransforms(folder, "val");
+        if (!validation)
+            return std::unexpected(std::move(validation.error()));
+        source.validation = std::move(*validation);
+    }
     Dataset dataset;
     dataset.background = {1, 1, 1};
-    dataset.points = makeRandomPoints(startPointCount, -startPointBound, startPointBound, startPointSeed);
+    const bool rootPoints = std::filesystem::exists(folder / "points3D.bin") || std::filesystem::exists(folder / "points3D.txt");
+    std::expected<PointCloud, std::string> points = loadStartPoints(rootPoints ? folder : folder / "sparse" / "0");
+    if (!points)
+        return std::unexpected(std::move(points.error()));
+    dataset.points = std::move(*points);
     setBounds(dataset, source.train);
     if (std::expected<void, std::string> loaded = loadViews(dataset, source, options); !loaded)
         return std::unexpected(std::move(loaded.error()));

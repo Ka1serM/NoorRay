@@ -124,6 +124,8 @@ inline constexpr auto lastValue<Scene::TextureFilter> = Scene::TextureFilter::Cu
 template <>
 inline constexpr auto lastValue<Scene::AlphaMode> = Scene::AlphaMode::Blend;
 template <>
+inline constexpr auto lastValue<Scene::AlphaChange> = Scene::AlphaChange::Opaque;
+template <>
 inline constexpr auto lastValue<Scene::EmissionSampling> = Scene::EmissionSampling::FrontAndBack;
 template <>
 inline constexpr auto lastValue<Scene::MeshDomain> = Scene::MeshDomain::Corner;

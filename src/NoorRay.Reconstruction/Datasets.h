@@ -11,7 +11,7 @@ namespace NoorRay::Reconstruction {
 enum class DatasetKind : std::uint8_t {
     //! A COLMAP model in sparse/0 and the images in images or images_N, as Mip-NeRF 360.
     Posed,
-    //! transforms_train.json and transforms_test.json with RGBA renders, as NeRF synthetic.
+    //! transforms_train.json and transforms_test.json with RGBA renders, as NeRF synthetic; sparse/0 may add the points at the known poses.
     Synthetic,
     //! Only photographs: COLMAP finds the poses first.
     Photos,
@@ -25,8 +25,11 @@ struct DatasetEntry {
 };
 
 std::optional<DatasetKind> detectDataset(const std::filesystem::path& folder);
-//! The datasets directly in the root and in its subfolders, sorted by group and name.
+//! The root when it is a dataset, else the datasets in its subfolders and one level below them, sorted by group and name.
 std::vector<DatasetEntry> scanDatasets(const std::filesystem::path& root);
 const char* getDatasetKindName(DatasetKind kind);
+//! The root that the user chose last, or empty.
+std::filesystem::path loadDatasetsRoot();
+void saveDatasetsRoot(const std::filesystem::path& root);
 
 }

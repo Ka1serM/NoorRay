@@ -82,7 +82,7 @@
                     </div>
                     </div>
                     <virtual-grid class="material-tiles" data-event-viewport="materialGridViewport()" data-attr-scroll-to="outliner.materialGrid.scrollTo">
-                        <p class="tiles-empty small text-muted" data-if="outliner.materialGrid.itemCount == 0">No materials. Create one, then drag it onto an object.</p>
+                        <p class="tiles-empty small text-muted" data-if="outliner.materialGrid.itemCount == 0">No materials</p>
                         <div data-for="row : outliner.materialGrid.rows">
                             <!--! RmlUi updates a data-for before deeper views, so the bindings that read an item are on a child of the data-for element. -->
                             <div class="grid-spacer" data-if="row.items.size == 0" data-style-height="row.height + 'dp'"></div>

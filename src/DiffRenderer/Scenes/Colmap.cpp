@@ -275,6 +275,11 @@ std::expected<ColmapModel, std::string> readModel(const std::filesystem::path& f
     return model;
 }
 
+std::expected<PointCloud, std::string> readColmapPoints(const std::filesystem::path& model) {
+    if (std::filesystem::exists(model / "points3D.bin"))
+        return readPoints(model / "points3D.bin");
+    return readTextPoints(model / "points3D.txt");
+}
 
 std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& folder, const std::filesystem::path& imageFolder,
                                                const std::filesystem::path& normalFolder, const LoadOptions& options) {

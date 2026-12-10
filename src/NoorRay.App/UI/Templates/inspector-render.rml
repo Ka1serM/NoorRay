@@ -2,27 +2,33 @@
 <head>
 </head>
 <body>
-    <div class="attr-row" data-if="renderSettings.mode == 'raster'"><p class="attr-label"></p><p class="attr-note small text-muted">The viewport shows the raster preview; Render, Path traced turns these settings on.</p></div>
-    <div class="attr-section" data-if="renderSettings.mode == 'pathTraced'">
+    <div class="attr-section">
         <div class="attr-heading"><span class="body-strong">Sampling</span><div class="separator attr-rule"></div></div>
         <div class="attr-row"><p class="attr-label">Denoiser</p><div class="attr-control"><select class="input" data-value="renderSettings.denoiser" data-event-change="renderSettings.denoiser = ev.value; renderApply()"><option value="off">Off</option><option value="openDlssRr" data-if="renderSettings.openDlssRrBuilt">OpenDLSS-RR</option></select></div></div>
         <p class="attr-subheading small text-muted">Viewport</p>
-        <div class="attr-row"><p class="attr-label">Max Frames</p><div class="attr-control"><div class="input num" step="16" min="0" speed="1" integer><input class="input-field" type="text" data-value="renderSettings.maxFrames" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row"><p class="attr-label">Max Samples</p><div class="attr-control"><div class="input num" step="16" min="0" speed="1" integer><input class="input-field" type="text" data-value="renderSettings.maxFrames" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <p class="attr-subheading small text-muted">Render</p>
+        <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.adaptiveSampling" data-event-change="renderApply()">Noise Threshold</switch></div>
+        <div class="attr-row" data-if="renderSettings.adaptiveSampling"><p class="attr-label">Threshold</p><div class="attr-control"><div class="input num" step="0.001" min="0" max="1" speed="0.0001"><input class="input-field" type="text" data-value="renderSettings.adaptiveThreshold" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row" data-if="renderSettings.adaptiveSampling"><p class="attr-label">Max Samples</p><div class="attr-control"><div class="input num" step="16" min="1" speed="1" integer><input class="input-field" type="text" data-value="renderSettings.renderSamples" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row" data-if="!renderSettings.adaptiveSampling"><p class="attr-label">Samples</p><div class="attr-control"><div class="input num" step="16" min="1" speed="1" integer><input class="input-field" type="text" data-value="renderSettings.renderSamples" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row" data-if="renderSettings.adaptiveSampling"><p class="attr-label">Min Samples</p><div class="attr-control"><div class="input num" step="1" min="0" speed="0.1" integer><input class="input-field" type="text" data-value="renderSettings.adaptiveMinSamples" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
         <p class="attr-subheading small text-muted">Lights</p>
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.lightTree" data-event-change="renderApply()">Light Tree</switch></div>
         <p class="attr-subheading small text-muted">Advanced</p>
         <div class="attr-row"><p class="attr-label">Seed</p><div class="attr-control"><div class="input num" step="1" min="0" speed="0.1" integer><input class="input-field" type="text" data-value="renderSettings.seed" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.animatedSeed" data-event-change="renderApply()">Animated Seed</switch></div>
     </div>
-    <div class="attr-section" data-if="renderSettings.mode == 'pathTraced'">
+    <div class="attr-section">
         <div class="attr-heading"><span class="body-strong">Realtime</span><div class="separator attr-rule"></div></div>
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.temporal" data-event-change="renderApply()">Temporal Reuse</switch></div>
         <div class="attr-row"><p class="attr-label">ReSTIR</p><div class="attr-control"><select class="input" data-value="renderSettings.reuse" data-event-change="renderSettings.reuse = ev.value; renderApply()"><option value="off">Off</option><option value="di">ReSTIR DI</option><option value="pt">ReSTIR PT</option></select></div></div>
-        <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.radianceCache" data-event-change="renderApply()">Radiance Cache</switch></div>
         <p class="attr-subheading small text-muted" data-if="renderSettings.denoiser == 'openDlssRr'">Upscaling</p>
         <div class="attr-row" data-if="renderSettings.denoiser == 'openDlssRr'"><p class="attr-label">Quality</p><div class="attr-control"><select class="input" data-value="renderSettings.upscaleQuality" data-event-change="renderSettings.upscaleQuality = ev.value; renderApply()"><option value="native">Native AA</option><option value="quality">Quality</option><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="ultraPerformance">Ultra Performance</option></select></div></div>
     </div>
-    <div class="attr-section" data-if="renderSettings.mode == 'pathTraced'">
+    <div class="attr-section">
         <div class="attr-heading"><span class="body-strong">Light Paths</span><div class="separator attr-rule"></div></div>
+        <div class="attr-row"><p class="attr-label"></p><switch data-checked="renderSettings.radianceCache" data-event-change="renderApply()">Radiance Cache</switch></div>
         <p class="attr-subheading small text-muted">Max Bounces</p>
         <div class="attr-row"><p class="attr-label">Total</p><div class="attr-control"><div class="input num" step="1" min="0" max="1024" speed="0.1" integer><input class="input-field" type="text" data-value="renderSettings.maxBounces" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
         <div class="attr-row"><p class="attr-label">Diffuse</p><div class="attr-control"><div class="input num" step="1" min="0" max="1024" speed="0.1" integer><input class="input-field" type="text" data-value="renderSettings.diffuseBounces" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
@@ -38,10 +44,16 @@
         <p class="attr-subheading small text-muted" data-if="renderSettings.gaussianTracingBuilt">Gaussians</p>
         <div class="attr-row" data-if="renderSettings.gaussianTracingBuilt"><p class="attr-label">Shading</p><div class="attr-control"><select class="input" data-value="renderSettings.gaussianShading" data-event-change="renderSettings.gaussianShading = ev.value; renderApply()"><option value="off">Off</option><option value="emissive">Emissive</option><option value="scattering">Scattering</option></select></div></div>
     </div>
-    <div class="attr-section" data-if="renderSettings.mode == 'pathTraced'">
+    <div class="attr-section">
         <div class="attr-heading"><span class="body-strong">Film</span><div class="separator attr-rule"></div></div>
         <div class="attr-row"><p class="attr-label">Exposure</p><div class="attr-control"><div class="input num" step="0.1" min="0" max="10" speed="0.01"><input class="input-field" type="text" data-value="renderSettings.filmExposure" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
         <div class="attr-row"><p class="attr-label">Pixel Filter</p><div class="attr-control"><div class="input num" step="0.1" min="0.01" max="10" speed="0.01"><input class="input-field" type="text" data-value="renderSettings.pixelFilter" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
+        <div class="attr-row"><p class="attr-label"></p><switch data-checked="environment.filmTransparent" data-event-change="environmentApply()">Transparent</switch></div>
+    </div>
+    <div class="attr-section">
+        <div class="attr-heading"><span class="body-strong">Color Management</span><div class="separator attr-rule"></div></div>
+        <div class="attr-row"><p class="attr-label">View</p><div class="attr-control"><select class="input" data-value="renderSettings.viewTransform" data-event-change="renderSettings.viewTransform = ev.value; renderApply()"><option value="standard">Standard</option><option value="agx">AgX</option><option value="neutral">Khronos PBR Neutral</option></select></div></div>
+        <div class="attr-row"><p class="attr-label">Exposure</p><div class="attr-control"><div class="input num" step="0.1" min="-10" max="10" speed="0.01"><input class="input-field" type="text" data-value="renderSettings.viewExposure" data-event-change="renderApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
     </div>
 </body>
 </template>

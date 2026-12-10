@@ -30,10 +30,10 @@ public:
                                                         std::shared_ptr<Gpu::KeptImages> keptImages = nullptr);
     //! A session holds the animation of one file; importing a second animated file fails.
     [[nodiscard]] std::expected<void, Core::Error> importFile(const std::filesystem::path& path);
-    //! The render settings of the last .nrs file that keeps them, which saveFile writes again.
+    //! The render settings of the last .nrs file that keeps them.
     const std::optional<Render::RenderOptions>& getSceneOptions() const { return sceneOptions; }
     [[nodiscard]] std::expected<void, Core::Error> setFrame(int frame);
-    [[nodiscard]] std::expected<void, Core::Error> saveFile(const std::filesystem::path& path) const;
+    [[nodiscard]] std::expected<void, Core::Error> saveFile(const std::filesystem::path& path, const Render::RenderOptions& options) const;
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void clear();
 

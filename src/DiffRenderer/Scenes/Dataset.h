@@ -62,6 +62,9 @@ struct Dataset {
     std::string name;
     Kind kind = Kind::Scene;
     std::vector<View> train;
+    //! The views that the training evaluates on; empty when the dataset has no validation split.
+    std::vector<View> validation;
+    //! The views of the final metrics.
     std::vector<View> test;
     //! The start points for the methods that need them: SfM points or random points.
     PointCloud points;
@@ -71,6 +74,9 @@ struct Dataset {
     float extent = 1.0f;
     //! The known volume of a volume scenario, for the methods that may use it.
     std::optional<Volume> volume;
+
+    //! The validation views, or the test views when the dataset has no validation split.
+    std::span<const View> getEvaluationViews() const { return validation.empty() ? std::span<const View>(test) : std::span<const View>(validation); }
 };
 
 struct DatasetInfo {
@@ -97,5 +103,7 @@ bool isAvailable(std::string_view id, const std::filesystem::path& dataRoot);
 [[nodiscard]] std::expected<Dataset, std::string> loadColmap(const std::filesystem::path& model, const std::filesystem::path& imageFolder,
                                                              const std::filesystem::path& normalFolder, const LoadOptions& options);
 [[nodiscard]] std::expected<Dataset, std::string> loadDataset(std::string_view id, const std::filesystem::path& dataRoot, const LoadOptions& options);
+//! Loads a folder in the NeRF-Synthetic layout as an object dataset with the name of the folder.
+[[nodiscard]] std::expected<Dataset, std::string> loadSyntheticFolder(const std::filesystem::path& folder, const LoadOptions& options);
 
 }

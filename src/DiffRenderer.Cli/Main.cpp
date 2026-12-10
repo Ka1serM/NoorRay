@@ -58,7 +58,7 @@ constexpr std::string_view usage =
     "usage: diffrenderer [--list] [--algorithm <id>|all]... [--iterations <n>] [--seed <n>] [--learning-rate-scale <x>]\n"
     "                    [--no-boundary-term] [--report <file.json>]\n"
     "       diffrenderer --dataset <id> [--downscale <n>]\n"
-    "       diffrenderer --scenario <dataset id> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
+    "       diffrenderer --scenario <dataset id or folder> [--method <id>|all]... [--iterations <n>] [--seconds <s>] [--evaluate-every <n>]\n"
     "                    [--test-stride <n>] [--downscale <n>] [--seed <n>] [--max-gaussians <n>] [--sh-degree <n>] [--out <folder>]\n"
     "       diffrenderer --colmap <folder with sparse/0, images and normals> --ply <file.ply> [--method <id>] [--iterations <n>]\n"
     "                    [--max-gaussians <n>] [--sh-degree <n>] [--downscale <n>] [--seed <n>] [--spz <file.spz>]\n"
@@ -226,7 +226,10 @@ std::expected<void, std::string> writeMesh(const MeshMethod& method, const std::
 }
 
 int runScenario(const Options& options) {
-    const std::expected<Scenes::Dataset, std::string> dataset = Scenes::loadDataset(*options.scenario, DIFFRENDERER_DATA_ROOT, options.loadOptions);
+    const std::filesystem::path folder(*options.scenario);
+    const std::expected<Scenes::Dataset, std::string> dataset = std::filesystem::is_directory(folder)
+                                                                    ? Scenes::loadSyntheticFolder(folder, options.loadOptions)
+                                                                    : Scenes::loadDataset(*options.scenario, DIFFRENDERER_DATA_ROOT, options.loadOptions);
     if (!dataset) {
         std::println(stderr, "{}", dataset.error());
         return 1;
@@ -256,7 +259,8 @@ int runScenario(const Options& options) {
         std::println(stderr, "{}", opened.error().message);
         return 1;
     }
-    std::println("{}: {} train, {} test views; {} methods", dataset->name, dataset->train.size(), dataset->test.size(), methods->size());
+    std::println("{}: {} train, {} validation, {} test views, {} start points; {} methods", dataset->name, dataset->train.size(), dataset->validation.size(),
+                 dataset->test.size(), dataset->points.positions.size(), methods->size());
     while (!comparison.isFinished()) {
         const std::size_t current = comparison.getCurrentIndex();
         if (std::expected<void, NoorRHI::Error> stepped = comparison.step(); !stepped) {
@@ -285,6 +289,11 @@ int runScenario(const Options& options) {
         }
     if (isTrained(catalog.getMeshRasterization()))
         if (std::expected<void, std::string> written = writeMesh(catalog.getMeshRasterization(), options.output, "mesh.obj"); !written) {
+            std::println(stderr, "{}", written.error());
+            return 1;
+        }
+    if (isTrained(catalog.getPathTracedMesh()))
+        if (std::expected<void, std::string> written = writeMesh(catalog.getPathTracedMesh(), options.output, "mesh.obj"); !written) {
             std::println(stderr, "{}", written.error());
             return 1;
         }

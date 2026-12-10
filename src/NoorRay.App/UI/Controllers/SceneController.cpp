@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <format>
 #include <limits>
 #include <memory>
@@ -204,6 +205,20 @@ Scene::Light makeLight(const Scene::LightType type, const Core::Bounds& bounds) 
     return light;
 }
 
+//! Blender is Z-up and NoorRay is Y-up: Blender (x, y, z) is NoorRay (x, z, -y).
+constexpr Core::float3 fromBlender(const float x, const float y, const float z) {
+    return {x, z, -y};
+}
+
+//! Blender's default world colour, sRGB 0.25 as linear.
+constexpr float defaultWorldGrey = 0.050876f;
+constexpr float defaultCubeSize = 2.0f;
+constexpr float defaultLightPower = 1000.0f;
+constexpr float defaultLightRadius = 0.1f;
+constexpr float defaultLensMillimetres = 50.0f;
+constexpr Core::float2 defaultSensorMillimetres{36.0f, 20.25f};
+constexpr float millimetresPerMetre = 1000.0f;
+
 //! "Sun" becomes "Sun.001", and "Sun.001" becomes "Sun.002", up to the first name that no object of the kind has.
 template <typename Objects>
 std::string copyName(const std::string& name, const Objects& objects) {
@@ -329,7 +344,7 @@ void SceneController::onSave() {
     RmlKit::UI::FileDialog::openFolder(window, RmlKit::UI::FolderKind::Export, scenePath.parent_path(), [this](const std::filesystem::path& folder) {
         const std::string stem = scenePath.empty() ? std::string("scene") : scenePath.stem().string();
         const std::filesystem::path target = folder / (stem + ".nrs");
-        if (auto saved = session.saveFile(target); !saved) {
+        if (auto saved = session.saveFile(target, viewports.getEvents().finalOptions()); !saved) {
             model.report(ReportLevel::Error, "scene", std::format("NoorRay cannot save {}: {}", target.string(), saved.error().message));
             return;
         }
@@ -345,6 +360,42 @@ void SceneController::onNew() {
     scenePath.clear();
     app.outliner.fileName.clear();
     select(Selection{});
+    sceneChanged();
+}
+
+//! Blender's startup scene: a cube, a point light and a camera in a grey world.
+void SceneController::openDefaultScene() {
+    Scene::Scene& scene = session.getScene();
+    const Scene::InstanceHandle cube = Import::Primitives::add(scene, Import::Primitive::Cube);
+    scene.setLocalTransform(scene.findNode(cube), Core::Transform::fromTrs({}, {}, {defaultCubeSize, defaultCubeSize, defaultCubeSize}));
+
+    Scene::Light light;
+    light.name = "Light";
+    light.type = Scene::LightType::Point;
+    light.power = defaultLightPower;
+    light.radius = defaultLightRadius;
+    light.transform = Core::Transform::fromTrs(fromBlender(4.076f, 1.005f, 5.904f), {}, {1.0f, 1.0f, 1.0f});
+    addLightNode(scene, std::move(light));
+
+    Scene::Camera camera;
+    camera.name = "Camera";
+    camera.sensor.width = defaultSensorMillimetres.x / millimetresPerMetre;
+    camera.sensor.height = defaultSensorMillimetres.y / millimetresPerMetre;
+    camera.verticalFov = 2.0f * std::atan(0.5f * defaultSensorMillimetres.y / defaultLensMillimetres);
+    camera.transform = Core::Transform::lookAt(fromBlender(7.3589f, -6.9258f, 4.9583f), {}, {0.0f, 1.0f, 0.0f});
+    camera.previousTransform = camera.transform;
+    const Scene::CameraHandle added = scene.addCamera(camera);
+    scene.addNode({camera.name, camera.transform, {}, added});
+    scene.setActiveCamera(added);
+
+    Scene::Environment environment;
+    environment.color = {defaultWorldGrey, defaultWorldGrey, defaultWorldGrey};
+    environment.visibleToCamera = true;
+    environment.opaque = true;
+    scene.setEnvironment(environment);
+
+    viewports.followActiveCamera();
+    viewports.applyCamera();
     sceneChanged();
 }
 

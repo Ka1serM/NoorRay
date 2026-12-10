@@ -19,7 +19,7 @@ struct Budget {
     int iterations = 30000;
     //! The limit of the training time in seconds, without the evaluations; 0 sets no limit.
     double seconds = 0.0;
-    //! Evaluates every n iterations on every testStride-th test view; 0 evaluates only at the end, which always uses every test view.
+    //! Evaluates every n iterations on every testStride-th validation view, or test view without a validation split; 0 evaluates only at the end, which always uses every test view.
     int evaluateEvery = 0;
     std::uint32_t testStride = 1;
 };

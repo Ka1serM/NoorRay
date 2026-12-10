@@ -158,40 +158,10 @@ std::expected<void, Core::Error> Session::record(NoorRHI::CommandList& list) {
         if (auto uploaded = update(); !uploaded)
             return uploaded;
     updated = false;
-    const float time = motionTime();
-    if (auto moved = gpuScene.setMotionTime(scene, time); !moved)
-        return moved;
     if (renderer.getSettings().shading == Render::Shading::PathTraced)
         if (auto built = gpuScene.buildAccelerationStructures(scene, renderer.getSettings().getWavefrontSettings().tracesGaussians()); !built)
             return built;
-    const Scene::Camera& active = *scene.findActiveCamera();
-    if (active.motion.empty()) {
-        motionCamera.reset();
-        return renderer.record(list, gpuScene, active);
-    }
-    Scene::Camera camera = active;
-    camera.transform = Core::interpolateMotion(active.motion, time);
-    camera.previousTransform = motionCamera.value_or(camera.transform);
-    motionCamera = camera.transform;
-    return renderer.record(list, gpuScene, camera);
-}
-
-float Session::motionTime() const {
-    std::uint32_t bits = renderer.getSampleCount();
-    bits = (bits << 16u) | (bits >> 16u);
-    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xaaaaaaaau) >> 1u);
-    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xccccccccu) >> 2u);
-    bits = ((bits & 0x0f0f0f0fu) << 4u) | ((bits & 0xf0f0f0f0u) >> 4u);
-    bits = ((bits & 0x00ff00ffu) << 8u) | ((bits & 0xff00ff00u) >> 8u);
-    //! The first sample takes the middle of the shutter, which a preview of one sample shows.
-    float quantile = static_cast<float>(bits) * 0x1p-32f + 0.5f;
-    quantile -= std::floor(quantile);
-    if (shutter.size() < 2)
-        return quantile;
-    const float position = quantile * static_cast<float>(shutter.size() - 1);
-    const std::size_t index = std::min(static_cast<std::size_t>(position), shutter.size() - 2);
-    const float t = position - static_cast<float>(index);
-    return (1.0f - t) * shutter[index] + t * shutter[index + 1];
+    return renderer.record(list, gpuScene, *scene.findActiveCamera());
 }
 
 void Session::requestPick(NoorRHI::CommandList& list, const std::uint32_t x, const std::uint32_t y) {

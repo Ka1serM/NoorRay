@@ -38,6 +38,14 @@ struct MeshAttribute {
 //! Vertex has one value per position; Corner has one value per triangle corner in the order of indices, like a Cycles corner attribute.
 enum class MeshDomain : std::uint8_t { Vertex, Corner };
 
+//! The positions and normals of a deforming mesh at evenly spaced times over the shutter for motion blur, key after key; the version names the keys.
+struct MeshMotion {
+    std::uint32_t keys = 0;
+    std::vector<Core::float3> positions;
+    std::vector<std::uint32_t> normals;
+    std::uint64_t version = 0;
+};
+
 //! Streams are separate arrays in their GPU encoding: octahedral normals, packTangent tangents, float2 UVs, unorm4x8 colors. A mesh without normals is flat.
 struct Mesh {
     std::string name;
@@ -57,6 +65,7 @@ struct Mesh {
     Core::Bounds bounds;
     std::shared_ptr<const MeshTopology> topology;
     std::vector<MeshAttribute> attributes;
+    MeshMotion motion;
 
     std::uint32_t getVertexCount() const { return static_cast<std::uint32_t>(positions.size()); }
     std::uint32_t getTriangleCount() const { return static_cast<std::uint32_t>(indices.size() / 3); }

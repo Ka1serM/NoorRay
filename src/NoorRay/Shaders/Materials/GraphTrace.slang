@@ -10,12 +10,15 @@ static Ptr<SceneData> graphTraceScene;
 static uint graphTraceInstance = invalidIndex;
 static uint graphTracePrimitive = 0;
 static uint graphTraceSeed = 0;
+//! The shutter time of the ray that hit, at which the helpers see the scene.
+static float graphTraceTime = 0.5;
 
-void setGraphTrace(Ptr<SceneData> scene, uint instance, uint primitive, uint seed) {
+void setGraphTrace(Ptr<SceneData> scene, uint instance, uint primitive, uint seed, float time) {
     graphTraceScene = scene;
     graphTraceInstance = instance;
     graphTracePrimitive = primitive;
     graphTraceSeed = seed;
+    graphTraceTime = time;
 }
 
 bool graphTraces() {
@@ -68,13 +71,14 @@ struct GraphTraceHit {
 
 GraphTraceHit loadGraphTraceHit(SceneRecord scene, uint instanceIndex, uint primitive, float2 barycentrics) {
     const InstanceData instance = scene.instances[instanceIndex];
+    const InstanceTransforms transforms = instanceTransforms(scene, instance, graphTraceTime);
     const MeshRecord mesh = scene.meshes[instance.meta.x];
     const uint3 vertices = loadTriangle(mesh, primitive);
     const float3 weights = float3(1.0 - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
-    const float3 p0 = transformPoint(instance.objectToWorld, loadPosition(mesh, vertices.x));
-    const float3 p1 = transformPoint(instance.objectToWorld, loadPosition(mesh, vertices.y));
-    const float3 p2 = transformPoint(instance.objectToWorld, loadPosition(mesh, vertices.z));
-    const float mirror = determinant3(instance.objectToWorld) < 0.0 ? -1.0 : 1.0;
+    const float3 p0 = transformPoint(transforms.objectToWorld, loadPosition(mesh, vertices.x, graphTraceTime));
+    const float3 p1 = transformPoint(transforms.objectToWorld, loadPosition(mesh, vertices.y, graphTraceTime));
+    const float3 p2 = transformPoint(transforms.objectToWorld, loadPosition(mesh, vertices.z, graphTraceTime));
+    const float mirror = determinant3(transforms.objectToWorld) < 0.0 ? -1.0 : 1.0;
     GraphTraceHit hit;
     hit.position = interpolate(p0, p1, p2, weights);
     hit.geometricNormal = safeNormalize(cross(p1 - p0, p2 - p0) * mirror);
@@ -82,9 +86,9 @@ GraphTraceHit loadGraphTraceHit(SceneRecord scene, uint instanceIndex, uint prim
     if (isNull(mesh.normals))
         return hit;
     const uint3 elements = streamElements(mesh, meshCornerNormals, primitive, vertices);
-    const float3 normal = interpolate(unpackOctahedral(mesh.normals[elements.x]), unpackOctahedral(mesh.normals[elements.y]),
-                                      unpackOctahedral(mesh.normals[elements.z]), weights);
-    const float3 world = safeNormalize(transformNormal(instance.worldToObject, normal));
+    const float3 normal = interpolate(loadNormal(mesh, elements.x, graphTraceTime), loadNormal(mesh, elements.y, graphTraceTime),
+                                      loadNormal(mesh, elements.z, graphTraceTime), weights);
+    const float3 world = safeNormalize(transformNormal(transforms.worldToObject, normal));
     if (dot(world, world) > 0.0)
         hit.normal = world;
     return hit;
@@ -109,10 +113,11 @@ bool graphTriangle(float3 position, out float3 corners[3]) {
         return false;
     const SceneRecord scene = SceneRecord(graphTraceScene);
     const InstanceData instance = scene.instances[graphTraceInstance];
+    const InstanceTransforms transforms = instanceTransforms(scene, instance, graphTraceTime);
     const MeshRecord mesh = scene.meshes[instance.meta.x];
     const uint3 vertices = loadTriangle(mesh, graphTracePrimitive);
     for (uint corner = 0; corner < 3; ++corner)
-        corners[corner] = transformPoint(instance.objectToWorld, loadPosition(mesh, vertices[corner])) - position;
+        corners[corner] = transformPoint(transforms.objectToWorld, loadPosition(mesh, vertices[corner], graphTraceTime)) - position;
     return true;
 }
 
@@ -181,7 +186,7 @@ float graphAo(float3 position, float3 normal, float4 settings) {
         GraphTraceFilter filter = makeGraphTraceFilter(settings.w > 0.5, true, true);
         RayHit hit;
         const uint flags = RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags;
-        if (!traceRayInline(scene.tlas, flags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), filter, hit))
+        if (!traceRayInline(scene.tlas, flags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), graphTraceTime, filter, hit))
             ++unoccluded;
     }
     return float(unoccluded) / float(samples);
@@ -276,7 +281,7 @@ float3 graphBevel(float3 position, float3 geometricNormal, float3 normal, float4
         filter.random = makeRandom(hashCombine(graphTraceSeed, sample));
         RayHit ignored;
         traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, makeGraphRay(position + diskNormal * height + offset, -diskNormal, 0.0, 2.0 * height),
-                       filter, ignored);
+                       graphTraceTime, filter, ignored);
         const uint hits = min(filter.count, localHitLimit);
         for (uint index = 0; index < hits; ++index) {
             const GraphTraceHit hit = loadGraphTraceHit(scene, graphTraceInstance, filter.primitives[index], filter.barycentrics[index]);
@@ -304,7 +309,7 @@ GraphTraceHit traceGraphRaycast(float3 position, float3 direction, float4 settin
         return result;
     const SceneRecord scene = SceneRecord(graphTraceScene);
     GraphTraceFilter filter = makeGraphTraceFilter(settings.y > 0.5, settings.z > 0.5, false);
-    if (!traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), filter, hit)) {
+    if (!traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, makeGraphRay(position, direction, 0.0, settings.x), graphTraceTime, filter, hit)) {
         hit.instanceId = invalidIndex;
         return result;
     }

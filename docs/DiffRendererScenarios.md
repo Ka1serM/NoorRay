@@ -11,6 +11,18 @@ DiffRenderer compares differentiable renderers **against each other on the same 
 
 The toy problems in `Algorithms/` stay as they are. They are the edge and discontinuity study (E1): each one has a known true parameter set.
 
+| Toy (`--algorithm`) | Method of the survey | Reference |
+|---|---|---|
+| `gaussian-splatting` | 3DGS | Kerbl et al. 2023 |
+| `surfel-splatting` | 2DGS: ray–splat intersection, low-pass filter, depth distortion, normal consistency | Huang et al. 2024 |
+| `rasterization` | analytic antialiasing | Laine et al. 2020, nvdiffrast |
+| `soft-rasterization` | soft coverage and softmax depth aggregation | Liu et al. 2019, Soft Rasterizer |
+| `volume-rendering` | emission–absorption ray marching | |
+| `path-tracing` | direct lighting with edge sampling of the silhouette and shadow edges | Li et al. 2018 |
+| `sdf-tracing` | SDF sphere tracing with scanline edge sampling | Li et al. 2018 on an SDF |
+| `radiant-foam` | Voronoi cell walk with the exact per-cell integral | Govindarajan et al. 2025 |
+| `gaussian-tracing` | 3D Gaussian ray tracing with scattering | Moenne-Loccoz et al. 2024 |
+
 ## Scenario kinds
 
 | Kind | Datasets | Loss | Metrics |
@@ -59,11 +71,11 @@ Check the exact values in the papers when a method is finished. Our ports may di
 |---|---|---|---|---|
 | `3dgs` | 3D Gaussians, SH degree 3 | tile-based splatting | Scene, Object, Volume | densification, opacity reset, as in the paper |
 | `3dgrt` | 3D Gaussians, SH degree 3 | ray tracing of proxy meshes, sorted by peak | Scene, Object, Volume | the 3DGS training; composites linear radiance, as the spectral path tracer does |
-| `2dgs` | 2D Gaussian surfels | ray–splat intersection | Scene, Object, Volume | depth distortion and normal consistency terms |
+| `2dgs` | 2D Gaussian surfels | ray–splat intersection | Scene, Object, Volume | planned, not implemented as a method; the toy `surfel-splatting` has the renderer and both regularizers |
 | `grid` | dense or sparse voxel grid: density + SH | emission–absorption ray marching | Scene, Object, Volume | Plenoxels-like, coarse-to-fine, TV regularizer |
 | `sdf` | SDF + colour voxel grid | sphere tracing of the opaque surface, relaxed boundary term (Wang et al. 2024) | Scene, Object | coarse-to-fine from 32³, redistancing after every step, mesh by marching cubes |
 | `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, xatlas textures; see the deviations below |
-| `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | slow, few views per step |
+| `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | planned, not implemented as a method; the toy `path-tracing` has direct lighting with edge sampling |
 | `dvr-tf` | the known volume + a 1D RGBA transfer function (64 piecewise-linear entries) | emission–absorption ray marching with the step of the dataset, manual adjoint (DiffDVR, Weiss and Westermann 2022) | Volume | only the transfer function is learned; the transfer function is not unique, so the test checks the PSNR, not the entries |
 
 ### Deviations of `mesh` from nvdiffrec

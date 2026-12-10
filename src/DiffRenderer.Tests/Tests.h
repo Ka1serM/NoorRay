@@ -22,6 +22,9 @@ Result testSpz(NoorRHI::Device& device);
 Result testRefinedSplatting(NoorRHI::Device& device);
 Result testPathTracing(NoorRHI::Device& device);
 Result testDirectVolume(NoorRHI::Device& device);
+Result testSurfelSplatting(NoorRHI::Device& device);
+Result testRadiantFoam(NoorRHI::Device& device);
+Result testSoftRasterization(NoorRHI::Device& device);
 #ifdef NOORRAY_GAUSSIAN_TRACING
 Result testGaussianTracing(NoorRHI::Device& device);
 Result testGaussianMethod(NoorRHI::Device& device);

@@ -250,6 +250,12 @@ struct GraphRange {
                       std::numeric_limits<float>::infinity()};
 };
 
+//! A hit input with a known value, for evaluateUniform.
+struct GraphInputValue {
+    GraphInput input;
+    Core::float4 value;
+};
+
 //! What evaluateRange knows besides the values: the bounds of each texture slot and, for one instance, its attributes and the hit side.
 struct GraphRangeInputs {
     std::span<const GraphRange> textures;
@@ -285,8 +291,9 @@ public:
     std::uint32_t getOutput(const GraphOutput output) const { return source.outputs[static_cast<std::size_t>(output)]; }
     //! The constant value of a value, when it is a constant.
     const float* constantOf(std::uint32_t value) const;
-    //! The value from the constants and parameter values alone, or none when it reads the hit, a texture or a function.
-    std::optional<Core::float4> evaluateUniform(std::uint32_t value, std::span<const Core::float4> parameters) const;
+    //! The value from the constants, parameter values and the given inputs alone, or none when it reads another input, a texture or a function.
+    std::optional<Core::float4> evaluateUniform(std::uint32_t value, std::span<const Core::float4> parameters,
+                                                std::span<const GraphInputValue> inputs = {}) const;
     //! One component of a value when it is uniform, also where other components or a mix factor vary: a mix of equal values or a product with zero.
     std::optional<float> evaluateUniformComponent(std::uint32_t value, std::uint32_t component, std::span<const Core::float4> parameters) const;
     //! Bounds of a value over all hits from what inputs knows; other hit inputs and functions have no bounds.

@@ -395,7 +395,8 @@ const float* Graph::constantOf(const std::uint32_t value) const {
     return instruction.op == GraphOp::Constant ? &source.constants[instruction.index] : nullptr;
 }
 
-std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, const std::span<const Core::float4> parameters) const {
+std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, const std::span<const Core::float4> parameters,
+                                                   const std::span<const GraphInputValue> knownInputs) const {
     std::vector<std::optional<Values>> values(value + 1);
     for (std::uint32_t index = 0; index <= value; ++index) {
         const GraphInstruction& instruction = source.instructions[index];
@@ -433,6 +434,10 @@ std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, co
                 values[index] = blackbody(component(0, 0));
             break;
         case GraphOp::Input:
+            for (const GraphInputValue& known : knownInputs)
+                if (static_cast<GraphInput>(instruction.index) == known.input)
+                    values[index] = Values{known.value.x, known.value.y, known.value.z, known.value.w};
+            break;
         case GraphOp::Texture:
         case GraphOp::Reflect:
         case GraphOp::Refract:

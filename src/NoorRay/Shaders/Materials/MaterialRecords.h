@@ -55,7 +55,7 @@ struct ShadingContext {
     float4 rayDepth;
     //! The colour of the object.
     float4 objectColor;
-    //! The pass index of the object, the transparent depth, 1 for a perspective camera, and 0.
+    //! The pass index of the object, the transparent depth, 1 for a perspective camera, and the shutter time of the path in [0, 1].
     float4 objectInfo;
     //! UV sets 4 to 7, after the other members so that the members keep their indices.
     float4 uv45;

@@ -32,6 +32,8 @@ struct LightBake {
     Core::float3 average{1.0f, 1.0f, 1.0f};
     //! The texture is over the leaving direction, for a shader that reads only the direction, such as an IES profile.
     bool directional = false;
+    //! The emission over the Ray Length divided by average, for a shader that reads only the Ray Length, or null.
+    NoorRHI::Ptr<NoorRHI::float4> distanceTable;
 };
 
 //! The device buffers one bake reads besides its output.
@@ -65,10 +67,9 @@ struct VolumeGrid {
     bool counting = false;
 };
 
-//! The radiance of a world graph over an equirect map of width by width / 2 texels as RGB9E5, on its way back from the device.
+//! The radiance of a world graph over an equirect map of width by width / 2 texels as RGB9E5.
 struct WorldBake {
     NoorRHI::Buffer<std::uint32_t> output;
-    NoorRHI::Readback<std::uint32_t> readback;
     BakeInputs inputs;
     std::uint32_t width = 0;
 };
@@ -101,7 +102,7 @@ public:
                                                                 std::span<const Core::float4> parameters, std::span<const Scene::MaterialTexture> graphTextures,
                                                                 const TextureTable& textures, VolumeGrid& grid);
 
-    //! Starts the bake of a world graph in the axes of the environment without rotation; the texels are back once its readback is ready.
+    //! Starts the bake of a world graph in the axes of the environment without rotation; the bake runs before any later submission.
     [[nodiscard]] std::expected<void, Core::Error> bakeWorld(NoorRHI::Device& device, const Scene::Environment& environment, const TextureTable& textures,
                                                              std::uint32_t kind, std::uint32_t width, WorldBake& world);
 
@@ -140,6 +141,18 @@ private:
     NoorRHI::ComputePipeline averagePipeline;
     //! The light bakes by light key; a bake without a light at the next update goes.
     std::unordered_map<std::uint64_t, Entry> entries;
+
+    struct DistanceTable {
+        std::uint64_t key = 0;
+        NoorRHI::Buffer<NoorRHI::float4> values;
+        Core::float3 peak;
+        bool known = false;
+        bool applies = false;
+        bool used = false;
+    };
+
+    //! The distance tables of the lights, by light key.
+    std::unordered_map<std::uint64_t, DistanceTable> distanceTables;
     std::vector<LightBake> lights;
 };
 

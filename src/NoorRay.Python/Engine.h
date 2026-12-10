@@ -90,7 +90,7 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> open(std::uint32_t width, std::uint32_t height);
     //! Brings the scene to the Blender depsgraph; it reads the depsgraph through bpy, so the caller holds the GIL.
     [[nodiscard]] std::expected<void, Core::Error> sync(const Object& depsgraph, bool approximate);
-    //! Reads the transforms at the time of the depsgraph as motion key key of keys, after a sync at the frame.
+    //! Reads the transforms and the deformed vertices at the time of the depsgraph as motion key key of keys, after a sync at the frame.
     [[nodiscard]] std::expected<void, Core::Error> syncMotion(const Object& depsgraph, std::uint32_t key, std::uint32_t keys);
     //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve; none turns motion blur off and removes the motion keys.
     void setShutter(std::vector<float> quantiles);
@@ -129,6 +129,7 @@ public:
     bool isComplete() const { return !changed && session.getRenderer().isComplete(); }
     std::uint32_t getSampleCount() const { return session.getRenderer().getSampleCount(); }
     std::string getCompileNotice() const { return session.getRenderer().getCompileNotice(); }
+    Render::CompileProgress getCompileProgress() const { return session.getRenderer().getCompileProgress(); }
     //! The size of the last resize, also before the next render opens it.
     std::uint32_t getWidth() const { return session.getRenderer().getRequestedWidth(); }
     std::uint32_t getHeight() const { return session.getRenderer().getRequestedHeight(); }
@@ -137,6 +138,8 @@ public:
 
 private:
     void setProjection(Scene::Camera& camera, const CameraView& view) const;
+    //! The view keeps its own place; only a view through the scene camera, or a final render, takes the motion keys of the camera.
+    void applyCameraMotion();
     [[nodiscard]] std::expected<void, Core::Error> submit(NoorRHI::CommandList&& list);
     //! Drops the finished frames from inFlight, and notes whether the last of them was slow.
     void retireFinished();

@@ -18,10 +18,24 @@ struct VisibilityArguments {
     uint firstTriangle;
 };
 
+//! The root arguments of the solid preview, which shades the visibility buffer in grey while the path tracer kernels compile.
+struct SolidPreviewArguments {
+    Ptr<SceneData> scene;
+    Ptr<CameraRecord> camera;
+    Ptr<uint2> draws;
+    UintTextureHandle visibility;
+    uint drawCount;
+    uint width;
+    uint height;
+    StorageTextureHandle destination;
+    uint padding;
+};
+
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
 #include <cstddef>
 static_assert(sizeof(NoorRay::Shaders::VisibilityArguments) == 32);
 static_assert(offsetof(NoorRay::Shaders::VisibilityArguments, jitter) == 16);
+static_assert(sizeof(NoorRay::Shaders::SolidPreviewArguments) == 48);
 #endif

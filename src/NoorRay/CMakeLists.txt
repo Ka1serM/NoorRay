@@ -62,6 +62,7 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         AlphaGraph
         VisibilityVertex
         VisibilityFragment
+        SolidPreview
         ResetSplats
         ProjectSplats
         PrepareSplatSort
@@ -80,6 +81,8 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         DisplaceScatter
         BakeGraph
         AverageLightBake
+        EnvironmentCells
+        EnvironmentPyramid
         EncodeBc7
         PrepareTexels
         BuildBricks

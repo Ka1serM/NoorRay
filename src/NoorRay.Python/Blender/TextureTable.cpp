@@ -473,7 +473,8 @@ void TextureTable::settle(Reader& reader, Diagnostics& diagnostics, Scene::Scene
         const std::optional<NoorRHI::ImageFormat> unorm = unormOf(texture.format);
         if (unorm)
             texture.format = *unorm;
-        texture.srgb = isSrgb(entry.space) && (unorm || NoorRHI::getFormatInfo(texture.format).blockExtent == 1);
+        //! BC6H keeps its blocks too: as Cycles converts an sRGB float image, a lookup decodes its filtered texels.
+        texture.srgb = isSrgb(entry.space);
         //! A non-linear curve holds only in [0, 1], so float texels convert here instead of on the GPU.
         if (const std::vector<float>* conversion = isDirect(entry.space) ? nullptr : gpuConversion(reader, entry.space)) {
             if (isFloat(texture.format) && !isLinear(*conversion)) {

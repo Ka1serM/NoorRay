@@ -19,6 +19,6 @@ void evaluateFixedMaterials(uint3 id : SV_DispatchThreadID) {
     const SceneRecord scene = SceneRecord(frame.scene);
     const PathHit hit = loadHit(frame.pool, slot);
     const RayCone cone = propagate(unpackRayCone(asuint(frame.pool.origin[slot].w)), hit.t);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.direction[slot].xyz, hit.t, cone);
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.direction[slot].xyz, hit.t, cone, slotTime(frame, slot));
     frame.pool.closures[slot] = fixedClosure(scene, surface.context, surface.material);
 }

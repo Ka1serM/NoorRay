@@ -17,6 +17,17 @@ using Scene::Change;
 
 constexpr Change allChanges = Scene::lightingChanges | Change::Camera;
 
+//! The camera record keeps the axes of the camera without their scale.
+Core::Transform withoutScale(Core::Transform transform) {
+    for (int column = 0; column < 3; ++column) {
+        const float length = Core::length(transform.getColumn(column));
+        if (length > 0.0f)
+            for (int row = 0; row < 3; ++row)
+                transform.rows[row][column] /= length;
+    }
+    return transform;
+}
+
 void writeRows(NoorRHI::float4 (&rows)[3], const Core::Transform& transform) {
     for (int row = 0; row < 3; ++row)
         rows[row] = {transform.rows[row][0], transform.rows[row][1], transform.rows[row][2], transform.rows[row][3]};
@@ -63,13 +74,13 @@ std::expected<void, Core::Error> GpuScene::uploadInstances(const Scene::Scene& s
         data.info = {Core::packHalf2(instance.color.x, instance.color.y), Core::packHalf2(instance.color.z, instance.color.w),
                      std::min(instance.passIndex, 0xffffu) | static_cast<std::uint32_t>(std::lround(instance.random * 65535.0f)) << 16,
                      static_cast<std::uint32_t>(i * attributeCount)};
+        const NoorRHI::uint2 motion = i < instanceMotion.size() ? instanceMotion[i] : NoorRHI::uint2{};
+        data.motion = {motion.x, motion.y, 0, 0};
         std::ranges::copy(instance.attributes, attributes.begin() + std::ptrdiff_t(i * attributeCount));
     }
     if (auto uploaded = uploadValues<Shaders::InstanceData>(*device, instances, values); !uploaded)
         return uploaded;
     instanceValues = std::move(values);
-    //! The device now has the synced transforms, so the next motion time moves every instance with keys again.
-    motionTransforms.clear();
     if (attributes.empty())
         instanceAttributes = {};
     else if (auto uploaded = uploadValues<Core::float4>(*device, instanceAttributes, attributes); !uploaded)
@@ -77,43 +88,65 @@ std::expected<void, Core::Error> GpuScene::uploadInstances(const Scene::Scene& s
     return uploadRasterDraws(scene);
 }
 
-std::expected<void, Core::Error> GpuScene::setMotionTime(const Scene::Scene& scene, const float time) {
+void GpuScene::setShutter(std::vector<float> quantiles) {
+    if (quantiles == shutterValues)
+        return;
+    shutterValues = std::move(quantiles);
+    shutterChanged = true;
+}
+
+std::expected<void, Core::Error> GpuScene::uploadMotion(const Scene::Scene& scene) {
+    std::vector<NoorRHI::MotionKey> keys;
+    const auto append = [&](const std::span<const Core::Transform> transforms, const auto convert) {
+        if (transforms.size() < 2)
+            return NoorRHI::uint2{};
+        std::vector<NoorRHI::float4x4> matrices;
+        for (const Core::Transform& transform : transforms)
+            matrices.push_back(convert(transform).toMatrix());
+        const std::vector<NoorRHI::MotionKey> made = NoorRHI::makeMotionKeys(matrices);
+        const NoorRHI::uint2 range{static_cast<std::uint32_t>(keys.size()), static_cast<std::uint32_t>(made.size())};
+        keys.insert(keys.end(), made.begin(), made.end());
+        return range;
+    };
+    const auto same = [](const Core::Transform& transform) { return transform; };
     const std::span<const Scene::Instance> sceneInstances = scene.getInstances().getValues();
-    const bool moves = std::ranges::any_of(sceneInstances, [](const Scene::Instance& instance) { return !instance.motion.empty(); });
-    if ((moves || !motionTransforms.empty()) && instanceValues.size() == sceneInstances.size()) {
-        std::vector<Core::Transform> transforms(sceneInstances.size());
-        std::vector<std::uint8_t> moved(sceneInstances.size(), 0);
-        std::size_t first = sceneInstances.size();
-        std::size_t last = 0;
-        for (std::size_t index = 0; index < sceneInstances.size(); ++index) {
-            const Scene::Instance& instance = sceneInstances[index];
-            transforms[index] = instance.motion.empty() ? instance.transform : Core::interpolateMotion(instance.motion, time);
-            const Core::Transform& previous = index < motionTransforms.size() ? motionTransforms[index] : instance.transform;
-            if (transforms[index] == previous)
-                continue;
-            Shaders::InstanceData& data = instanceValues[index];
-            writeRows(data.objectToWorld, transforms[index]);
-            writeRows(data.worldToObject, transforms[index].inverse());
-            writeRows(data.previousObjectToWorld, previous);
-            moved[index] = 1;
-            first = std::min(first, index);
-            last = index;
-        }
-        if (first <= last) {
-            const std::span<const Shaders::InstanceData> range(instanceValues.data() + first, last + 1 - first);
-            if (auto uploaded = Core::check(instances.upload(range, first)); !uploaded)
-                return uploaded;
-            if (auto result = lights.moveEmitters(scene, transforms, moved); !result)
-                return result;
-        }
-        accelerationStructures.setMotionTransforms(moves ? transforms : std::vector<Core::Transform>{});
-        motionTransforms = moves ? std::move(transforms) : std::vector<Core::Transform>{};
+    instanceMotion.assign(sceneInstances.size(), {});
+    for (std::size_t index = 0; index < sceneInstances.size(); ++index)
+        instanceMotion[index] = append(sceneInstances[index].motion, same);
+    accelerationStructures.setMotion(keys, instanceMotion);
+    const std::span<const Scene::Light> sceneLights = scene.getLights().getValues();
+    std::vector<Shaders::LightMotion> lightValues(sceneLights.size());
+    bool lightsMove = false;
+    for (std::size_t index = 0; index < sceneLights.size(); ++index) {
+        const Scene::Light& light = sceneLights[index];
+        writeRows(lightValues[index].referenceToLight, light.transform.inverse());
+        const NoorRHI::uint2 range = append(light.motion, same);
+        lightValues[index].keys = {range.x, range.y, 0, 0};
+        lightsMove = lightsMove || range.y >= 2;
     }
-    const bool lightsMove = std::ranges::any_of(scene.getLights().getValues(), [](const Scene::Light& light) { return !light.motion.empty(); });
-    if (lightsMove || lightsMoved)
-        if (auto result = lights.moveLights(*device, scene, bakes.getLights(), lightsMove ? time : -1.0f); !result)
-            return result;
-    lightsMoved = lightsMove;
+    //! The camera keys come last, so that a new camera keeps the keys of the instances and their TLAS.
+    const Scene::Camera* camera = scene.findActiveCamera();
+    const NoorRHI::uint2 cameraRange = camera ? append(camera->motion, withoutScale) : NoorRHI::uint2{};
+    bool meshesMove = false;
+    for (std::uint32_t index = 0; index < meshes.getCount(); ++index)
+        meshesMove = meshesMove || meshes.getMesh(index).motionKeys >= 2;
+    if (keys.empty())
+        motionKeys = {};
+    else if (auto uploaded = uploadValues<NoorRHI::MotionKey>(*device, motionKeys, keys); !uploaded)
+        return uploaded;
+    if (!lightsMove)
+        lightMotion = {};
+    else if (auto uploaded = uploadValues<Shaders::LightMotion>(*device, lightMotion, lightValues); !uploaded)
+        return uploaded;
+    if (shutterValues.size() < 2)
+        shutter = {};
+    else if (auto uploaded = uploadValues<float>(*device, shutter, shutterValues); !uploaded)
+        return uploaded;
+    hostRecord.motionKeys = motionKeys ? motionKeys.getPtr().as<Core::float4>() : NoorRHI::Ptr<Core::float4>{};
+    hostRecord.lightMotion = lightMotion ? lightMotion.getPtr() : NoorRHI::Ptr<Shaders::LightMotion>{};
+    hostRecord.shutter = shutter ? shutter.getPtr() : NoorRHI::Ptr<float>{};
+    const bool anything = !keys.empty() || meshesMove;
+    hostRecord.motion = {shutter ? static_cast<std::uint32_t>(shutterValues.size()) : 0u, cameraRange.y, anything ? 1u : 0u, cameraRange.x};
     return {};
 }
 
@@ -176,9 +209,9 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
         changes |= Change::Lights;
     if (std::exchange(volumeModeChanged, false))
         changes |= Change::Volumes;
+    if (std::exchange(shutterChanged, false))
+        changes |= Change::Motion;
     //! A bake that the device has not sent back yet is polled again each frame.
-    if (environment.isBaking())
-        changes |= Change::Environment;
     if (volumes.isBaking())
         changes |= Change::Volumes;
     lastChange = changes;
@@ -203,7 +236,8 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     std::expected<bool, Core::Error> displaced = displacement.update(*device, scene, change, first, textures, meshes);
     if (!displaced)
         return std::unexpected(std::move(displaced.error()));
-    if (first || has(Change::MeshTopology | Change::MeshPositions | Change::MeshReplaced | Change::MaterialSet | Change::InstanceSet) || *displaced)
+    if (first || has(Change::MeshTopology | Change::MeshPositions | Change::MeshReplaced | Change::MaterialSet | Change::InstanceSet | Change::Motion)
+        || *displaced)
         if (auto result = meshes.uploadRecords(*device, scene); !result)
             return result;
     if (has(Change::InstanceSet | Change::InstanceTransforms | Change::MaterialSet | Change::MaterialValues | Change::Textures | Change::MeshTopology
@@ -225,8 +259,8 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
                                    instanceLights.begin() + std::min<std::size_t>(moved.end, instanceLights.size()),
                                    [](const std::uint32_t light) { return light != Shaders::invalidIndex; });
     const bool lightsChanged = emittersMoved
-                               || has(Change::Lights | Change::InstanceSet | Change::MeshPositions | Change::MeshTopology | Change::MeshReplaced
-                                      | Change::MaterialSet | Change::MaterialValues | Change::Textures | Change::Volumes);
+                               || has(Change::Lights | Change::Motion | Change::InstanceSet | Change::MeshPositions | Change::MeshTopology
+                                      | Change::MeshReplaced | Change::MaterialSet | Change::MaterialValues | Change::Textures | Change::Volumes);
     if (has(Change::Lights | Change::Textures))
         if (auto result = bakes.updateLights(*device, scene, textures); !result)
             return result;
@@ -244,7 +278,10 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     if (lightsChanged)
         if (auto result = lights.update(*device, scene, materials.getInfos(), bakes.getLights()); !result)
             return result;
-    if (lightsChanged || has(Change::InstanceTransforms | Change::InstanceSet | Change::MeshTopology | Change::MeshReplaced))
+    if (first || has(Change::Motion | Change::InstanceSet | Change::Lights | Change::Camera | Change::MeshTopology | Change::MeshReplaced))
+        if (auto result = uploadMotion(scene); !result)
+            return result;
+    if (lightsChanged || has(Change::InstanceTransforms | Change::InstanceSet | Change::MeshTopology | Change::MeshReplaced | Change::Motion))
         if (auto result = uploadInstances(scene); !result)
             return result;
     if (has(Change::GaussianSet | Change::GaussianValues))
@@ -294,7 +331,7 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     hostRecord.counts = {static_cast<std::uint32_t>(scene.getInstances().size()), lights.getCount(), gaussians.getCount(), volumes.getCount()};
     environment.fill(hostRecord);
     //! The light tree weighs the environment by the irradiance of its average radiance on a surface.
-    hostRecord.environmentParams.y = scene.getEnvironment().sampled ? environment.getAverageLuminance() : 0.0f;
+    hostRecord.environmentParams.y = scene.getEnvironment().sampled ? environment.getSelectionScale() : 0.0f;
     hostRecord.environmentParams.w = sceneRadius;
     fillFlags();
     const Core::float3 center = bounds.isEmpty() ? Core::float3{} : bounds.center();

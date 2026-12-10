@@ -194,7 +194,9 @@ struct FilmRecord {
     uint approximatesSpecular;
     //! The factor of the output.
     float exposure;
-    uint3 padding;
+    uint padding;
+    //! Per pixel of a realtime frame of a moving scene: the change over the shutter, and the depth and motion of the nearest hit; written with lighting.
+    Ptr<float4> shutter;
 };
 
 //! The primary hits of the raster pass.

@@ -8,6 +8,7 @@ import Common.Math;
 import Common.Random;
 import Common.RayCone;
 import Scene.Camera;
+import Scene.Motion;
 import Spectral.Wavelengths;
 
 //! Sobol patterns: 0 film and lens, 1 wavelength, then patternsPerBounce per depth: light, BSDF and roulette, medium point, medium light.
@@ -17,6 +18,8 @@ static const uint patternsPerBounce = 4u;
 static const uint patternFirstBounce = 2u;
 //! The subsurface probe of each depth has a pattern outside the bounce patterns, because the medium patterns of a depth precede its surface hit.
 static const uint patternSubsurface = 0x53535300u;
+//! The shutter time of a camera path, which all its rays share.
+static const uint patternTime = 0x54494d45u;
 
 WavefrontFrame loadFrame(WavefrontArguments arguments) { return WavefrontFrame(arguments.frame); }
 
@@ -192,19 +195,38 @@ Wavelengths pathWavelengths(SceneRecord scene, PathState path) {
 #endif
 }
 
-SobolSampler pathSampler(WavefrontFrame frame, PathState path, uint pattern) {
+SobolSampler pixelSampler(WavefrontFrame frame, uint pixel, uint sampleIndex, uint pattern) {
     SobolSampler sampler;
-    sampler.index = path.sampleIndex;
+    sampler.index = sampleIndex;
     sampler.dimension = pattern;
     sampler.mask = frame.blueNoise;
     const uint width = frame.film.width;
-    sampler.coordinate = uint2(path.pixel % width, path.pixel / width);
+    sampler.coordinate = uint2(pixel % width, pixel / width);
     sampler.slice = frame.options.y;
-    const uint pixelSeed = hashCombine(path.pixel, frame.settings.w);
+    const uint pixelSeed = hashCombine(pixel, frame.settings.w);
     sampler.seed = isNull(sampler.mask) ? pixelSeed : frame.settings.w;
     sampler.low = pixelSeed & 0x00ffffffu;
     sampler.tile = blueNoiseTile(sampler.coordinate);
     return sampler;
+}
+
+SobolSampler pathSampler(WavefrontFrame frame, PathState path, uint pattern) { return pixelSampler(frame, path.pixel, path.sampleIndex, pattern); }
+
+//! The shutter time of the sample of a pixel: each sample sees the scene at one time, and the samples of a pixel spread over the shutter.
+float sampleTime(WavefrontFrame frame, uint pixel, uint sampleIndex) {
+    const SceneRecord scene = SceneRecord(frame.scene);
+    if (!sceneMoves(scene))
+        return 0.5;
+    SobolSampler sampler = pixelSampler(frame, pixel, sampleIndex, patternTime);
+    return shutterTime(scene, sampler.next());
+}
+
+float pathTime(WavefrontFrame frame, PathState path) { return sampleTime(frame, path.pixel, path.sampleIndex); }
+
+//! The shutter time of the path in a pool slot.
+float slotTime(WavefrontFrame frame, uint slot) {
+    const uint4 state = frame.pool.state[slot];
+    return sampleTime(frame, state.x, state.y);
 }
 
 //! The uniform of a resampling decision of a pixel: blue noise over the pixels and the frames when the mask is there, else the hash.

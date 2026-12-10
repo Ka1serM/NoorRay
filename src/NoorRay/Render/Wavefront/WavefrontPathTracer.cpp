@@ -419,8 +419,8 @@ std::expected<void, Core::Error> WavefrontPathTracer::record(NoorRHI::CommandLis
         return selected;
     list.upload(cameraBuffer, std::span<const Shaders::CameraRecord>(&camera, 1));
     cameraPosition = {camera.cameraToWorld[0].w, camera.cameraToWorld[1].w, camera.cameraToWorld[2].w};
-    //! Reservoir Splatting traces one RGB path per pixel; its shifts start at the traced primary hit, so they hold for every camera type.
-    const bool restirs = restirActive && settings.reuse == Reuse::Pt && !settings.rasterShading;
+    //! Reservoir Splatting traces one RGB path per pixel from the traced primary hit; a scene that moves has no ReSTIR PT, as a shift lacks the shutter time.
+    const bool restirs = restirActive && settings.reuse == Reuse::Pt && !settings.rasterShading && !scene.moves();
     WavefrontSettings traced = settings;
     Shaders::RasterRecord tracedRaster = raster;
     FilmHooks tracedHooks = hooks;
@@ -511,29 +511,51 @@ void WavefrontPathTracer::prefetchKernels(const VariantKey& key, const KernelVar
         kernels.push_back(&Shaders::shadeMedium);
         kernels.push_back(&Shaders::lightMedium);
     }
-    if (plain && restirs)
-        kernels.insert(kernels.end(), restirKernels.begin(), restirKernels.end());
-    //! A kernel that fails here fails again where the frame gets it, which reports it.
+    firstKernels.clear();
     for (const KernelVariants* kernel : kernels)
-        static_cast<void>(pipelines->isReady(*device, key.select(*kernel)));
-    static_cast<void>(pipelines->isReady(*device, *Shaders::evaluateFixedMaterials[0]));
+        firstKernels.push_back(&key.select(*kernel));
+    firstKernels.push_back(Shaders::evaluateFixedMaterials[0]);
+    //! A kernel that fails here fails again where the frame gets it, which reports it.
+    for (const NoorRHI::Shader* shader : firstKernels)
+        static_cast<void>(pipelines->isReady(*device, *shader));
+    if (plain && restirs)
+        for (const KernelVariants* kernel : restirKernels)
+            static_cast<void>(pipelines->isReady(*device, key.select(*kernel)));
+}
+
+std::expected<CompileProgress, Core::Error> WavefrontPathTracer::countCompiled() {
+    CompileProgress progress;
+    for (const NoorRHI::Shader* shader : firstKernels) {
+        std::expected<bool, Core::Error> ready = pipelines->isReady(*device, *shader);
+        if (!ready)
+            return std::unexpected(std::move(ready.error()));
+        ++progress.total;
+        progress.ready += *ready ? 1u : 0u;
+    }
+    pipelines->countMaterials(*device, progress);
+    return progress;
 }
 
 std::expected<bool, Core::Error> WavefrontPathTracer::prepare(const Gpu::GpuScene& scene, const WavefrontSettings& settings) {
     if (!device)
         return Core::fail(Core::ErrorCode::InvalidState, "the wavefront path tracer is not open");
     const VariantKey key = makeVariantKey(scene, settings);
-    const bool wanted = settings.reuse == Reuse::Pt && !settings.rasterShading;
+    const bool background = settings.compilesInBackground;
+    const bool wanted = settings.reuse == Reuse::Pt && !settings.rasterShading && !scene.moves();
     const Reuse compiling = std::exchange(compilingReuse, Reuse::Off);
     //! Until ReSTIR is ready, a frame in the background traces without it, so its plain kernels come first.
     const KernelVariants& shade = settings.rasterShading ? Shaders::shadeRaster : Shaders::shadeSurface;
-    prefetchKernels(key, shade, !wanted || (settings.compilesInBackground && !restirActive), wanted);
+    prefetchKernels(key, shade, !wanted || (background && !restirActive), wanted);
+    std::expected<CompileProgress, Core::Error> compiled = countCompiled();
+    if (!compiled)
+        return std::unexpected(std::move(compiled.error()));
+    progress = *compiled;
     if (!wanted) {
         restirActive = false;
         return false;
     }
     //! Every frame checks, as a change of the scene can need other variants of the kernels.
-    if (settings.compilesInBackground)
+    if (background)
         for (const KernelVariants* kernel : restirKernels) {
             std::expected<bool, Core::Error> ready = pipelines->isReady(*device, key.select(*kernel));
             if (!ready)

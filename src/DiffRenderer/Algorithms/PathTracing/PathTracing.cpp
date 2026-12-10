@@ -20,7 +20,7 @@ const Description description{
                       "combined by the balance heuristic",
     .parameters = "object albedo, ground albedo, object translation, object GGX roughness and F0",
     .discontinuities = "edge sampling of the mesh edges adds the boundary terms of the object silhouette in the image and of the shadow edges on the light",
-    .reference = "Mitsuba 3 direct_projective",
+    .reference = "Li et al. 2018, edge sampling, on direct lighting only",
     .hasBoundaryTerm = true,
 };
 

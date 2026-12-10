@@ -152,6 +152,7 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
         startImages(pass, depsgraph);
     readEmitters(pass, depsgraph);
     reader.forEach(reader.get(depsgraph, "object_instances"), [&](const Object& instance) { syncInstance(pass, instance); });
+    keepMaterials(pass, depsgraph);
     applyLightLinking(pass);
     syncCamera(pass);
     syncWorld(pass);
@@ -171,6 +172,13 @@ void SceneSync::startImages(Pass& pass, const Object& depsgraph) {
     for (const Object& id : reader.items(reader.get(depsgraph, "ids")))
         if (reader.text(id, "id_type") == "IMAGE")
             textures.start(reader, pass.diagnostics, pass.scene, id);
+}
+
+void SceneSync::keepMaterials(Pass& pass, const Object& depsgraph) {
+    Reader& reader = pass.reader;
+    for (const Object& id : reader.items(reader.get(depsgraph, "ids")))
+        if (reader.text(id, "id_type") == "MATERIAL")
+            material(pass, id);
 }
 
 void SceneSync::removeUnusedTextures(Scene::Scene& scene) {
@@ -357,6 +365,7 @@ std::expected<void, Core::Error> SceneSync::syncMotion(Scene::Scene& scene, cons
     if (key == 0) {
         motionKeys.clear();
         cameraKeys = {};
+        deformKeys.clear();
     }
     Reader reader;
     const auto record = [&](std::pair<std::vector<Core::Transform>, std::uint32_t>& keyed, const Core::Transform& transform) {
@@ -375,6 +384,8 @@ std::expected<void, Core::Error> SceneSync::syncMotion(Scene::Scene& scene, cons
         if (!id || reader.failed())
             return;
         record(motionKeys[*id], toYUp(reader.matrix(reader.get(instance, "matrix_world"))));
+        if (!instanced && reader.flag(instance, "show_self") && reader.text(object, "type") == "MESH")
+            readDeformation(reader, scene, depsgraph, object, key, keys);
     });
     if (const Object camera = reader.find(reader.get(depsgraph, "scene_eval"), "camera"))
         record(cameraKeys, toYUp(reader.matrix(reader.get(camera, "matrix_world"))));
@@ -405,14 +416,75 @@ void SceneSync::applyMotion(Scene::Scene& scene, const std::uint32_t keys) {
             if (!motion.empty() || !current->motion.empty())
                 scene.setLightMotion(light.handle, std::move(motion));
         }
+    for (const auto& [id, mesh] : meshes)
+        if (const Scene::Mesh* current = scene.find(mesh.handle); current) {
+            const auto found = deformKeys.find(&mesh);
+            if (found != deformKeys.end() && found->second.second == keys)
+                scene.setMeshMotion(mesh.handle, std::move(found->second.first));
+            else if (current->motion.keys != 0)
+                scene.setMeshMotion(mesh.handle, {});
+        }
     cameraMotion = cameraKeys.second == keys ? cameraKeys.first : std::vector<Core::Transform>{};
     if (scene.find(camera))
         scene.setCameraMotion(camera, cameraMotion);
     motionKeys.clear();
     cameraKeys = {};
+    deformKeys.clear();
+}
+
+void SceneSync::readDeformation(Reader& reader, const Scene::Scene& scene, const Object& depsgraph, const Object& object, const std::uint32_t key,
+                                const std::uint32_t keys) {
+    const auto owner = meshOwners.find({reader.pointer(reader.get(object, "original")), 0});
+    const auto record = owner != meshOwners.end() ? meshes.find(owner->second) : meshes.end();
+    const Scene::Mesh* mesh = record != meshes.end() ? scene.find(record->second.handle) : nullptr;
+    if (!mesh)
+        return;
+    if (const Object cycles = reader.find(object, "cycles"); cycles && reader.find(cycles, "use_deform_motion") && !reader.flag(cycles, "use_deform_motion"))
+        return;
+    const std::array arguments{reader.get(depsgraph, "scene"), reader.string("RENDER")};
+    const Object deforms = reader.call(object, "is_deform_modified", arguments);
+    if (reader.failed() || PyObject_IsTrue(deforms.get()) != 1)
+        return;
+    auto& [motion, read] = deformKeys[&record->second];
+    if (read != key)
+        return;
+    const Object data = reader.get(object, "data");
+    const std::string name = reader.text(object, "name");
+    const std::size_t vertexCount = mesh->positions.size();
+    const bool vertexNormals = mesh->normalDomain == Scene::MeshDomain::Vertex && !mesh->normals.empty();
+    const bool cornerNormals = mesh->normalDomain == Scene::MeshDomain::Corner && !mesh->normals.empty();
+    const std::vector<std::uint32_t>& triangleCorners = record->second.layout.triangleCorners;
+    const std::size_t cornerCount = reader.size(reader.get(data, "loops"));
+    const std::string domain = reader.text(data, "normals_domain");
+    if (reader.failed())
+        return;
+    if (reader.size(reader.get(data, "vertices")) != vertexCount || (vertexNormals && domain != "POINT")
+        || (cornerNormals && (domain != "CORNER" || triangleCorners.size() != mesh->normals.size()))) {
+        warnings.push_back(std::format("object '{}': its mesh changes its vertices or normals over the shutter, so it has no deformation motion blur", name));
+        read = keys + 1;
+        return;
+    }
+    motion.keys = keys;
+    motion.positions.resize(std::size_t(keys) * vertexCount);
+    const std::span<Core::float3> positions = std::span(motion.positions).subspan(key * vertexCount, vertexCount);
+    reader.foreachGet(reader.get(reader.item(reader.get(data, "attributes"), "position"), "data"), "vector",
+                      std::span(reinterpret_cast<float*>(positions.data()), positions.size() * 3));
+    if (vertexNormals || cornerNormals) {
+        std::vector<Core::float3> normals(vertexNormals ? vertexCount : cornerCount);
+        reader.foreachGet(reader.get(data, vertexNormals ? "vertex_normals" : "corner_normals"), "vector",
+                          std::span(reinterpret_cast<float*>(normals.data()), normals.size() * 3));
+        const std::size_t normalCount = mesh->normals.size();
+        motion.normals.resize(std::size_t(keys) * normalCount);
+        for (std::size_t index = 0; index < normalCount; ++index)
+            motion.normals[key * normalCount + index] = Core::packOctahedral(normals[vertexNormals ? index : triangleCorners[index]]);
+    }
+    if (!reader.failed())
+        read = key + 1;
 }
 
 void SceneSync::clearMotion(Scene::Scene& scene) {
+    for (const auto& [id, mesh] : meshes)
+        scene.setMeshMotion(mesh.handle, {});
     for (const auto& [id, instance] : instances)
         scene.setInstanceMotion(instance.handle, {});
     for (const auto& [id, light] : lights)

@@ -8,6 +8,8 @@ import Common.Math;
 import Common.Random;
 import Common.RayCone;
 import Scene.Camera;
+import Scene.Motion;
+import Wavefront.ShutterProbe;
 import Spectral.Wavelengths;
 
 uint2 pixelCoordinate(FilmRecord film, uint pixel) { return uint2(pixel % film.width, pixel / film.width); }
@@ -61,6 +63,7 @@ void buildSampleList(WavefrontFrame frame, uint pixel) {
     const FilmRecord film = frame.film;
     if (pixel >= film.width * film.height)
         return;
+    const ShutterGuide shutter = keepShutterGuide(frame, pixel);
     uint4 state = film.pixels[pixel];
     float rate = frame.limits.y / float(film.width * film.height);
     uint most = 16u;
@@ -83,6 +86,9 @@ void buildSampleList(WavefrontFrame frame, uint pixel) {
     if (count != 0 && extraLimit != 0 && film.accumulate == 0 && isUncovered(frame, frame.previousCamera[0], pixel))
         if (atomicAdd(frame.queues.counters + counterExtra, disocclusionSamples) + disocclusionSamples <= extraLimit)
             count += disocclusionSamples;
+    if (count != 0 && extraLimit != 0 && shutter.change > 0.0)
+        if (atomicAdd(frame.queues.counters + counterExtra, streakSamples) + streakSamples <= extraLimit)
+            count += streakSamples;
     state.y = asuint(min(credit, 1.0));
     if (count != 0) {
         const uint first = atomicAdd(frame.queues.counters + counterSamples, count);
@@ -117,7 +123,7 @@ bool spawnPath(WavefrontFrame frame, CameraRecord camera, uint slot, uint2 entry
     const uint2 coordinate = pixelCoordinate(film, path.pixel);
     const float2 jitter = cameraFilmOffset(frame, path, u.xy);
     const float2 filmPosition = (float2(coordinate) + jitter) / float2(film.width, film.height);
-    const CameraRay ray = generateCameraRay(camera, filmPosition, u.zw, wavelengths.lambda.x);
+    const CameraRay ray = generateCameraRay(movedCamera(scene, camera, pathTime(frame, path)), filmPosition, u.zw, wavelengths.lambda.x);
     path.origin = ray.origin;
     path.direction = ray.direction;
     path.cone = cameraRayCone(camera);

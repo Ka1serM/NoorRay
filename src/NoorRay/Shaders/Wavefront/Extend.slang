@@ -32,6 +32,7 @@ struct SurfaceFilter : IHitFilter {
     float3 direction;
     float4 rayType;
     uint seed;
+    float time;
     float t;
     float opacity;
 
@@ -40,7 +41,7 @@ struct SurfaceFilter : IHitFilter {
         const MaterialRecord material = scene.materials[triangleMaterial(scene, candidate.instanceId, candidate.primitiveIndex)];
         float hitOpacity = 1.0;
         if (hasAlphaTest && (material.flags & materialFlagAlphaTest) != 0) {
-            hitOpacity = alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed);
+            hitOpacity = alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed, time);
             if (hitOpacity <= 0.0 && (material.flags & materialFlagEmissive) == 0)
                 return HitVerdict.Ignore;
         }
@@ -76,7 +77,7 @@ struct GaussianFilter : IHitFilter {
 };
 
 //! Whether light reaches a fog point along a ray: the fog points trace their own shadow rays, with the alpha choices of a shadow ray.
-bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, float3 direction, float tMax, uint seed) {
+bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, float3 direction, float tMax, uint seed, float time) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -88,8 +89,9 @@ bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, f
     filter.direction = direction;
     filter.rayType = float4(0.0, 1.0, 0.0, 0.0);
     filter.seed = seed;
+    filter.time = time;
     RayHit hit;
-    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, filter, hit))
+    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, time, filter, hit))
         return false;
     if (!litGaussians)
         return true;
@@ -306,7 +308,7 @@ void lightMediumSegment(WavefrontFrame frame, SceneRecord scene, PathState path,
         const MediumLight light = sampleMediumLight(scene, path, wavelengths, range, stratifyMediumPoint(plan, point, count), rotateMediumLightU(u, point),
                                                     hashCombine(raySeed(frame, path, 7), point), ends);
         if (all(light.contribution <= 0.0)
-            || !isFogLightVisible(frame, scene, light.position, light.direction, light.distance, hashCombine(raySeed(frame, path, 8), point)))
+            || !isFogLightVisible(frame, scene, light.position, light.direction, light.distance, hashCombine(raySeed(frame, path, 8), point), lightTime))
             continue;
         contribution += light.contribution / float(count)
                         * mediumTransmittance(scene, light.position, light.direction, light.distance, wavelengths, hashCombine(raySeed(frame, path, 9), point));
@@ -335,6 +337,7 @@ void lightMediumPath(WavefrontFrame frame, uint parity, uint index) {
     PathState path = loadPath(frame.pool, slot);
     path.throughput = frame.pool.shadowRadiance[slot];
     const SceneRecord scene = SceneRecord(frame.scene);
+    lightTime = pathTime(frame, path);
     const MediumRange range = mediumRange(scene, path.origin, path.direction, job.x);
     lightMediumSegment(frame, scene, path, pathWavelengths(scene, path), range, planMediumSegment(frame, scene, path, range), bouncePattern(frame, path, 3),
                        job.y != 0.0);
@@ -391,6 +394,8 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
     filter.direction = path.direction;
     filter.rayType = graphRayType(path.depth() == 0, false, lightPath);
     filter.seed = raySeed(frame, path, opacitySalt(frame.pool, slot));
+    filter.time = pathTime(frame, path);
+    lightTime = filter.time;
     filter.t = floatMax;
     filter.opacity = 1.0;
     RayHit meshHit = (RayHit)0;
@@ -400,7 +405,7 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
         const uint2 pixel = uint2(path.pixel % frame.film.width, path.pixel / frame.film.width);
         coverage = loadRasterHit(frame.raster, scene, pixel, path.origin, path.direction, meshHit);
     }
-    const bool found = coverage == RasterCoverage.NeedsTrace ? traceRayInline(scene.tlas, meshRayFlags, rayInstanceMask(lightPath, path.depth() == 0), ray, filter, meshHit)
+    const bool found = coverage == RasterCoverage.NeedsTrace ? traceRayInline(scene.tlas, meshRayFlags, rayInstanceMask(lightPath, path.depth() == 0), ray, filter.time, filter, meshHit)
                                                              : coverage == RasterCoverage.Mesh;
     //! Gaussians trace after the surfaces, bounded by them, with back faces culled so each proxy is tested once, where the ray enters it. A proxy
     //! encloses its peak, so the second pass up to the bound of the first tests every proxy with a nearer peak; the hash of the seed accepts the same
@@ -459,11 +464,12 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
         const bool final = path.hasFlag(pathFlagFinalRay);
         const bool below = ((path.flags & pathVolumeMask) >> pathVolumeShift) < (frame.settings.x >> 8);
         const bool scatters = !final && (below || frame.bounces.w != 0);
+        //! As Cycles, a final ray still gathers the emission of the media it crosses, which light sampling cannot reach.
+        if (!scatters) {
+            const VolumeDirect plan = planMediumSegment(frame, scene, path, range);
+            addRadiance(frame, path, wavelengths, mediumSegmentEmission(frame, scene, path, wavelengths, range, plan, bouncePattern(frame, path, 3)));
+        }
         if (!final) {
-            if (!scatters) {
-                const VolumeDirect plan = planMediumSegment(frame, scene, path, range);
-                addRadiance(frame, path, wavelengths, mediumSegmentEmission(frame, scene, path, wavelengths, range, plan, bouncePattern(frame, path, 3)));
-            }
             frame.pool.shadowOrigin[slot] = mediumJob(hit.t, scatters);
             frame.pool.shadowRadiance[slot] = path.throughput;
         }

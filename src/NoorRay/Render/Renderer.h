@@ -80,10 +80,14 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> recordFilmDenoise(NoorRHI::CommandList& list);
     //! What still compiles in the background and what the frames show until it is ready; empty when nothing does.
     std::string getCompileNotice() const;
+    //! The kernels of the next traced frame that are compiled, of all of them.
+    CompileProgress getCompileProgress() const { return pathTracer.getCompileProgress(); }
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool splatsGaussians);
     [[nodiscard]] std::expected<void, Core::Error> openDisplay();
+    //! Shades the visibility buffer of the display size in grey into the shared output, as Blender's solid view, while the kernels compile.
+    [[nodiscard]] std::expected<void, Core::Error> recordSolidPreview(NoorRHI::CommandList& list, const Gpu::GpuScene& scene, const Scene::Camera& sceneCamera);
     //! Frees every image and buffer of the film size.
     void closeFilm();
     enum class DenoisePass { Prepare, Gather, Composite };
@@ -116,11 +120,14 @@ private:
     std::uint32_t stillFrames = 0;
     WavefrontPathTracer pathTracer;
     VisibilityBuffer visibility;
+    VisibilityBuffer solidVisibility;
     GaussianSplats splats;
     //! The splat image of the last traced frame goes over the film, also after accumulation completes.
     bool splatted = false;
     const NoorRHI::Image* sharedOutput = nullptr;
     bool sharedWritten = false;
+    //! The last frame traced nothing, as its kernels still compile in the background.
+    bool compilingKernels = false;
     ToneMap toneMap;
     Gpu::CameraBuffers camera;
     std::shared_ptr<PipelineCache> pipelines;

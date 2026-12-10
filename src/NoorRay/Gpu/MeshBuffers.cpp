@@ -5,6 +5,7 @@
 #include <span>
 #include <unordered_set>
 
+#include "NoorRay/Core/Log.h"
 #include "NoorRay/Gpu/BufferUpload.h"
 
 namespace NoorRay::Gpu {
@@ -141,6 +142,35 @@ std::expected<void, Core::Error> MeshBuffers::update(NoorRHI::Device& device, co
     return {};
 }
 
+std::expected<void, Core::Error> MeshBuffers::uploadMotion(NoorRHI::Device& device, const Scene::Mesh& mesh, MeshGpu& gpu) {
+    const Scene::MeshMotion& motion = mesh.motion;
+    const std::uint32_t keys = motion.keys >= 2 && motion.positions.size() == std::size_t{motion.keys} * mesh.getVertexCount() ? motion.keys : 0u;
+    if (keys == gpu.motionKeys && motion.version == gpu.motionVersion)
+        return {};
+    gpu.motionVersion = motion.version;
+    gpu.blasStale = true;
+    //! A mesh that the GPU displaces moves its positions on the device, which the keys do not follow.
+    if (keys != 0 && gpu.restPositions) {
+        Core::Log::warning("mesh '{}' is displaced on the GPU, so it has no deformation motion blur", mesh.name);
+        gpu.motionKeys = 0;
+        return {};
+    }
+    gpu.motionKeys = keys;
+    if (keys == 0) {
+        gpu.motionPositions = {};
+        gpu.motionNormals = {};
+        return {};
+    }
+    if (auto result = uploadValues<NoorRHI::float3>(device, gpu.motionPositions, motion.positions, false); !result)
+        return result;
+    const std::size_t normals = mesh.normals.empty() ? 0 : mesh.normals.size() * keys;
+    if (motion.normals.size() != normals || normals == 0) {
+        gpu.motionNormals = {};
+        return {};
+    }
+    return uploadValues<std::uint32_t>(device, gpu.motionNormals, motion.normals, false);
+}
+
 std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& device, const Scene::Scene& scene) {
     const Core::SlotMap<Scene::Mesh>& sceneMeshes = scene.getMeshes();
     static_assert(Scene::shadedUvSets == Shaders::meshUvSets && Scene::maxUvSets == Shaders::meshUvSets + Shaders::meshMoreUvSets);
@@ -159,6 +189,9 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
     }
     if (auto result = uploadValues<NoorRHI::Ptr<Core::float2>>(device, moreUvs, moreUvValues); !result)
         return result;
+    for (std::uint32_t index = 0; index < dense.size(); ++index)
+        if (auto result = uploadMotion(device, sceneMeshes.getValues()[index], *dense[index]); !result)
+            return result;
     std::vector<Shaders::MeshRecord> values(dense.size());
     byteSize = 0;
     for (std::uint32_t index = 0; index < dense.size(); ++index) {
@@ -181,12 +214,15 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
         record.restNormals = gpu.restNormals;
         record.vertexCount = mesh.getVertexCount();
         record.triangleCount = mesh.getTriangleCount();
-        record.padding = 0;
+        record.motionKeys = gpu.motionKeys;
+        record.motionPositions = gpu.motionKeys != 0 ? gpu.motionPositions.getPtr().as<float>() : NoorRHI::Ptr<float>{};
+        record.motionNormals = gpu.motionKeys != 0 ? getPointer(gpu.motionNormals, true) : NoorRHI::Ptr<std::uint32_t>{};
+        record.tailPadding = {};
         const auto corner = [](const Scene::MeshDomain domain, const std::uint32_t flag) { return domain == Scene::MeshDomain::Corner ? flag : 0u; };
         record.cornerStreams = corner(mesh.normalDomain, Shaders::meshCornerNormals) | corner(mesh.tangentDomain, Shaders::meshCornerTangents)
                                | corner(mesh.uvDomain, Shaders::meshCornerUvs) | corner(mesh.colorDomain, Shaders::meshCornerColors);
         byteSize += getBytes(gpu.positions) + getBytes(gpu.indices) + getBytes(gpu.normals) + getBytes(gpu.tangents) + getBytes(gpu.colors)
-                    + getBytes(gpu.triangleMaterials);
+                    + getBytes(gpu.triangleMaterials) + getBytes(gpu.motionPositions) + getBytes(gpu.motionNormals);
         for (const NoorRHI::Buffer<Core::float2>& uv : gpu.uvs)
             byteSize += getBytes(uv);
     }

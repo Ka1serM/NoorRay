@@ -96,7 +96,7 @@ void binEmissionLight(WavefrontFrame frame, uint parity, uint index) {
     if ((marked & (pathBinEmissionLight | (pathBinEmissionLight >> 1))) != pathBinEmissionLight)
         return;
     const SceneRecord scene = SceneRecord(frame.scene);
-    const LightRecord light = scene.lights[marked & ~pathBinEmissionLight];
+    const LightRecord light = loadLight(scene, marked & ~pathBinEmissionLight, slotTime(frame, slot));
     const float4 origin = frame.pool.shadowOrigin[slot];
     const float distance = origin.w / (1.0 - 1e-4);
     const float3 local = origin.xyz + frame.pool.shadowDirection[slot].xyz * distance - light.position.xyz;

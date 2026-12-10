@@ -198,11 +198,14 @@ bool Scene::setInstanceTransform(const InstanceHandle handle, const Core::Transf
 
 namespace {
 
-void replaceMotion(std::vector<Core::Transform>& motion, std::vector<Core::Transform> keys) {
+bool replaceMotion(std::vector<Core::Transform>& motion, std::vector<Core::Transform> keys) {
     //! Keys that all equal one transform are no motion.
     if (std::ranges::all_of(keys, [&](const Core::Transform& key) { return key == keys.front(); }))
         keys.clear();
+    if (keys == motion)
+        return false;
     motion = std::move(keys);
+    return true;
 }
 
 }
@@ -211,7 +214,8 @@ bool Scene::setInstanceMotion(const InstanceHandle handle, std::vector<Core::Tra
     Instance* instance = instances.find(handle);
     if (!instance)
         return false;
-    replaceMotion(instance->motion, std::move(keys));
+    if (replaceMotion(instance->motion, std::move(keys)))
+        change.mark(Change::Motion);
     return true;
 }
 
@@ -219,7 +223,8 @@ bool Scene::setLightMotion(const LightHandle handle, std::vector<Core::Transform
     Light* light = lights.find(handle);
     if (!light)
         return false;
-    replaceMotion(light->motion, std::move(keys));
+    if (replaceMotion(light->motion, std::move(keys)))
+        change.mark(Change::Motion);
     return true;
 }
 
@@ -227,14 +232,39 @@ bool Scene::setCameraMotion(const CameraHandle handle, std::vector<Core::Transfo
     Camera* camera = cameras.find(handle);
     if (!camera)
         return false;
-    replaceMotion(camera->motion, std::move(keys));
+    if (replaceMotion(camera->motion, std::move(keys)))
+        change.mark(Change::Motion);
+    return true;
+}
+
+bool Scene::setMeshMotion(const MeshHandle handle, MeshMotion motion) {
+    Mesh* mesh = meshes.find(handle);
+    const std::size_t vertices = mesh ? mesh->positions.size() : 0;
+    if (!mesh || motion.positions.size() != motion.keys * vertices || (!motion.normals.empty() && motion.normals.size() != motion.keys * mesh->normals.size()))
+        return false;
+    const auto still = [&](const std::uint32_t key) {
+        const auto keyed = [&](const auto& values, const std::size_t count) { return std::span(values).subspan(key * count, count); };
+        return std::ranges::equal(keyed(motion.positions, vertices), mesh->positions)
+               && (motion.normals.empty() || std::ranges::equal(keyed(motion.normals, mesh->normals.size()), mesh->normals));
+    };
+    bool moves = false;
+    for (std::uint32_t key = 0; key < motion.keys && !moves; ++key)
+        moves = !still(key);
+    if (!moves)
+        motion = {};
+    if (motion.keys == 0 && mesh->motion.keys == 0)
+        return true;
+    motion.version = ++meshMotionVersions;
+    mesh->motion = std::move(motion);
+    change.mark(Change::Motion);
     return true;
 }
 
 bool Scene::hasMotion() const {
     const auto moves = [](const auto& object) { return !object.motion.empty(); };
     const Camera* camera = findActiveCamera();
-    return (camera && moves(*camera)) || std::ranges::any_of(instances.getValues(), moves) || std::ranges::any_of(lights.getValues(), moves);
+    return (camera && moves(*camera)) || std::ranges::any_of(instances.getValues(), moves) || std::ranges::any_of(lights.getValues(), moves)
+           || std::ranges::any_of(meshes.getValues(), [](const Mesh& mesh) { return mesh.motion.keys != 0; });
 }
 
 bool Scene::setGaussianCloudTransform(const GaussianCloudHandle handle, const Core::Transform& transform) {
@@ -346,6 +376,9 @@ bool Scene::setMesh(const MeshHandle handle, Mesh mesh) {
     if (target->hasSameContent(mesh))
         return true;
     const bool sameTopology = target->hasSameTopology(mesh);
+    //! The motion keys come from setMeshMotion alone, so a new read of the same vertices keeps them.
+    if (sameTopology)
+        mesh.motion = std::move(target->motion);
     *target = std::move(mesh);
     if (sameTopology)
         change.markMesh(meshes.denseIndex(handle));

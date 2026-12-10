@@ -55,6 +55,11 @@ static const uint lightHiddenVolumeScatter = 8u;
 static const uint lightHiddenShift = 16u;
 static const uint lightHiddenMask = 15u;
 static const uint lightFlagCamera = 1u << 20;
+//! A light whose shader reads only the Ray Length: its emission at distance d is the table of LightRecord.meta.yz at log2(d / near) over the range.
+static const uint lightFlagDistanceTable = 1u << 21;
+static const uint lightDistanceTableSize = 1024u;
+static const float lightDistanceTableNear = 1e-3f;
+static const float lightDistanceTableOctaves = 27.0f;
 
 //! The bits of environmentParams.z: picks lights by power alone, camera rays see some lights, and from bit 2 the rays that do not see the environment.
 static const uint sceneFlagByPower = 1u;
@@ -109,8 +114,12 @@ struct MeshRecord {
     Ptr<Ptr<float2>> moreUvs;
     uint vertexCount;
     uint triangleCount;
-    uint padding;
+    //! The motion keys of a deforming mesh, evenly over the shutter, or 0: motionPositions has three floats per vertex and key, key after key.
+    uint motionKeys;
     uint cornerStreams;
+    Ptr<float> motionPositions;
+    //! The normals of each key, key after key, or null for a mesh without normals.
+    Ptr<uint> motionNormals;
     uint2 tailPadding;
 };
 
@@ -123,6 +132,15 @@ struct InstanceData {
     uint4 meta;
     //! The object colour as four halves in xy, the pass index and the random number of the object in 16 bits each, and the first of its attributes.
     uint4 info;
+    //! The first motion key of the instance in SceneData::motionKeys and the key count, or 0 keys for an instance that keeps objectToWorld.
+    uint4 motion;
+};
+
+//! A light with motion keys: its record is at the reference transform, whose inverse brings the record back to the light space.
+struct LightMotion {
+    float4 referenceToLight[3];
+    //! The first motion key in SceneData::motionKeys and the key count.
+    uint4 keys;
 };
 
 //! Radiance is rgb in W/(sr m^2) for area lights, W/sr for points and W/m^2 for directional lights.
@@ -189,14 +207,6 @@ struct LightTreeSet {
     uint cut[lightTreeCutSize];
     uint cutCount;
     uint3 padding;
-};
-
-//! Walker alias table: pick entry i uniformly, keep it when u < threshold, else take alias. pdf is the discrete probability of entry i.
-struct AliasEntry {
-    float threshold;
-    uint alias;
-    float pdf;
-    uint unused;
 };
 
 //! The Gaussian TLAS holds one proxy instance per Gaussian with the cloud index as custom index.
@@ -286,7 +296,8 @@ struct SceneData {
     Ptr<uint2> lightTrails;
     Ptr<GaussianCloudRecord> gaussianClouds;
     Ptr<VolumeRecord> volumes;
-    Ptr<AliasEntry> environmentAlias;
+    //! The luminance pyramid of the environment map: its cells, then each coarser level, ending in the total.
+    Ptr<float> environmentPyramid;
     Ptr<SpectralEntry> spectral;
     Ptr<ConductorSample> conductors;
     Ptr<uint> energyTables;
@@ -314,6 +325,15 @@ struct SceneData {
     float4 environmentParams;
     //! xyz is the centre of the scene bounds; w is environmentTransparent, environmentVisible or environmentBlack.
     float4 sceneCenter;
+    //! The motion keys of the camera, the instances and the lights, four float4 per key as NoorRHI::MotionKey, or null without motion.
+    Ptr<float4> motionKeys;
+    //! The shutter times at evenly spaced quantiles of the shutter curve, or null for an even shutter.
+    Ptr<float> shutter;
+    //! Per light, or null when no light moves.
+    Ptr<LightMotion> lightMotion;
+    uint2 motionPadding;
+    //! The shutter quantile count, the camera key count, 1 when anything moves, and 0.
+    uint4 motion;
 };
 
 #if defined(__SLANG__)
@@ -367,9 +387,9 @@ struct SceneRecord {
             return data[0].volumes;
         }
     }
-    property environmentAlias : Ptr<AliasEntry> {
+    property environmentPyramid : Ptr<float> {
         get {
-            return data[0].environmentAlias;
+            return data[0].environmentPyramid;
         }
     }
     property spectral : Ptr<SpectralEntry> {
@@ -457,20 +477,40 @@ struct SceneRecord {
             return data[0].sceneCenter;
         }
     }
+    property motionKeys : Ptr<float4> {
+        get {
+            return data[0].motionKeys;
+        }
+    }
+    property shutter : Ptr<float> {
+        get {
+            return data[0].shutter;
+        }
+    }
+    property lightMotion : Ptr<LightMotion> {
+        get {
+            return data[0].lightMotion;
+        }
+    }
+    property motion : uint4 {
+        get {
+            return data[0].motion;
+        }
+    }
 };
 #endif
 
 NR_NAMESPACE_END
 
 #if !defined(__SLANG__)
-static_assert(sizeof(NoorRay::Shaders::MeshRecord) == 192);
-static_assert(sizeof(NoorRay::Shaders::InstanceData) == 176);
+static_assert(sizeof(NoorRay::Shaders::MeshRecord) == 208);
+static_assert(sizeof(NoorRay::Shaders::InstanceData) == 192);
+static_assert(sizeof(NoorRay::Shaders::LightMotion) == 64);
 static_assert(sizeof(NoorRay::Shaders::LightRecord) == 112);
 static_assert(sizeof(NoorRay::Shaders::LightSphereNode) == 32);
-static_assert(sizeof(NoorRay::Shaders::AliasEntry) == 16);
 static_assert(sizeof(NoorRay::Shaders::GaussianCloudRecord) == 144);
 static_assert(sizeof(NoorRay::Shaders::VolumeRecord) == 352);
-static_assert(sizeof(NoorRay::Shaders::SceneData) == 256);
+static_assert(sizeof(NoorRay::Shaders::SceneData) == 304);
 static_assert(sizeof(NoorRay::Shaders::LightTreeNode) == 64);
 static_assert(sizeof(NoorRay::Shaders::LightTreeSet) == 64);
 static_assert(offsetof(NoorRay::Shaders::SceneData, counts) == 144);

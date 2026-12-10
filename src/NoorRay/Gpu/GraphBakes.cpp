@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <optional>
 #include <utility>
 
 #include "NoorRHI/Commands/CommandList.h"
@@ -62,6 +63,29 @@ NoorRHI::DispatchSize getDispatch(const std::uint32_t threads) {
     const std::uint32_t groups = std::max<std::uint32_t>((threads + Shaders::graphBakeGroupSize - 1) / Shaders::graphBakeGroupSize, 1);
     const std::uint32_t rows = (groups + Shaders::graphBakeRowGroups - 1) / Shaders::graphBakeRowGroups;
     return {std::min(groups, Shaders::graphBakeRowGroups) * Shaders::graphBakeGroupSize, rows, 1};
+}
+
+}
+
+namespace {
+
+//! The emission of a light shader that reads nothing but the Ray Length at the distances of the table, or none for any other shader.
+std::optional<std::vector<NoorRHI::float4>> distanceValues(const Materials::Graph& graph, const std::span<const Core::float4> parameters) {
+    const std::uint32_t emission = graph.getOutput(Materials::GraphOutput::Emission);
+    if (!graph.reads(Materials::GraphOutput::Emission, Materials::GraphInput::Distance))
+        return std::nullopt;
+    std::vector<NoorRHI::float4> values(Shaders::lightDistanceTableSize);
+    for (std::uint32_t index = 0; index < Shaders::lightDistanceTableSize; ++index) {
+        const float octaves = Shaders::lightDistanceTableOctaves * static_cast<float>(index) / static_cast<float>(Shaders::lightDistanceTableSize - 1);
+        const float distance = Shaders::lightDistanceTableNear * std::exp2(octaves);
+        const Materials::GraphInputValue known{Materials::GraphInput::Distance, {distance, distance, distance, distance}};
+        const std::optional<Core::float4> value = graph.evaluateUniform(emission, parameters, std::span(&known, 1));
+        if (!value)
+            return std::nullopt;
+        const float strength = std::max(value->w, 0.0f);
+        values[index] = {std::max(value->x, 0.0f) * strength, std::max(value->y, 0.0f) * strength, std::max(value->z, 0.0f) * strength, 0.0f};
+    }
+    return values;
 }
 
 }
@@ -230,6 +254,8 @@ std::expected<void, Core::Error> GraphBakes::updateLights(NoorRHI::Device& devic
     lights.assign(sceneLights.size(), LightBake{});
     for (auto& [key, entry] : entries)
         entry.used = false;
+    for (auto& [key, table] : distanceTables)
+        table.used = false;
     for (std::uint32_t index = 0; index < sceneLights.size(); ++index) {
         const Scene::Light& light = sceneLights.getValues()[index];
         if (!light.graph)
@@ -238,6 +264,34 @@ std::expected<void, Core::Error> GraphBakes::updateLights(NoorRHI::Device& devic
         if (const float* constant = graph.constantOf(graph.getOutput(Materials::GraphOutput::Emission))) {
             lights[index].average = Core::float3{constant[0], constant[1], constant[2]} * std::max(constant[3], 0.0f);
             continue;
+        }
+        //! Cycles evaluates a light shader at each receiver, so a falloff of the Ray Length becomes a table over the distance instead of a bake.
+        if (light.type != Scene::LightType::Directional) {
+            const std::uint64_t tableKey = hashGraphValues(graph, light.graphParameters, light.graphTextures);
+            DistanceTable& table = distanceTables[getKey(sceneLights.keyAt(index))];
+            if (!table.known || table.key != tableKey) {
+                const std::optional<std::vector<NoorRHI::float4>> found = distanceValues(graph, light.graphParameters);
+                table.applies = found.has_value();
+                if (found) {
+                    std::vector<NoorRHI::float4> values = *found;
+                    float peak = 0.0f;
+                    for (const NoorRHI::float4& value : values)
+                        peak = std::max({peak, value.x, value.y, value.z});
+                    for (NoorRHI::float4& value : values)
+                        value = peak > 0.0f ? NoorRHI::float4{value.x / peak, value.y / peak, value.z / peak, 0.0f} : NoorRHI::float4{};
+                    if (auto uploaded = uploadValues<NoorRHI::float4>(device, table.values, values, false); !uploaded)
+                        return uploaded;
+                    table.peak = {peak, peak, peak};
+                }
+                table.key = tableKey;
+                table.known = true;
+            }
+            table.used = true;
+            if (table.applies) {
+                lights[index].average = table.peak;
+                lights[index].distanceTable = table.values.getPtr();
+                continue;
+            }
         }
         const bool directional = readsOnlyDirection(graph);
         const std::uint32_t kind = bakeKind(light.type, directional);
@@ -279,6 +333,7 @@ std::expected<void, Core::Error> GraphBakes::updateLights(NoorRHI::Device& devic
         lights[index] = entry.bake;
     }
     std::erase_if(entries, [](const auto& item) { return !item.second.used; });
+    std::erase_if(distanceTables, [](const auto& item) { return !item.second.used; });
     return {};
 }
 
@@ -296,16 +351,9 @@ std::expected<void, Core::Error> GraphBakes::bakeWorld(NoorRHI::Device& device, 
     world.width = width;
     if (auto opened = Core::check(world.output.open(device, texels)); !opened)
         return opened;
-    if (auto opened = Core::check(world.readback.open(device, texels)); !opened)
-        return opened;
     record.output = world.output.getPtr();
-    if (auto baked = bake(device, *environment.graph, environment.graphParameters, environment.graphTextures, textures, record,
-                          static_cast<std::uint32_t>(texels), world.inputs);
-        !baked)
-        return baked;
-    NoorRHI::CommandList list(device);
-    list.download(world.output, world.readback);
-    return Core::check(device.submit(std::move(list))).transform([](NoorRHI::Token) {});
+    return bake(device, *environment.graph, environment.graphParameters, environment.graphTextures, textures, record, static_cast<std::uint32_t>(texels),
+                world.inputs);
 }
 
 std::expected<void, Core::Error> GraphBakes::bakeVolume(NoorRHI::Device& device, const Materials::Graph& graph, const std::span<const Core::float4> parameters,

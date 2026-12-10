@@ -44,8 +44,8 @@ class NoorRaySettings(bpy.types.PropertyGroup):
     #! Cycles' viewport pause: no update callback, as the button tags the scene itself, and the engine keeps its film.
     preview_pause: bpy.props.BoolProperty(name="Pause Preview", description="Pause all viewport preview renders", default=False)
     samples: bpy.props.IntProperty(name="Samples", description="The samples per pixel of a final render", default=1024, min=1, update=redraw)
-    motion_steps: bpy.props.IntProperty(name="Steps", description="The transforms of each object over the shutter interval that motion blur reads; "
-                                        "each sample moves the objects between them to its own time", default=5, min=2, max=64, update=redraw)
+    motion_steps: bpy.props.IntProperty(name="Steps", description="The transforms of each object and the vertices of each deforming mesh over the shutter "
+                                        "interval that motion blur reads; each sample moves them to its own time", default=5, min=2, max=64, update=redraw)
     viewport_samples: bpy.props.IntProperty(name="Viewport Samples",
                                             description="The samples that the viewport accumulates once the view and the scene are still, before it stops; 0 renders without a limit", default=256, min=0, update=redraw)
     denoiser: bpy.props.EnumProperty(name="Denoiser", description="The denoiser of the film", items=DENOISERS, default="OPEN_DLSS_RR", update=redraw)

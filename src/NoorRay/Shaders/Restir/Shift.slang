@@ -203,7 +203,7 @@ void shiftConnect(WavefrontFrame frame, uint parity, uint bin, uint slot) {
     }
     const uint4 firstHit = asuint(restirRow(restir.paths, target, restirRowFirstHit));
     const RayCone cone = propagate(cameraRayCone(frame.camera[0]), primary.y);
-    const Surface first = loadSurface(scene, firstHit.w, firstHit.z, asfloat(firstHit.xy), direction, primary.y, cone);
+    const Surface first = loadSurface(scene, firstHit.w, firstHit.z, asfloat(firstHit.xy), direction, primary.y, cone, 0.5);
     const uint4 state = uint4(target, source, pathFlagRgb, 0u);
     frame.pool.state[slot] = state;
     const float3 view = -direction;
@@ -239,7 +239,7 @@ void shiftConnect(WavefrontFrame frame, uint parity, uint bin, uint slot) {
         distance = distant ? floatMax : length(point - position);
         cosine = distant ? 1.0 : lightPointCosine(scene, light, point, wi);
     } else {
-        second = loadSurface(scene, data.secondHit.w, data.secondHit.z, asfloat(data.secondHit.xy), float3(0.0, 0.0, -1.0), 0.0, makeRayCone(0.0, 0.0));
+        second = loadSurface(scene, data.secondHit.w, data.secondHit.z, asfloat(data.secondHit.xy), float3(0.0, 0.0, -1.0), 0.0, makeRayCone(0.0, 0.0), 0.5);
         point = second.context.position.xyz;
         wi = normalize(point - position);
         distance = length(point - position);
@@ -346,8 +346,10 @@ void traceShiftShadow(WavefrontFrame frame, uint parity, uint bin, uint index) {
     filter.direction = direction.xyz;
     filter.rayType = float4(0.0, 1.0, 0.0, 0.0);
     filter.seed = hashCombine(frame.restir.seed, 0xa1fa7u);
+    //! ReSTIR PT is off while the scene moves, so its rays see the middle of the shutter.
+    filter.time = 0.5;
     RayHit hit;
-    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, asuint(direction.w), ray, filter, hit)) {
+    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, asuint(direction.w), ray, filter.time, filter, hit)) {
         occludeShift(frame, base, slot);
         return;
     }
@@ -397,7 +399,7 @@ void shiftFinish(WavefrontFrame frame, uint base, uint slot) {
     const PathHit hit = loadHit(frame.pool, slot);
     const float4 ray = frame.pool.origin[slot];
     const float3 direction = frame.pool.direction[slot].xyz;
-    const Surface second = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, direction, hit.t, propagate(unpackRayCone(asuint(ray.w)), hit.t));
+    const Surface second = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, direction, hit.t, propagate(unpackRayCone(asuint(ray.w)), hit.t), 0.5);
     const float3 view = -direction;
     BsdfInputs inputs;
     PrincipledBsdf bsdf;

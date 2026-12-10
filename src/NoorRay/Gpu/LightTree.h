@@ -34,6 +34,8 @@ struct LightBounds {
     float flux = 0.0f;
     //! The light sets that the light reaches, as Cycles' light linking.
     std::uint64_t sets = 0;
+    //! The bounds hold every place of a light with motion keys over the shutter, so they keep no plane and no direction.
+    bool swept = false;
 };
 
 struct LightTrees {

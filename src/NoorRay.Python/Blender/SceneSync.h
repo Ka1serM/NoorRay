@@ -137,6 +137,8 @@ private:
     void readUpdates(Pass& pass, const Object& depsgraph);
     //! Starts the decodes of the file images of the depsgraph together, so that a material that needs the texels of one waits only for that one.
     void startImages(Pass& pass, const Object& depsgraph);
+    //! Reads every material of the depsgraph, also one that geometry nodes instance on some frames only, so that the kernels do not change.
+    void keepMaterials(Pass& pass, const Object& depsgraph);
     void removeUnusedTextures(Scene::Scene& scene);
     void readEmitters(Pass& pass, const Object& depsgraph);
     //! The light set of a receiver: one set per distinct group of linked emitters that reach it; set 0 holds the receivers outside every collection.
@@ -147,6 +149,8 @@ private:
     //! The key of an object instance; parent is the original of the instancer, or 0 with the original of the object.
     static std::optional<InstanceKey> readKey(Reader& reader, const Object& instance, bool instanced, std::uintptr_t parent, std::uintptr_t original);
     void applyMotion(Scene::Scene& scene, std::uint32_t keys);
+    //! Reads the vertices of a deforming mesh object at the time of the depsgraph as motion key key of keys.
+    void readDeformation(Reader& reader, const Scene::Scene& scene, const Object& depsgraph, const Object& object, std::uint32_t key, std::uint32_t keys);
     ObjectState resolveObject(Pass& pass, const Object& object, std::uintptr_t parent);
     MaterialRecord* material(Pass& pass, const Object& material);
     //! The mesh of the surfaces, curves or points of the object, or none.
@@ -197,6 +201,8 @@ private:
     //! The motion keys read so far, with the number of keys each has.
     std::map<InstanceKey, std::pair<std::vector<Core::Transform>, std::uint32_t>> motionKeys;
     std::pair<std::vector<Core::Transform>, std::uint32_t> cameraKeys;
+    //! The deformed vertices read so far for each mesh, with the number of keys each has.
+    std::map<const MeshRecord*, std::pair<Scene::MeshMotion, std::uint32_t>> deformKeys;
     std::vector<Core::Transform> cameraMotion;
     bool keepsCamera = false;
     TextureTable textures;

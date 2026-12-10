@@ -23,11 +23,6 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene, std::span<const MaterialInfo> materials,
                                                           std::span<const LightBake> bakes);
 
-    //! Moves the triangle lights of each instance that moved to its transform; the trees keep the synced bounds.
-    [[nodiscard]] std::expected<void, Core::Error> moveEmitters(const Scene::Scene& scene, std::span<const Core::Transform> transforms,
-                                                                std::span<const std::uint8_t> moved);
-    //! Moves the lights with motion keys to time in [0, 1] of the shutter, or back to their transforms for a negative time.
-    [[nodiscard]] std::expected<void, Core::Error> moveLights(NoorRHI::Device& device, const Scene::Scene& scene, std::span<const LightBake> bakes, float time);
     static Shaders::LightRecord makeRecord(const Scene::Light& light, const LightBake& bake, LightBounds& bounds);
 
     NoorRHI::Ptr<Shaders::LightRecord> getRecords() const { return records.getPtr(); }
@@ -59,8 +54,8 @@ private:
     [[nodiscard]] std::expected<void, Core::Error> buildTrees(NoorRHI::Device& device, std::span<const LightBounds> lightBounds);
 
     NoorRHI::Buffer<Shaders::LightRecord> records;
-    //! The records as update made them, which motion blur moves.
-    std::vector<Shaders::LightRecord> hostRecords;
+    //! The sphere of each analytic light that rays can hit, over the whole shutter for a light with motion keys; a negative radius leaves it out.
+    std::vector<Core::float4> lightSpheres;
     NoorRHI::Buffer<Shaders::LightSphereNode> spheres;
     NoorRHI::Buffer<Shaders::LightTreeNode> nodes;
     NoorRHI::Buffer<Shaders::LightTreeSet> treeSets;

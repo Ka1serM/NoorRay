@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib> // TEMPTRACED
 #include <span>
 #include <utility>
 
 #include "NoorRay/Shaders/Denoise/DenoiseRecords.h"
 #include "NoorRay/Shaders/Display/DisplayRecords.h"
+#include "NoorRay/Shaders/Raster/RasterRecords.h"
 #include "NoorRayShadersVariants.h"
 
 namespace NoorRay::Render {
@@ -131,7 +133,41 @@ void Renderer::setSettings(const RendererSettings& changed) {
     settings = changed;
 }
 
+std::expected<void, Core::Error> Renderer::recordSolidPreview(NoorRHI::CommandList& list, const Gpu::GpuScene& scene, const Scene::Camera& sceneCamera) {
+    sharedWritten = false;
+    if (!sharedOutput)
+        return {};
+    std::expected<bool, Core::Error> ready = pipelines->isReady(*device, *Shaders::solidPreview[0]);
+    if (!ready || !*ready)
+        return ready.transform([](bool) {});
+    if (auto resized = solidVisibility.resize(*device, getWidth(), getHeight()); !resized)
+        return resized;
+    if (auto updated = camera.update(*device, sceneCamera, getWidth(), getHeight()); !updated)
+        return updated;
+    if (auto drawn = solidVisibility.record(*device, list, scene, camera.getRecord(), {0.0f, 0.0f}); !drawn)
+        return drawn;
+    auto pipeline = pipelines->get(*device, *Shaders::solidPreview[0]);
+    if (!pipeline)
+        return std::unexpected(std::move(pipeline.error()));
+    const Shaders::RasterRecord raster = solidVisibility.getRecord(scene, {0.0f, 0.0f}, true);
+    const Shaders::SolidPreviewArguments arguments{
+        .scene = scene.getRecord(),
+        .camera = solidVisibility.getCamera(),
+        .draws = raster.draws,
+        .visibility = raster.visibility,
+        .drawCount = raster.drawCount,
+        .width = getWidth(),
+        .height = getHeight(),
+        .destination = sharedOutput->getStorageHandle(),
+    };
+    list.dispatch(**pipeline, {getWidth(), getHeight(), 1}, arguments);
+    sharedWritten = true;
+    return {};
+}
+
 std::string Renderer::getCompileNotice() const {
+    if (compilingKernels)
+        return "Compiling the kernels; the view is a solid preview until they are ready";
     switch (pathTracer.getCompilingReuse()) {
     case Reuse::Off:
         return {};
@@ -144,7 +180,8 @@ std::string Renderer::getCompileNotice() const {
 }
 
 bool Renderer::isComplete() const {
-    return !restartPending && !sceneBaking && settings.maxSamples != 0 && (getSampleCount() >= settings.maxSamples || pathTracer.isConverged());
+    return !restartPending && !compilingKernels && !sceneBaking && settings.maxSamples != 0
+           && (getSampleCount() >= settings.maxSamples || pathTracer.isConverged());
 }
 
 void Renderer::setProfiler(GpuProfiler* timing) {
@@ -335,6 +372,16 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
     if (pendingDisplay)
         if (auto opened = openDisplay(); !opened)
             return opened;
+    //! A frame in the background does not wait for the compiler, which would hold Blender's interface; it shows the solid preview meanwhile.
+    compilingKernels = false;
+    if (frame.getWavefrontSettings().compilesInBackground) {
+        std::expected<CompileProgress, Core::Error> compiled = pathTracer.countCompiled();
+        if (!compiled)
+            return std::unexpected(std::move(compiled.error()));
+        compilingKernels = !compiled->isDone();
+    }
+    if (compilingKernels)
+        return recordSolidPreview(list, scene, sceneCamera);
     if (auto resized = resizeFilm(frame, frame.getWavefrontSettings().splatsGaussians && scene.getGaussianCount() != 0); !resized)
         return resized;
     if (changed)
@@ -363,7 +410,9 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
         splatted = wavefront.splatsGaussians && scene.getGaussianCount() != 0;
         //! DLSS-RR needs one known sample position per frame: its own sequence, else the raster sequence.
         const NoorRHI::float2 jitter = frame.denoiser == Denoiser::OpenDlssRr ? dlssRr.getJitter(frameIndex) : rasterJitter(frame.accumulate, frameIndex);
-        if (frame.primaryVisibility == PrimaryVisibility::Raster) {
+        //! The raster draws the scene at its synced transforms, so the path tracer traces the primary rays of a scene that moves at their own times.
+        if (std::getenv("TEMPTRACED") == nullptr && frame.primaryVisibility == PrimaryVisibility::Raster
+            && (frame.shading == Shading::Raster || !scene.moves())) {
             if (auto drawn = visibility.record(*device, list, scene, camera.getRecord(), jitter); !drawn)
                 return drawn;
             raster = visibility.getRecord(scene, jitter, rgb);

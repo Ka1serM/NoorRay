@@ -77,17 +77,31 @@ std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& d
 }
 
 std::expected<void, Core::Error> PipelineCache::openAlphaDonors() {
+    std::vector<std::pair<const Materials::GraphCode*, AlphaDonor*>> pending;
     for (const std::shared_ptr<const Materials::GraphCode>& code : alphaGraphCodes) {
         std::unique_ptr<AlphaDonor>& donor = alphaDonors[code->key];
         if (donor)
             continue;
         donor = std::make_unique<AlphaDonor>();
-        if (auto spliced = Materials::spliceGraphShader(*Shaders::alphaGraph[0], *code, donor->code, donor->shader, Materials::alphaGraphFunctionName);
-            !spliced) {
-            alphaDonors.erase(code->key);
-            return spliced;
-        }
+        pending.emplace_back(code.get(), donor.get());
     }
+    std::vector<std::expected<void, Core::Error>> results(pending.size());
+    std::atomic<std::size_t> next = 0;
+    {
+        std::vector<std::jthread> workers(std::min<std::size_t>(std::max(std::thread::hardware_concurrency(), 1u), pending.size()));
+        for (std::jthread& worker : workers)
+            worker = std::jthread([&] {
+                for (std::size_t index = next++; index < pending.size(); index = next++)
+                    results[index] = Materials::spliceGraphShader(*Shaders::alphaGraph[0], *pending[index].first, pending[index].second->code,
+                                                                  pending[index].second->shader, Materials::alphaGraphFunctionName);
+            });
+    }
+    for (std::size_t index = 0; index < pending.size(); ++index)
+        if (!results[index]) {
+            for (const auto& [code, donor] : pending)
+                alphaDonors.erase(code->key);
+            return results[index];
+        }
     return {};
 }
 
@@ -298,6 +312,20 @@ std::expected<bool, Core::Error> PipelineCache::isReady(NoorRHI::Device& device,
     if (!(*entry)->pipeline.isReady())
         return false;
     return get(device, shader).transform([](const auto*) { return true; });
+}
+
+void PipelineCache::countMaterials(NoorRHI::Device& device, CompileProgress& progress) {
+    for (const std::shared_ptr<const Materials::GraphCode>& code : graphCodes) {
+        const auto found = materials.find(code->key);
+        if (found == materials.end() || !found->second->submitted)
+            continue;
+        ++progress.total;
+        Material& material = *found->second;
+        if (!material.pipeline.isReady())
+            continue;
+        ++progress.ready;
+        markReady(device, material.ready, material.start, std::format("the material kernel of the graph {:016x}", code->key));
+    }
 }
 
 }

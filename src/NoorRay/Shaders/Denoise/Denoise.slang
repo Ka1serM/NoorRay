@@ -2,6 +2,8 @@ import NoorRHI;
 __exported import Denoise.Records;
 import Common.Math;
 import Scene.Camera;
+import Scene.Motion;
+import Wavefront.ShutterProbe;
 
 //! The split sums are planes of one value for all pixels, so that neighbouring threads read neighbouring floats.
 struct FilmSums {
@@ -60,22 +62,6 @@ DenoiseSurface loadSurface(DenoiseArguments arguments, FilmRecord film, uint ind
     return surface;
 }
 
-//! The primary ray through the pixel centre, or through the fixed sub-pixel position of the frame.
-CameraRay pixelRay(WavefrontFrame frame, CameraRecord camera, uint2 pixel) {
-    const float2 jitter = frame.limits.z >= 0.0 ? frame.limits.zw : float2(0.5, 0.5);
-    return generateCameraRay(camera, (float2(pixel) + jitter) / float2(frame.film.width, frame.film.height), float2(0.5, 0.5), 550.0);
-}
-
-float3 cameraForward(CameraRecord camera) { return -normalize(float3(camera.cameraToWorld[0].z, camera.cameraToWorld[1].z, camera.cameraToWorld[2].z)); }
-
-//! The world position of a mesh surface point in the previous frame, from the motion of its instance.
-float3 previousPosition(SceneRecord scene, uint objectId, float3 world) {
-    if ((objectId & objectIdGaussian) != 0 || objectId >= scene.counts.x)
-        return world;
-    const InstanceData instance = scene.instances[objectId];
-    return transformPoint(instance.previousObjectToWorld, transformPoint(instance.worldToObject, world));
-}
-
 //! Per pixel, before the first frame of an accumulation that denoises once: clears the lighting split, which then sums all its frames.
 void clearDenoise(DenoiseClearArguments arguments, uint2 pixel) {
     if (pixel.x >= arguments.width || pixel.y >= arguments.height)
@@ -128,14 +114,9 @@ void prepareDenoise(DenoiseArguments arguments, uint2 pixel) {
     const float3 origin = cameraPosition(camera);
     const float3 world = ray.origin + ray.direction * (depth > 0.0 ? depth : 1e5);
     const float viewZ = depth > 0.0 ? max(dot(world - origin, cameraForward(camera)), 1e-4) : denoiseSkyViewZ;
-    const float3 previous = depth > 0.0 ? previousPosition(SceneRecord(frame.scene), film.objectIds[index], world) : world;
-    //! The motion to the previous frame in film pixels.
+    const SceneRecord scene = SceneRecord(frame.scene);
     const CameraRecord before = arguments.previousCamera[0];
-    float2 current;
-    float2 last;
-    float2 motion = float2(0.0, 0.0);
-    if (projectToFilm(camera, camera.worldToCamera, world, current) && projectToFilm(before, before.worldToCamera, previous, last))
-        motion = (last - current) * float2(film.width, film.height);
+    const float2 motion = filmMotion(scene, camera, before, depth > 0.0 ? film.objectIds[index] : invalidIndex, world, film);
 
     if ((arguments.flags & denoiseFlagReconstruct) != 0) {
         const AtomicPtr<float> lighting = film.lighting + index * lightingStride;
@@ -157,6 +138,13 @@ void prepareDenoise(DenoiseArguments arguments, uint2 pixel) {
             opacity = sums.get(denoiseFilmFogOpacity) / max(sums.get(denoiseFilmFrames), 1.0);
         }
         opacity = saturate(opacity);
+        //! A motion blur streak is diffuse light of albedo one that faces the camera, like fog, at the depth and with the motion of its nearest surface.
+        ShutterGuide shutter = { 0.0, viewZ, motion };
+        if (!filmed && sceneMoves(scene) && !isNull(film.shutter)) {
+            const float4 kept = film.shutter[index];
+            shutter = { kept.x, kept.y, kept.zw };
+        }
+        opacity = max(opacity, shutter.change);
         //! Fog in front of the surface or the sky is diffuse light of albedo one that faces the camera: the guides fade to it by the fog opacity, with no edge.
         const float3 normal = surface ? primary.normal : float3(0.0, 0.0, 0.0);
         arguments.diffuseAlbedo[pixel] = float4(lerp(diffuseAlbedo, float3(1.0, 1.0, 1.0), opacity), 1.0);
@@ -164,8 +152,9 @@ void prepareDenoise(DenoiseArguments arguments, uint2 pixel) {
         arguments.normals[pixel] = float4(surface || opacity > 0.0 ? safeNormalize(lerp(normal, -ray.direction, opacity)) : float3(0.0, 0.0, 0.0), 0.0);
         arguments.roughness[pixel] = float4(lerp(surface ? saturate(primary.roughness) : 0.0, 1.0, opacity), 0.0, 0.0, 0.0);
         //! The depth along the view axis turns negative behind a panorama, so its pixels take the distance.
-        arguments.depth[pixel] = float4(surface && camera.meta.x >= cameraTypeEquirectangular ? depth : viewZ, 0.0, 0.0, 0.0);
-        arguments.reconstructMotion[pixel] = float4(motion, 0.0, 0.0);
+        const float primaryZ = surface && camera.meta.x >= cameraTypeEquirectangular ? depth : viewZ;
+        arguments.depth[pixel] = float4(lerp(primaryZ, shutter.viewZ, shutter.change), 0.0, 0.0, 0.0);
+        arguments.reconstructMotion[pixel] = float4(lerp(motion, shutter.motion, shutter.change), 0.0, 0.0);
         const float hitDistance = specularHit.y > 0.0 ? specularHit.x / specularHit.y : 0.0;
         arguments.specularHitDistance[pixel] = float4(surface ? min(hitDistance, denoiseSkyHitDistance) : denoiseSkyHitDistance, 0.0, 0.0, 0.0);
     }

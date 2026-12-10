@@ -17,6 +17,13 @@
 
 namespace NoorRay::Render {
 
+//! The kernels of a frame that are compiled, of all of them.
+struct CompileProgress {
+    std::uint32_t ready = 0;
+    std::uint32_t total = 0;
+    bool isDone() const { return ready == total; }
+};
+
 //! Compiles each compute kernel once, the material kernel once per material graph, and each kernel that runs graphs once per volume graph and alpha graphs.
 class PipelineCache {
 public:
@@ -31,6 +38,8 @@ public:
     [[nodiscard]] std::expected<const NoorRHI::ComputePipeline*, Core::Error> get(NoorRHI::Device& device, const NoorRHI::Shader& shader);
     //! Starts the compilation in the background on the first call; true once the kernel is compiled.
     [[nodiscard]] std::expected<bool, Core::Error> isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader);
+    //! Adds the material kernels of all graphs to the progress.
+    void countMaterials(NoorRHI::Device& device, CompileProgress& progress);
 
 private:
     void markReady(NoorRHI::Device& device, bool& ready, std::chrono::steady_clock::time_point start, std::string_view what);

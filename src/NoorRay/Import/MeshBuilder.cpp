@@ -1,12 +1,24 @@
 #include "NoorRay/Import/MeshBuilder.h"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <utility>
 
 namespace NoorRay::Import {
+
+namespace {
+
+constexpr std::uint32_t unclaimed = ~0u;
+
+std::size_t hashKey(const std::array<std::uint32_t, 4>& key) {
+    std::uint64_t hash = 0;
+    for (const std::uint32_t value : key)
+        hash = (std::rotl(hash, 23) ^ value) * 0x9e3779b97f4a7c15ull;
+    return static_cast<std::size_t>(hash ^ hash >> 29);
+}
+
+}
 
 void MeshData::appendSubset(const Core::Handle<Scene::Material> material, const std::uint32_t firstIndex, const std::uint32_t indexCount) {
     if (indexCount == 0)
@@ -58,12 +70,19 @@ std::vector<Core::float4> MeshBuilder::computeTangents(const std::span<const Cor
             const Core::float2 uv = uvs[at(uvDomain, corner)];
             return Key{indices[corner], Core::packOctahedral(normalOf(corner)), std::bit_cast<std::uint32_t>(uv.x), std::bit_cast<std::uint32_t>(uv.y)};
         };
-        std::vector<std::pair<Key, std::uint32_t>> keys(corners);
+        std::vector<Key> keys(corners);
         for (std::size_t corner = 0; corner < corners; ++corner)
-            keys[corner] = {keyOf(corner), static_cast<std::uint32_t>(corner)};
-        std::ranges::sort(keys);
-        for (std::size_t index = 0; index < corners; ++index)
-            groups[keys[index].second] = index > 0 && keys[index].first == keys[index - 1].first ? groups[keys[index - 1].second] : keys[index].second;
+            keys[corner] = keyOf(corner);
+        const std::size_t mask = std::bit_ceil(corners * 2) - 1;
+        std::vector<std::uint32_t> firsts(mask + 1, unclaimed);
+        for (std::size_t corner = 0; corner < corners; ++corner) {
+            std::size_t slot = hashKey(keys[corner]) & mask;
+            while (firsts[slot] != unclaimed && keys[firsts[slot]] != keys[corner])
+                slot = (slot + 1) & mask;
+            if (firsts[slot] == unclaimed)
+                firsts[slot] = static_cast<std::uint32_t>(corner);
+            groups[corner] = firsts[slot];
+        }
     }
     const std::size_t count = tangentDomain == Scene::MeshDomain::Vertex ? positions.size() : corners;
     std::vector<Core::float3> tangents(count);

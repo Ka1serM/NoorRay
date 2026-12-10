@@ -16,7 +16,7 @@ const Description description{
     .representation = "a 32^3 grid SDF with cubic B-spline interpolation, seen from 6 views",
     .parameters = "all 32768 grid values",
     .discontinuities = "edge sampling along scanlines finds the silhouette crossings by bisection and adds their boundary term",
-    .reference = "Vicini et al. differentiable-sdf-rendering (Mitsuba 3)",
+    .reference = "Li et al. 2018 edge sampling on an SDF; not the reparameterization of Vicini et al. 2022",
     .hasBoundaryTerm = true,
 };
 

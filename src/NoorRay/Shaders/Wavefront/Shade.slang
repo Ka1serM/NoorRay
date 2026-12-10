@@ -7,6 +7,7 @@ import Wavefront.Direct;
 import Wavefront.Media;
 import Wavefront.SurfaceShading;
 import Wavefront.Subsurface;
+import Materials.GraphTrace;
 import Wavefront.RadianceCache;
 import Common.Math;
 import Common.LinkConstants;
@@ -139,7 +140,10 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     //! A scene without dispersion traces RGB paths only, so its variant drops the spectral code.
     Wavelengths wavelengths = hasDispersion ? E.wavelengths(scene, path) : rgbWavelengths();
     const RayCone cone = propagate(path.cone, hit.t);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, cone);
+    const float time = pathTime(frame, path);
+    lightTime = time;
+    graphTraceTime = time;
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, cone, time);
     const ShadingContext context = surface.context;
     const float3 position = context.position.xyz;
     const PackedClosure closure = frame.pool.closures[slot];

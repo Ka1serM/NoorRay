@@ -542,6 +542,7 @@ Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std:
         for (const Core::float4 tangent : values)
             result.tangents.push_back(Core::packTangent({tangent.x, tangent.y, tangent.z}, tangent.w));
     }
+    layout.triangleCorners = std::move(sourceCorners);
     if (reusable) {
         layout.normalSource = normalSource;
         layout.vertexCount = vertexCount;
@@ -550,7 +551,6 @@ Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std:
         layout.faceSlots = faceSlots;
         layout.quadFlips = std::move(quadFlips);
         layout.faceTriangles = std::move(faceTriangles);
-        layout.triangleCorners = std::move(sourceCorners);
         layout.uvs = std::move(cornerUvs);
         layout.uvAliases = uvAliases;
         layout.colors = std::move(packedColors);

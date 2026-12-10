@@ -410,6 +410,11 @@ PyObject* getCompiling(PyObject* self, void*) {
     return PyUnicode_FromStringAndSize(notice.data(), static_cast<Py_ssize_t>(notice.size()));
 }
 
+PyObject* getCompileProgress(PyObject* self, void*) {
+    const NoorRay::Render::CompileProgress progress = engineOf(self).getCompileProgress();
+    return Py_BuildValue("(II)", progress.ready, progress.total);
+}
+
 PyObject* getWidth(PyObject* self, void*) {
     return PyLong_FromUnsignedLong(engineOf(self).getWidth());
 }
@@ -522,7 +527,8 @@ PyMethodDef engineMethods[] = {
     {"sync", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(sync)), METH_VARARGS | METH_KEYWORDS,
      "Brings the scene to a Blender depsgraph: sync(depsgraph, *, approximate=False). Unsupported nodes fail unless approximate is set."},
     {"sync_motion", syncMotion, METH_VARARGS,
-     "Reads the object and camera transforms of the depsgraph as motion key key of keys: sync_motion(depsgraph, key, keys). Call it after sync, for each key "
+     "Reads the object and camera transforms and the deformed mesh vertices of the depsgraph as motion key key of keys: sync_motion(depsgraph, key, keys). "
+     "Call it after sync, for each key "
      "at its time; the last key gives the scene the keys."},
     {"set_shutter", setShutter, METH_O,
      "Sets the shutter times in [0, 1] at evenly spaced quantiles of the shutter curve, which the samples of motion blur take; an empty list turns motion "
@@ -563,6 +569,7 @@ PyGetSetDef engineProperties[] = {
     {"samples", getSamples, nullptr, "The number of samples in the film.", nullptr},
     {"ready", getReady, nullptr, "True when a redraw of the viewport has work: a finished frame to show, or room for the next frame.", nullptr},
     {"copy_pending", getCopyPending, nullptr, "True when a rendered frame waits for read_copy or present_gl.", nullptr},
+    {"compile_progress", getCompileProgress, nullptr, "The kernels of the next traced frame that are compiled and all of them, as (ready, total).", nullptr},
     {"compiling", getCompiling, nullptr, "What still compiles in the background and what the frames show until it is ready; empty when nothing does.", nullptr},
     {"width", getWidth, nullptr, "The width of the film.", nullptr},
     {"height", getHeight, nullptr, "The height of the film.", nullptr},

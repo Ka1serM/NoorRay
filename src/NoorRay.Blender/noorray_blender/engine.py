@@ -23,6 +23,10 @@ READY_POLL_INTERVAL = 0.002
 FRAME_RATE_WINDOW = 1.0
 #! The seconds that the view must keep one size before the film takes it; until then the view stretches the film of the old size.
 RESIZE_SETTLE = 0.25
+#! The seconds without a change after which the viewport reads the motion keys again; each read evaluates the scene once per key.
+MOTION_SETTLE = 0.15
+#! Updates of these data-blocks keep the transforms and the vertices that the motion keys hold.
+MOTION_KEEPING_UPDATES = (bpy.types.Material, bpy.types.World, bpy.types.Image, bpy.types.NodeTree, bpy.types.Texture, bpy.types.Light, bpy.types.Camera)
 #! The samples of a material preview; the denoiser cleans the rest.
 PREVIEW_SAMPLES = 32
 #! Blender is Z-up and NoorRay is Y-up.
@@ -87,6 +91,43 @@ def changes_scene(update):
     if not isinstance(update.id, bpy.types.Object):
         return True
     return update.is_updated_transform or update.is_updated_geometry or update.is_updated_shading
+
+
+#! An update that can move an object or a vertex at another time of the shutter; the frame and the shutter of a scene are in the motion signature.
+def changes_motion(update):
+    if isinstance(update.id, IGNORED_UPDATES + MOTION_KEEPING_UPDATES + (bpy.types.Scene,)):
+        return False
+    if not isinstance(update.id, bpy.types.Object):
+        return True
+    return update.is_updated_transform or update.is_updated_geometry
+
+
+#! The viewports with motion blur; each reads new keys once its changes settle, and at once on a frame change, before it draws the frame.
+MOTION_VIEWPORTS = []
+
+
+#! Blender calls the frame change handlers before the view updates of the new frame, once for the depsgraph of each view layer; a final render calls them for its own.
+@bpy.app.handlers.persistent
+def read_frame_motion(scene, depsgraph):
+    if NoorRayRenderEngine.sampling_motion or depsgraph is None or depsgraph.mode != "VIEWPORT":
+        return
+    for engine in list(MOTION_VIEWPORTS):
+        try:
+            if engine.motion_source == (scene.name, depsgraph.view_layer.name):
+                engine.read_frame_motion(scene, depsgraph)
+        except ReferenceError:
+            MOTION_VIEWPORTS.remove(engine)
+
+
+def register_motion():
+    if read_frame_motion not in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(read_frame_motion)
+
+
+def unregister_motion():
+    if read_frame_motion in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(read_frame_motion)
+    MOTION_VIEWPORTS.clear()
 
 
 #! The film rows run top down and Blender's bottom up; foreach_set copies in milliseconds where an assignment of rect takes seconds.
@@ -232,6 +273,8 @@ def report_warnings(engine, session):
 
 
 class NoorRayRenderEngine(bpy.types.RenderEngine):
+    #! True while a viewport moves the scene through the shutter; every viewport ignores the updates of those frame changes, which end at the frame of before.
+    sampling_motion = False
     bl_idname = "NOORRAY"
     bl_label = "NoorRay"
     bl_use_preview = True
@@ -268,6 +311,16 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         #! Whether the viewport was paused at the last update, and the last drawn texture with its place, which a paused viewport keeps showing.
         self.paused = False
         self.drawn = None
+        #! The frame and the shutter of the motion keys that the viewport session holds, or None without keys.
+        self.motion = None
+        #! The time from which the viewport may read stale motion keys, the scene and the view layer to read, and whether a timer waits for that time.
+        self.motion_due = None
+        self.motion_source = None
+        self.motion_waiting = False
+        #! Whether the keys come from the frame change that the next view update syncs; that update moves the objects to the frame of the keys.
+        self.motion_fresh = False
+        #! Whether read_motion sets the frame of the view again; the view update of that frame syncs the scene, since no later update lists its changes.
+        self.motion_restoring = False
 
     def update_render_passes(self, scene, render_layer):
         self.register_pass(scene, render_layer, "Combined", 4, "RGBA", "COLOR")
@@ -339,7 +392,7 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         if view:
             self.active_view_set(view)
         session.sync(depsgraph, approximate=True)
-        #! Motion blur reads the transforms at each key once; each sample then moves the objects on the device to its own time in the shutter.
+        #! Motion blur reads the transforms at each key once; each ray then sees the objects at the time of its sample in the shutter.
         keys, quantiles = times
         if keys:
             for key, offset in enumerate(keys):
@@ -416,6 +469,8 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             shown = time.monotonic()
 
     def view_update(self, context, depsgraph):
+        if NoorRayRenderEngine.sampling_motion and not self.motion_restoring:
+            return
         try:
             paused = depsgraph.scene.noorray.preview_pause
             #! The pause button tags the scene, which must not restart the film; a paused viewport keeps its changes for later.
@@ -433,15 +488,117 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
                 self.settings = settings
             if self.synced and not changed:
                 return
+            moved = not self.synced or any(changes_motion(update) for update in depsgraph.updates)
             self.synced = False
             self.session.sync(depsgraph, approximate=True)
             self.synced = True
             self.error = None
             report_warnings(self, self.session)
+            if not self.motion_restoring:
+                self.update_motion(depsgraph, moved)
         except RuntimeError as error:
             self.error = f"NoorRay: {error}"
 
+    #! Like a final render, the viewport reads motion keys over the shutter; stale keys go at once, and new keys come once the changes settle.
+    def update_motion(self, depsgraph, moved):
+        scene = depsgraph.scene
+        keys, quantiles = shutter(scene)
+        signature = (scene.frame_current_final, tuple(keys), tuple(quantiles)) if keys else None
+        fresh, self.motion_fresh = self.motion_fresh, False
+        if signature == self.motion and (fresh or not moved):
+            return
+        if self.motion is not None:
+            self.session.set_shutter([])
+            self.motion = None
+        if signature is None:
+            self.motion_due = None
+            if self in MOTION_VIEWPORTS:
+                MOTION_VIEWPORTS.remove(self)
+            return
+        self.motion_due = time.monotonic() + MOTION_SETTLE
+        self.motion_source = (scene.name, depsgraph.view_layer.name)
+        if self not in MOTION_VIEWPORTS:
+            MOTION_VIEWPORTS.append(self)
+        if not self.motion_waiting:
+            self.motion_waiting = True
+            bpy.app.timers.register(self.wait_for_motion, first_interval=MOTION_SETTLE)
+
+    #! The frame changes in a timer, outside the depsgraph evaluation that calls view_update.
+    def wait_for_motion(self):
+        try:
+            if self.session is None or self.motion_due is None:
+                self.motion_waiting = False
+                return None
+            wait = self.motion_due - time.monotonic()
+            if wait > 0.0:
+                return wait
+            scene = bpy.data.scenes.get(self.motion_source[0])
+            view_layer = scene.view_layers.get(self.motion_source[1]) if scene is not None else None
+            depsgraph = view_layer.depsgraph if view_layer is not None else None
+            self.motion_waiting = False
+            if depsgraph is None:
+                return None
+            if scene.noorray.preview_pause:
+                self.motion_waiting = True
+                return MOTION_SETTLE
+            self.read_stale_motion(scene, depsgraph)
+        except ReferenceError:
+            if self in MOTION_VIEWPORTS:
+                MOTION_VIEWPORTS.remove(self)
+        return None
+
+    def read_stale_motion(self, scene, depsgraph):
+        if self.session is None or self.motion_due is None or scene.noorray.preview_pause:
+            return
+        self.motion_due = None
+        self.read_motion(scene, depsgraph)
+        self.tag_redraw()
+
+    #! A frame change reads the keys of the new frame before the view update and the draws of that frame, so that no draw is without keys.
+    def read_frame_motion(self, scene, depsgraph):
+        if self.session is None or scene.noorray.preview_pause:
+            return
+        keys, quantiles = shutter(scene)
+        if not keys or (self.motion_due is None and self.motion == (scene.frame_current_final, tuple(keys), tuple(quantiles))):
+            return
+        self.motion_due = None
+        self.read_motion(scene, depsgraph)
+        self.motion_fresh = self.motion is not None
+        self.tag_redraw()
+
+    def read_motion(self, scene, depsgraph):
+        keys, quantiles = shutter(scene)
+        if not keys:
+            return
+        frame, subframe = scene.frame_current, scene.frame_subframe
+        NoorRayRenderEngine.sampling_motion = True
+        try:
+            for key, offset in enumerate(keys):
+                self.set_scene_time(scene, frame + subframe + offset)
+                self.session.sync_motion(depsgraph, key, len(keys))
+            failed = None
+        except RuntimeError as error:
+            failed = error
+        finally:
+            self.motion_restoring = True
+            scene.frame_set(frame, subframe=subframe)
+            self.motion_restoring = False
+            NoorRayRenderEngine.sampling_motion = False
+        if failed is not None:
+            self.session.set_shutter([])
+            self.report({"WARNING"}, f"NoorRay: the viewport has no motion blur: {failed}")
+            return
+        self.session.set_shutter(quantiles)
+        self.motion = (scene.frame_current_final, tuple(keys), tuple(quantiles))
+        report_warnings(self, self.session)
+
+    @staticmethod
+    def set_scene_time(scene, moment):
+        frame = math.floor(moment)
+        scene.frame_set(frame, subframe=moment - frame)
+
     def view_draw(self, context, depsgraph):
+        self.motion_fresh = False
         if self.error is not None or self.session is None:
             self.update_stats("", self.error or "")
             return

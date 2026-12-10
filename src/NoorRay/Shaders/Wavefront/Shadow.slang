@@ -26,9 +26,10 @@ uint alphaHitSeed(uint seed, uint instance, uint primitive, float2 barycentrics)
 }
 
 //! The unfiltered opacity of an alpha-tested hit; a graph material runs its alpha graph, which the pipeline cache links into the kernel.
-float alphaHitOpacity(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed) {
+float alphaHitOpacity(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed,
+                      float time) {
     const Surface surface =
-        loadSurface(scene, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics, direction, candidate.t, makeRayCone(0.0, 0.0));
+        loadSurface(scene, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics, direction, candidate.t, makeRayCone(0.0, 0.0), time);
     if ((material.flags & materialFlagGraph) == 0)
         return fixedOpacity(material, alphaTestContext(surface.context));
     MaterialGraphCall call;
@@ -45,9 +46,10 @@ float alphaHitOpacity(WavefrontFrame frame, SceneRecord scene, MaterialRecord ma
 }
 
 //! Whether a ray stops at an alpha-tested hit, by a random choice against its opacity, so the layers resolve in one traversal.
-bool stopsAtAlphaHit(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed) {
+bool stopsAtAlphaHit(WavefrontFrame frame, SceneRecord scene, MaterialRecord material, RayCandidate candidate, float3 direction, float4 rayType, uint seed,
+                     float time) {
     Random random = makeRandom(alphaHitSeed(seed, candidate.instanceId, candidate.primitiveIndex, candidate.barycentrics));
-    return random.next() < alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed);
+    return random.next() < alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed, time);
 }
 
 //! Opaque surfaces end the search, and so does an alpha-tested surface that the random choice of the hit finds opaque.
@@ -57,13 +59,14 @@ struct ShadowFilter : IHitFilter {
     float3 direction;
     float4 rayType;
     uint seed;
+    float time;
 
     [mutating]
     HitVerdict filter(RayCandidate candidate) {
         const MaterialRecord material = scene.materials[triangleMaterial(scene, candidate.instanceId, candidate.primitiveIndex)];
         if (!hasAlphaTest || (material.flags & materialFlagAlphaTest) == 0)
             return HitVerdict.AcceptAndEnd;
-        return stopsAtAlphaHit(frame, scene, material, candidate, direction, rayType, seed) ? HitVerdict.AcceptAndEnd : HitVerdict.Ignore;
+        return stopsAtAlphaHit(frame, scene, material, candidate, direction, rayType, seed, time) ? HitVerdict.AcceptAndEnd : HitVerdict.Ignore;
     }
 };
 
@@ -96,8 +99,9 @@ void traceShadow<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index)
     filter.direction = direction;
     filter.rayType = graphRayType(false, true, frame.pool.lightPath[slot].y);
     filter.seed = raySeed(frame, path, 3);
+    filter.time = pathTime(frame, path);
     RayHit hit;
-    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, filter, hit))
+    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, filter.time, filter, hit))
         return;
     if (litGaussians) {
         GaussianShadowFilter gaussians;

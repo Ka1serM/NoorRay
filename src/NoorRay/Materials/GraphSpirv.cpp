@@ -564,11 +564,19 @@ std::expected<std::vector<std::byte>, Core::Error> linkAlphaGraphCode(const std:
     if (auto read = Core::check(module.read(toWords(code))); !read)
         return std::unexpected(std::move(read.error()));
     std::vector<std::string> names;
+    std::vector<Words> donorWords;
+    names.reserve(donors.size());
+    donorWords.reserve(donors.size());
     for (std::size_t index = 0; index < donors.size(); ++index) {
-        const std::string& name = names.emplace_back(std::format("alphaGraph{}", index));
-        if (auto added = Core::check(module.addFunction(name, toWords(donors[index]), alphaGraphDonorName)); !added)
-            return std::unexpected(std::move(added.error()));
+        names.push_back(std::format("alphaGraph{}", index));
+        donorWords.push_back(toWords(donors[index]));
     }
+    std::vector<NoorRHI::SpirvModule::AddedFunction> added;
+    added.reserve(donors.size());
+    for (std::size_t index = 0; index < donors.size(); ++index)
+        added.push_back({names[index], donorWords[index], alphaGraphDonorName});
+    if (auto linked = Core::check(module.addFunctions(added)); !linked)
+        return std::unexpected(std::move(linked.error()));
     const std::vector<std::string_view> callees(names.begin(), names.end());
     if (auto written = Core::check(module.writeSwitch(alphaGraphSwitchName, callees)); !written)
         return std::unexpected(std::move(written.error()));

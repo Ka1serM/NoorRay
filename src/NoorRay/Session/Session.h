@@ -53,7 +53,7 @@ public:
     std::optional<PickResult> takePick();
 
     //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve for motion blur; empty opens the shutter evenly.
-    void setShutter(std::vector<float> quantiles) { shutter = std::move(quantiles); }
+    void setShutter(std::vector<float> quantiles) { gpuScene.setShutter(std::move(quantiles)); }
 
     Scene::Scene& getScene() { return scene; }
     const Scene::Scene& getScene() const { return scene; }
@@ -66,8 +66,6 @@ public:
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> ensureCamera();
-    //! The shutter time of the next sample: a van der Corput sequence over the samples, so that each power of two of them covers the shutter evenly.
-    float motionTime() const;
 
     NoorRHI::Device* device = nullptr;
     Scene::Scene scene;
@@ -75,9 +73,6 @@ private:
     std::optional<Render::RenderOptions> sceneOptions;
     Gpu::GpuScene gpuScene;
     Render::Renderer renderer;
-    std::vector<float> shutter;
-    //! The camera transform of the last sample while the camera has motion keys.
-    std::optional<Core::Transform> motionCamera;
     //! True from update to the record of the same frame.
     bool updated = false;
     NoorRHI::Readback<std::uint32_t> pickReadback;

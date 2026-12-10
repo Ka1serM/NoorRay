@@ -4,6 +4,7 @@ import Common.Math;
 import Common.Frame;
 import Common.RayCone;
 import Common.Random;
+__exported import Scene.Motion;
 
 //! A mesh hit for the shade kernels: context.normal and context.geometricNormal face the viewer; worldNormal keeps the triangle winding.
 struct Surface {
@@ -20,11 +21,6 @@ struct Surface {
     uint light;
     float area;
 };
-
-float3 loadPosition(MeshRecord mesh, uint vertex) {
-    const Ptr<float> positions = mesh.positions + vertex * 3;
-    return float3(positions[0], positions[1], positions[2]);
-}
 
 float2 loadUv(Ptr<float2> stream, uint vertex) { return isNull(stream) ? float2(0.0, 0.0) : stream[vertex]; }
 
@@ -67,15 +63,20 @@ float2 barycentricDelta(float3 e1, float3 e2, float3 d) {
 float determinant3(float4 rows[3]) { return dot(rows[0].xyz, cross(rows[1].xyz, rows[2].xyz)); }
 
 //! barycentrics are the hardware's (weights of vertices 1 and 2). direction is the normalized world ray, cone already propagated to the hit.
-Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float2 barycentrics, float3 direction, float distance, RayCone cone) {
-    const InstanceData instance = scene.instances[instanceIndex];
+//! time is the shutter time of the ray, at which the instance and its vertices are where the ray hit them.
+Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float2 barycentrics, float3 direction, float distance, RayCone cone, float time) {
+    const InstanceData stored = scene.instances[instanceIndex];
+    const InstanceTransforms transforms = instanceTransforms(scene, stored, time);
+    InstanceData instance = stored;
+    instance.objectToWorld = transforms.objectToWorld;
+    instance.worldToObject = transforms.worldToObject;
     const MeshRecord mesh = scene.meshes[instance.meta.x];
     const uint3 vertices = loadTriangle(mesh, primitive);
     const float3 weights = float3(1.0 - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
 
-    const float3 o0 = loadPosition(mesh, vertices.x);
-    const float3 o1 = loadPosition(mesh, vertices.y);
-    const float3 o2 = loadPosition(mesh, vertices.z);
+    const float3 o0 = loadPosition(mesh, vertices.x, time);
+    const float3 o1 = loadPosition(mesh, vertices.y, time);
+    const float3 o2 = loadPosition(mesh, vertices.z, time);
     const float3 objectPosition = interpolate(o0, o1, o2, weights);
     const float3 p0 = transformPoint(instance.objectToWorld, o0);
     const float3 p1 = transformPoint(instance.objectToWorld, o1);
@@ -106,9 +107,9 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
     surface.liftedPosition = position;
     if (!isNull(mesh.normals)) {
         const uint3 elements = streamElements(mesh, meshCornerNormals, primitive, vertices);
-        const float3 v0 = unpackOctahedral(mesh.normals[elements.x]);
-        const float3 v1 = unpackOctahedral(mesh.normals[elements.y]);
-        const float3 v2 = unpackOctahedral(mesh.normals[elements.z]);
+        const float3 v0 = loadNormal(mesh, elements.x, time);
+        const float3 v1 = loadNormal(mesh, elements.y, time);
+        const float3 v2 = loadNormal(mesh, elements.z, time);
         normal = safeNormalize(transformNormal(instance.worldToObject, interpolate(v0, v1, v2, weights)));
         if (dot(normal, normal) == 0.0)
             normal = worldNormal;
@@ -227,6 +228,7 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
     setCameraRay(context);
     context.objectColor = float4(unpackHalf2(instance.info.x), unpackHalf2(instance.info.y));
     context.objectInfo.x = float(instance.info.z & 0xffffu);
+    context.objectInfo.w = time;
     surface.context = context;
     return surface;
 }

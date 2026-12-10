@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio> // TEMPPROFILE
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <map> // TEMPPROFILE
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -14,6 +16,7 @@
 #include "NoorRay/Core/Log.h"
 #include "NoorRay/Format/AnimationRecorder.h"
 #include "NoorRay/Format/SceneWriter.h"
+#include "NoorRay/Render/GpuProfiler.h" // TEMPPROFILE
 #include "NoorRay/Render/Upscale/DlssRr.h"
 
 namespace NoorRay::Python {
@@ -334,13 +337,27 @@ std::expected<void, Core::Error> Engine::sync(const Object& depsgraph, const boo
 }
 
 std::expected<void, Core::Error> Engine::syncMotion(const Object& depsgraph, const std::uint32_t key, const std::uint32_t keys) {
-    return blender.syncMotion(session.getScene(), depsgraph, key, keys);
+    std::expected<void, Core::Error> read = blender.syncMotion(session.getScene(), depsgraph, key, keys);
+    if (!read || key + 1 != keys)
+        return read;
+    applyCameraMotion();
+    session.getRenderer().restartAccumulation();
+    changed = true;
+    return {};
 }
 
 void Engine::setShutter(std::vector<float> quantiles) {
     if (quantiles.empty())
         blender.clearMotion(session.getScene());
     session.setShutter(std::move(quantiles));
+    session.getRenderer().restartAccumulation();
+    changed = true;
+}
+
+void Engine::applyCameraMotion() {
+    Scene::Scene& scene = session.getScene();
+    if (scene.findActiveCamera())
+        scene.setCameraMotion(scene.getActiveCamera(), !view || view->throughCamera ? blender.getCameraMotion() : std::vector<Core::Transform>{});
 }
 
 std::expected<void, Core::Error> Engine::resize(const std::uint32_t width, const std::uint32_t height) {
@@ -374,6 +391,7 @@ std::expected<void, Core::Error> Engine::setCamera(const CameraView& view) {
     scene.setCamera(scene.getActiveCamera(), camera);
     blender.keepCamera();
     this->view = view;
+    applyCameraMotion();
     changed = true;
     return {};
 }
@@ -453,6 +471,13 @@ std::expected<bool, Core::Error> Engine::render() {
     if (auto updated = session.update(); !updated)
         return std::unexpected(std::move(updated.error()));
     NoorRHI::CommandList list(kept.device);
+    static Render::GpuProfiler* tempProfiler = nullptr; // TEMPPROFILE
+    static int tempFrames = 0;                          // TEMPPROFILE
+    if (!tempProfiler && std::getenv("NOORRAY_TEMPPROFILE")) {
+        tempProfiler = new Render::GpuProfiler();
+        (void)tempProfiler->open(kept.device);
+        renderer.setProfiler(tempProfiler);
+    } // TEMPPROFILE
     if (changed)
         frames = 0;
     if (auto recorded = session.record(list); !recorded)
@@ -473,6 +498,28 @@ std::expected<bool, Core::Error> Engine::render() {
         return std::unexpected(std::move(token.error()));
     inFlight.push_back(*token);
     submitted.push_back(std::chrono::steady_clock::now());
+    if (tempProfiler) {
+        static std::map<std::string, double> least;
+        (void)kept.device.wait(*token);
+        (void)tempProfiler->collect();
+        ++tempFrames;
+        if (tempFrames > 5)
+            for (const auto& t : tempProfiler->getTotals()) {
+                auto [it, fresh] = least.emplace(t.name, t.milliseconds);
+                if (!fresh)
+                    it->second = std::min(it->second, t.milliseconds);
+            }
+        tempProfiler->clear();
+        if (tempFrames == 45) {
+            double sum = 0;
+            for (const auto& [n, ms] : least) {
+                sum += ms;
+                if (ms > 0.3)
+                    std::fprintf(stderr, "PROF %-28s %8.3f ms min\n", n.c_str(), ms);
+            }
+            std::fprintf(stderr, "PROF SUM %.3f ms\n", sum);
+        }
+    } // TEMPPROFILE
     if (wrote) {
         sharedSlot = slot;
         copyTokens[slot] = *token;

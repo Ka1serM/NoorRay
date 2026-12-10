@@ -62,7 +62,7 @@ Check the exact values in the papers when a method is finished. Our ports may di
 | `2dgs` | 2D Gaussian surfels | ray–splat intersection | Scene, Object, Volume | depth distortion and normal consistency terms |
 | `grid` | dense or sparse voxel grid: density + SH | emission–absorption ray marching | Scene, Object, Volume | Plenoxels-like, coarse-to-fine, TV regularizer |
 | `sdf` | SDF + colour voxel grid | sphere tracing of the opaque surface, relaxed boundary term (Wang et al. 2024) | Scene, Object | coarse-to-fine from 32³, redistancing after every step, mesh by marching cubes |
-| `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, xatlas textures; see the deviations below |
+| `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, mipmapped xatlas textures, depth peeled translucent layers, Laplacian; see the deviations below |
 | `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | slow, few views per step |
 | `dvr-tf` | the known volume + a 1D RGBA transfer function (64 piecewise-linear entries) | emission–absorption ray marching with the step of the dataset, manual adjoint (DiffDVR, Weiss and Westermann 2022) | Volume | only the transfer function is learned; the transfer function is not unique, so the test checks the PSNR, not the entries |
 
@@ -71,12 +71,15 @@ Check the exact values in the papers when a method is finished. Our ports may di
 `mesh` follows the reference code of nvdiffrec for the materials, the shading, the light and the regularizers. It deviates in these points:
 
 - **Geometry:** pass 1 moves a remeshed surface with large steps (Nicolet et al. 2021). It does not use DMTet. Thus pass 1 has a kd and ks on each vertex, not an MLP texture.
-- **Loss:** the shared loss on sRGB images. nvdiffrec uses a log L1 loss on tone mapped linear images.
-- **Background:** the background of the dataset. nvdiffrec composites the targets on a random background.
-- **Gradients:** the image gradient reaches the positions through the vertex normals. It does not reach them through the tangents, the face normals or the view vectors.
+- **Loss:** the shared loss on sRGB images plus the alpha MSE of nvdiffrec when the view has a mask. nvdiffrec uses a log L1 loss on tone mapped linear images. The reported loss does not include the alpha term.
+- **Background:** one random uniform colour for each step on masked views. nvdiffrec uses a random colour for each pixel.
+- **Compositing:** the layers composite and antialias in linear colour as in nvdiffrec, but the target is composited in sRGB.
+- **Position rate in pass 2:** Adam with the absolute rate of the configuration, as nvdiffrec, on a scene that is not normalized to the nvdiffrec scale.
+- **Alpha map:** the kd alpha of the translucent layers goes to a separate `map_d` PNG.
 - **kd smoothness:** only in pass 2, because pass 1 has no texture to jitter.
 - **Batch:** one view for each step. nvdiffrec uses 8.
-- **Light in pass 2:** learned, as the default of nvdiffrec. The hotdog and materials configurations of nvdiffrec lock it.
+
+The per-scene values of nvdiffrec (minimum roughness, layers, locked light, learning rates, Laplacian scale and mode) come from `MeshRasterization::findSceneConfig`.
 
 ## Interfaces (C++)
 

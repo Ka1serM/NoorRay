@@ -34,6 +34,7 @@ int main(const int count, char** arguments) {
         Test{"adam", testAdam},
         Test{"comparison", testComparison},
         Test{"mesh-texture", testMeshTexture},
+        Test{"mesh-gradients", testMeshGradients},
         Test{"sdf-method", testSdfMethod},
         Test{"spz", testSpz},
         Test{"refined-splatting", testRefinedSplatting},

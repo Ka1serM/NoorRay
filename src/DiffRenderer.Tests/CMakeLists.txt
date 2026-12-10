@@ -1,4 +1,4 @@
-add_executable(DiffRenderer.Tests Main.cpp LossTests.cpp SortTests.cpp AdamTests.cpp ComparisonTests.cpp MeshTextureTests.cpp SdfMethodTests.cpp SpzTests.cpp
+add_executable(DiffRenderer.Tests Main.cpp LossTests.cpp SortTests.cpp AdamTests.cpp ComparisonTests.cpp MeshTextureTests.cpp MeshGradientTests.cpp SdfMethodTests.cpp SpzTests.cpp
                                   RefinedSplattingTests.cpp PathTracingTests.cpp
                                   DirectVolumeTests.cpp)
 diffrenderer_code_options(DiffRenderer.Tests)

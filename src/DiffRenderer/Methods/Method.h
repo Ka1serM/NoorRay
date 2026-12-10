@@ -79,6 +79,8 @@ struct TrainedMesh {
     std::uint32_t textureHeight = 0;
     //! kd, ks and the tangent space normal of each texel, nine values each, rows from the top.
     std::vector<float> texels;
+    //! The kd alpha of each texel when the mesh was trained with depth peeling, or empty for an opaque mesh.
+    std::vector<float> texelAlphas;
 };
 
 //! A representation and its differentiable renderer, trained on the views of a dataset.

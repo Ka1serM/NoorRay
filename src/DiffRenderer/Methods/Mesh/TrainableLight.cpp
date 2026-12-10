@@ -46,13 +46,6 @@ float getLobeCutoff(const float roughness) {
     return static_cast<float>(cosines[static_cast<std::size_t>(found - cumulative.begin())]);
 }
 
-std::expected<void, Error> submit(Device& device, CommandList&& list) {
-    std::expected<Token, Error> token = device.submit(std::move(list));
-    if (!token)
-        return std::unexpected(std::move(token.error()));
-    return device.wait(*token);
-}
-
 }
 
 std::uint32_t TrainableLight::getTexelCount(const std::uint32_t level) const {
@@ -73,15 +66,16 @@ std::size_t TrainableLight::getByteCount() const {
 
 std::expected<void, Error> TrainableLight::open(Device& target, const std::uint32_t baseSize) {
     device = &target;
-    for (auto [pipeline, shader] : std::array<std::pair<ComputePipeline*, const Shader*>, 9>{{{&downsample, &EnvironmentLighting::downsample},
-                                                                                              {&filterSpecular, &EnvironmentLighting::filterSpecular},
-                                                                                              {&filterDiffuse, &EnvironmentLighting::filterDiffuse},
-                                                                                              {&clearGradients, &EnvironmentLighting::clearGradients},
-                                                                                              {&filterSpecularBackward, &EnvironmentLighting::filterSpecularBackward},
-                                                                                              {&filterDiffuseBackward, &EnvironmentLighting::filterDiffuseBackward},
-                                                                                              {&upsampleGradient, &EnvironmentLighting::upsampleGradient},
-                                                                                              {&finishBaseGradient, &EnvironmentLighting::finishBaseGradient},
-                                                                                              {&clampBase, &EnvironmentLighting::clampBase}}})
+    for (auto [pipeline, shader] :
+         std::array<std::pair<ComputePipeline*, const Shader*>, 9>{{{&downsample, &EnvironmentLighting::downsample},
+                                                                    {&filterSpecular, &EnvironmentLighting::filterSpecular},
+                                                                    {&filterDiffuse, &EnvironmentLighting::filterDiffuse},
+                                                                    {&clearGradients, &EnvironmentLighting::clearGradients},
+                                                                    {&filterSpecularBackward, &EnvironmentLighting::filterSpecularBackward},
+                                                                    {&filterDiffuseBackward, &EnvironmentLighting::filterDiffuseBackward},
+                                                                    {&upsampleGradient, &EnvironmentLighting::upsampleGradient},
+                                                                    {&finishBaseGradient, &EnvironmentLighting::finishBaseGradient},
+                                                                    {&clampBase, &EnvironmentLighting::clampBase}}})
         if (std::expected<void, Error> opened = pipeline->open(target, *shader); !opened)
             return opened;
     arguments = {};
@@ -89,9 +83,9 @@ std::expected<void, Error> TrainableLight::open(Device& target, const std::uint3
     const std::size_t total = getTotalTexelCount();
     const std::size_t last = getTexelCount(levelCount - 1);
     const std::size_t base = std::size_t{getTexelCount(0)} * 3;
-    for (std::expected<void, Error> step : {levels.open(target, total * 3), specular.open(target, total), diffuse.open(target, last * 3),
-                                            specularGradient.open(target, total * 3), diffuseGradient.open(target, last * 3),
-                                            levelGradient.open(target, total * 3), first.open(target, base), second.open(target, base)})
+    for (std::expected<void, Error> step :
+         {levels.open(target, total * 3), specular.open(target, total), diffuse.open(target, last * 3), specularGradient.open(target, total * 3),
+          diffuseGradient.open(target, last * 3), levelGradient.open(target, total * 3), first.open(target, base), second.open(target, base)})
         if (!step)
             return step;
     std::array<float, levelCount> cutoffs{};

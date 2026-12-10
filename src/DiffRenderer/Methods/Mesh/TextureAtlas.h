@@ -25,8 +25,8 @@ struct TextureAtlas {
 [[nodiscard]] std::expected<TextureAtlas, std::string> unwrapMesh(const SurfaceMesh& mesh, std::uint32_t resolution);
 //! Rasterizes a value on each vertex into the texture, with three values per texel.
 std::vector<float> bakeVertexValues(const SurfaceMesh& mesh, const TextureAtlas& atlas, std::span<const Vector3> values);
-//! Writes the OBJ and a material library with the kd, ks and normal maps of nvdiffrec as PNGs beside it; texels holds the nine values of each texel.
+//! Writes the OBJ, its material library and the nvdiffrec kd, ks, normal and optional alpha maps as PNGs; texels holds nine values per texel.
 [[nodiscard]] std::expected<void, std::string> saveTexturedObj(const SurfaceMesh& mesh, const TextureAtlas& atlas, std::span<const float> texels,
-                                                               const std::filesystem::path& path);
+                                                               std::span<const float> alphas, const std::filesystem::path& path);
 
 }

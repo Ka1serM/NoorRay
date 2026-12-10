@@ -288,6 +288,11 @@ int runScenario(const Options& options) {
             std::println(stderr, "{}", written.error());
             return 1;
         }
+    if (isTrained(catalog.getPathTracedMesh()))
+        if (std::expected<void, std::string> written = writeMesh(catalog.getPathTracedMesh(), options.output, "mesh.obj"); !written) {
+            std::println(stderr, "{}", written.error());
+            return 1;
+        }
     return 0;
 }
 

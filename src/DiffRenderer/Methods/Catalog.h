@@ -11,6 +11,7 @@
 #endif
 #include "DiffRenderer/Methods/Mesh/MeshRasterization.h"
 #include "DiffRenderer/Methods/Method.h"
+#include "DiffRenderer/Methods/PathTraced/PathTracedMesh.h"
 #include "DiffRenderer/Methods/SdfGrid/SdfGrid.h"
 #include "DiffRenderer/Methods/VoxelGrid/VoxelGrid.h"
 
@@ -27,6 +28,7 @@ public:
     Method* find(std::string_view id) const;
     const SdfGrid& getSdfGrid() const { return sdfGrid; }
     const MeshRasterization& getMeshRasterization() const { return meshRasterization; }
+    const PathTracedMesh& getPathTracedMesh() const { return pathTracedMesh; }
 
 private:
     GaussianSplatting gaussianSplatting;
@@ -34,12 +36,14 @@ private:
     SdfGrid sdfGrid;
     VoxelGrid voxelGrid;
     MeshRasterization meshRasterization;
+    PathTracedMesh pathTracedMesh;
     DirectVolume directVolume;
 #ifdef NOORRAY_GAUSSIAN_TRACING
     GaussianTracing gaussianTracing;
-    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 8> all{&gaussianSplatting, &refinedSplatting,  &gaussianTracing, &sdfGrid,
+                               &voxelGrid,         &meshRasterization, &pathTracedMesh,  &directVolume};
 #else
-    std::array<Method*, 6> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &pathTracedMesh, &directVolume};
 #endif
 };
 

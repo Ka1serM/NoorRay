@@ -39,6 +39,7 @@ int main(const int count, char** arguments) {
         Test{"refined-splatting", testRefinedSplatting},
         Test{"path-tracing", testPathTracing},
         Test{"direct-volume", testDirectVolume},
+        Test{"path-traced-mesh", testPathTracedMesh},
 #ifdef NOORRAY_GAUSSIAN_TRACING
         Test{"gaussian-tracing", testGaussianTracing},
         Test{"gaussian-method", testGaussianMethod},

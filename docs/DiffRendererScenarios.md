@@ -61,10 +61,22 @@ Check the exact values in the papers when a method is finished. Our ports may di
 | `3dgrt` | 3D Gaussians, SH degree 3 | ray tracing of proxy meshes, sorted by peak | Scene, Object, Volume | the 3DGS training; composites linear radiance, as the spectral path tracer does |
 | `2dgs` | 2D Gaussian surfels | ray–splat intersection | Scene, Object, Volume | depth distortion and normal consistency terms |
 | `grid` | dense or sparse voxel grid: density + SH | emission–absorption ray marching | Scene, Object, Volume | Plenoxels-like, coarse-to-fine, TV regularizer |
-| `sdf` | SDF + colour voxel grid | sphere tracing of the opaque surface, relaxed boundary term (Wang et al. 2024) | Scene, Object | coarse-to-fine from 32³, redistancing after every step, mesh by marching cubes |
+| `sdf` | SDF grid + principled BSDF on the nodes (albedo, roughness, metallic) + learned environment map (Wang et al. 2024) | sphere tracing of the opaque surface, MIS direct light with shadow rays, relaxed boundary term on camera and shadow rays | Scene, Object | batches of 5 views, 32³ to 512³, fast sweeping redistancing after every step, mesh by marching cubes; see the deviations below |
 | `mesh` | triangle mesh + PBR textures (kd, ks, normal) + learned environment light (nvdiffrec, Munkberg et al. 2022) | differentiable rasterizer (analytic antialiasing), split-sum image based lighting | Object (Scene: attempt) | pass 1: vertex materials, continuous remeshing with large steps instead of DMTet; pass 2: fixed topology, xatlas textures; see the deviations below |
 | `mesh-pt` | triangle mesh + texture + light | path tracer with edge sampling | Object | slow, few views per step |
 | `dvr-tf` | the known volume + a 1D RGBA transfer function (64 piecewise-linear entries) | emission–absorption ray marching with the step of the dataset, manual adjoint (DiffDVR, Weiss and Westermann 2022) | Volume | only the transfer function is learned; the transfer function is not unique, so the test checks the PSNR, not the entries |
+
+### Deviations of `sdf` from Wang et al. 2024
+
+`sdf` follows the paper and its code (github.com/zichenwang01/relaxed-boundary) for the boundary term, the thresholds, the BSDF, the Laplacian loss, the redistancing and the schedule. It deviates in these points:
+
+- **Unit cube:** the bounds of the start points take the place of the unit cube. The thresholds, the ray offset and the SDF learning rate scale with its longest side.
+- **Light:** the environment map is learned (512×256, start 1.0, learning rate 0.01), because the datasets do not give their light. The paper knows the light.
+- **Loss:** the shared loss on sRGB images. The paper uses L1.
+- **Schedule:** the upsamplings and learning rate halvings sit at the same fractions of the Adam steps as at 500…4500 of 5000 in the paper. One Adam step takes 5 calls of `step`, so `--iterations 25000` gives the 5000 steps of the paper.
+- **Sphere tracing:** at most 4096 steps per ray. The grazing point needs a candidate, as in the code.
+
+Run: `diffrenderer --scenario nerf-lego --method sdf --iterations 25000 --out <folder>`. Add `--no-boundary-term` for the interior term alone.
 
 ### Deviations of `mesh` from nvdiffrec
 

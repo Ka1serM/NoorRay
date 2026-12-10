@@ -1,13 +1,15 @@
-#include "SurfaceGrid.slang"
+#pragma once
 
+#include "EnvironmentSampling.slang"
+#include "PrincipledBsdf.slang"
+
+//! Wang et al. 2024 trace without a step limit; a GPU thread needs one.
 static const uint maximumSteps = 4096;
-static const uint hitRefinements = 8;
-static const uint relaxedRefinements = 20;
-static const float nearPlane = 0.05;
-static const float minimumCosine = 0.05;
-//! The directional derivative bound of a relaxed silhouette point, sdf_deriv_eps in the code of Wang et al. 2024.
-static const float maximumGrazingCosine = 0.1;
-static const float backgroundTolerance = 1.5 / 255.0;
+//! num_grz in the configuration of Wang et al. 2024.
+static const uint grazingBisections = 20;
+//! sdf_deriv_eps in the configuration of Wang et al. 2024.
+static const float maximumGrazingSlope = 0.1;
+static const uint lightStrategies = 2;
 
 struct Ray {
     float3 origin;
@@ -20,237 +22,236 @@ struct Ray {
     }
 }
 
-Ray getRay(Arguments arguments, float2 film) {
-    const float2 camera = (film - arguments.intrinsics.zw) / arguments.intrinsics.xy;
+//! The ray starts at the bounds plus the ray offset, or at its origin inside the bounds, as in the sphere tracing of Wang et al. 2024.
+Ray clipRay(Arguments arguments, float3 origin, float3 direction) {
     Ray ray;
-    ray.origin = arguments.cameraPosition.xyz;
-    ray.direction = normalize(arguments.cameraForward.xyz + camera.x * arguments.cameraRight.xyz + camera.y * arguments.cameraDown.xyz);
-    const float3 lower = arguments.grid.origin.xyz;
-    const float3 upper = lower + float3(arguments.grid.size.xyz - 1) * arguments.grid.origin.w;
-    const float3 inverse = 1.0 / ray.direction;
-    const float3 near = (lower - ray.origin) * inverse;
-    const float3 far = (upper - ray.origin) * inverse;
-    ray.near = max(max(max(min(near.x, far.x), min(near.y, far.y)), min(near.z, far.z)), nearPlane);
+    ray.origin = origin;
+    ray.direction = direction;
+    const float3 inverse = 1.0 / direction;
+    const float3 near = (arguments.grid.origin.xyz - origin) * inverse;
+    const float3 far = (getUpperBound(arguments.grid) - origin) * inverse;
+    const float entry = max(max(min(near.x, far.x), min(near.y, far.y)), min(near.z, far.z));
     ray.far = min(min(max(near.x, far.x), max(near.y, far.y)), max(near.z, far.z));
+    ray.near = isInside(arguments.grid, origin) ? 0.0 : entry + arguments.rayOffset;
     return ray;
 }
 
-float2 getFilm(Arguments arguments, uint2 pixel, uint sample) {
-    Random random = Random(pixel.y * arguments.width + pixel.x, arguments.seed ^ (sample * 0x85ebca6bu));
-    const float2 stratum = float2(float(sample % arguments.samplesPerSide), float(sample / arguments.samplesPerSide));
-    return float2(pixel) + (stratum + float2(random.next(), random.next())) / float(arguments.samplesPerSide);
+Ray getCameraRay(Arguments arguments, float2 film) {
+    const float2 camera = (film - arguments.intrinsics.zw) / arguments.intrinsics.xy;
+    const float3 direction = normalize(arguments.cameraForward.xyz + camera.x * arguments.cameraRight.xyz + camera.y * arguments.cameraDown.xyz);
+    return clipRay(arguments, arguments.cameraPosition.xyz, direction);
 }
 
-//! The first zero crossing of the SDF and, before it, the lowest local minimum of the SDF along the ray: the candidate for the relaxed silhouette point.
+Ray getShadowRay(Arguments arguments, float3 position, float3 direction) {
+    return clipRay(arguments, position + direction * arguments.rayOffset, direction);
+}
+
+float2 getFilm(Arguments arguments, uint2 pixel, uint sample, inout Random random) {
+    const float2 stratum = float2(float(sample % arguments.samplesPerSide), float(sample / arguments.samplesPerSide));
+    return float2(pixel) + (stratum + random.next2()) / float(arguments.samplesPerSide);
+}
+
+//! The first hit of the sphere tracing and the relaxed silhouette point y* of equation 10 before it.
 struct Trace {
     bool hit;
-    //! False when the ray starts inside, so that the hit cannot move along the ray.
-    bool crossing;
     float distance;
-    bool bracketed;
-    float lowest;
-    float lowerBound;
-    float upperBound;
+    bool grazing;
+    float3 grazingPoint;
 }
 
-float refineHit(Arguments arguments, Ray ray, float outside, float inside) {
-    for (uint refinement = 0; refinement < hitRefinements; ++refinement) {
-        const float middle = 0.5 * (outside + inside);
-        if (sampleSdf(arguments, ray.at(middle)) > 0.0)
-            outside = middle;
-        else
-            inside = middle;
+//! The bisection on the sign of the directional derivative between the points distance -+ value around the candidate, as in the code of Wang et al. 2024.
+float3 findGrazingPoint(Arguments arguments, Ray ray, float distance, float value) {
+    float3 lower = ray.at(distance - value);
+    float3 upper = ray.at(distance + value);
+    for (uint bisection = 0; bisection < grazingBisections; ++bisection) {
+        const float3 middle = 0.5 * (lower + upper);
+        const float slope = getDirectionalSlope(arguments, getCell(arguments.grid, middle), ray.direction);
+        if (slope < 0.0)
+            lower = middle;
+        if (slope > 0.0)
+            upper = middle;
     }
-    return 0.5 * (outside + inside);
+    return lower;
 }
 
-Trace traceSurface(Arguments arguments, Ray ray) {
+bool isRelaxedSilhouette(Arguments arguments, Ray ray, float3 point) {
+    const Cell cell = getCell(arguments.grid, point);
+    const float value = sampleScalar(arguments.sdf, cell);
+    return value < arguments.sdfThreshold && value > arguments.hitThreshold && abs(getDirectionalSlope(arguments, cell, ray.direction)) < maximumGrazingSlope;
+}
+
+//! The relaxed silhouette candidate of Wang et al. 2024 is the lowest step where the directional derivative turns from negative to positive.
+Trace traceSurface(Arguments arguments, Ray ray, bool findGrazing) {
     Trace trace;
     trace.hit = false;
-    trace.crossing = false;
     trace.distance = ray.far;
-    trace.bracketed = false;
-    trace.lowest = 0.0;
-    trace.lowerBound = 0.0;
-    trace.upperBound = 0.0;
-    if (ray.near >= ray.far)
-        return trace;
-    float before = ray.near;
+    trace.grazing = false;
+    trace.grazingPoint = float3(0.0);
     float distance = ray.near;
-    float value = sampleSdf(arguments, ray.at(distance));
-    float beforeValue = value;
-    if (value <= 0.0) {
-        trace.hit = true;
-        trace.distance = distance;
+    bool rising = true;
+    bool found = false;
+    float candidate = 0.0;
+    float lowest = 0.0;
+    for (uint count = 0; count < maximumSteps; ++count) {
+        const float3 position = ray.at(distance);
+        const Cell cell = getCell(arguments.grid, position);
+        const float value = sampleScalar(arguments.sdf, cell);
+        const float slope = findGrazing ? getDirectionalSlope(arguments, cell, ray.direction) : 0.0;
+        if (findGrazing && !rising && slope > 0.0 && (!found || value < lowest) && value > arguments.hitThreshold) {
+            found = true;
+            candidate = distance;
+            lowest = value;
+        }
+        distance += value;
+        rising = slope > 0.0;
+        const bool inRange = isInside(arguments.grid, position) && distance < ray.far;
+        if (value <= arguments.hitThreshold) {
+            trace.hit = inRange;
+            trace.distance = distance;
+            break;
+        }
+        if (!inRange)
+            break;
+    }
+    if (!found)
         return trace;
-    }
-    for (uint count = 0; count < maximumSteps && distance < ray.far; ++count) {
-        const float end = min(distance + max(value, arguments.step), ray.far);
-        const float endValue = sampleSdf(arguments, ray.at(end));
-        if (endValue <= 0.0) {
-            trace.hit = true;
-            trace.crossing = true;
-            trace.distance = refineHit(arguments, ray, distance, end);
-            return trace;
-        }
-        if (value < beforeValue && value <= endValue && (!trace.bracketed || value < trace.lowest)) {
-            trace.bracketed = true;
-            trace.lowest = value;
-            trace.lowerBound = before;
-            trace.upperBound = end;
-        }
-        before = distance;
-        beforeValue = value;
-        distance = end;
-        value = endValue;
-    }
+    const float3 point = findGrazingPoint(arguments, ray, candidate, lowest);
+    trace.grazing = isRelaxedSilhouette(arguments, ray, point);
+    trace.grazingPoint = point;
     return trace;
 }
 
-//! Bisection on the directional derivative of the SDF, as in Wang et al. 2024, section 4; their code takes 20 steps.
-float findRelaxedPoint(Arguments arguments, Ray ray, Trace trace) {
-    float lower = trace.lowerBound;
-    float upper = trace.upperBound;
-    for (uint refinement = 0; refinement < relaxedRefinements; ++refinement) {
-        const float middle = 0.5 * (lower + upper);
-        if (dot(sampleSdfSlope(arguments, ray.at(middle)), ray.direction) > 0.0)
-            upper = middle;
-        else
-            lower = middle;
+bool isVisible(Arguments arguments, float3 position, float3 direction) {
+    return !traceSurface(arguments, getShadowRay(arguments, position, direction), false).hit;
+}
+
+//! One direction of the direct light: from the environment map or from the BSDF, with its power heuristic weight over its density.
+struct LightSample {
+    float3 direction;
+    float weight;
+    EnvironmentLookup environment;
+    bool grazing;
+    float3 grazingPoint;
+}
+
+float getPowerHeuristic(float chosen, float other) {
+    return chosen * chosen / (chosen * chosen + other * other);
+}
+
+//! Mitsuba's direct integrator: one emitter sample and one BSDF sample, each with a shadow ray and the power heuristic.
+void sampleDirectLight(Arguments arguments, inout Random random, float3 position, float3 normal, float3 outgoing, Material material, bool findGrazing,
+                       out LightSample samples[lightStrategies]) {
+    const float4 environmentRandom = float4(random.next2(), random.next2());
+    const float bsdfChoice = random.next();
+    const float2 bsdfRandom = random.next2();
+    float3 directions[lightStrategies];
+    const bool environmentValid = sampleEnvironment(arguments, environmentRandom, directions[0]);
+    directions[1] = sampleBsdf(material, normal, outgoing, bsdfChoice, bsdfRandom);
+    [ForceUnroll]
+    for (uint strategy = 0; strategy < lightStrategies; ++strategy) {
+        LightSample light;
+        light.direction = directions[strategy];
+        light.weight = 0.0;
+        light.environment = EnvironmentLookup(arguments, light.direction);
+        light.grazing = false;
+        light.grazingPoint = float3(0.0);
+        samples[strategy] = light;
+        if ((strategy == 0 && !environmentValid) || dot(normal, light.direction) <= 0.0)
+            continue;
+        const float environmentPdf = getEnvironmentPdf(arguments, light.direction);
+        const float bsdfPdf = getBsdfPdf(material, normal, outgoing, light.direction);
+        const float chosen = strategy == 0 ? environmentPdf : bsdfPdf;
+        const float other = strategy == 0 ? bsdfPdf : environmentPdf;
+        if (chosen <= 0.0)
+            continue;
+        const Trace shadow = traceSurface(arguments, getShadowRay(arguments, position, light.direction), findGrazing);
+        samples[strategy].grazing = shadow.grazing;
+        samples[strategy].grazingPoint = shadow.grazingPoint;
+        if (!shadow.hit)
+            samples[strategy].weight = getPowerHeuristic(chosen, other) / chosen;
     }
-    return 0.5 * (lower + upper);
 }
 
-//! The SDF threshold epsilon of Wang et al. 2024 scaled to the footprint of bandPixels pixels at the distance; the band then has the same width in pixels
-//! everywhere, and the distance cancels from the estimator as in their equation 15.
-float getThreshold(Arguments arguments, float distance) {
-    return arguments.bandPixels * distance / arguments.intrinsics.x;
+float3 getLightContribution(Material material, float3 normal, float3 outgoing, LightSample light) {
+    if (light.weight == 0.0)
+        return float3(0.0);
+    return evaluateBsdf(material, normal, outgoing, light.direction) * light.environment.radiance * light.weight;
 }
 
-float3 getSurfaceColour(Arguments arguments, float3 position, float basis[shCoefficients]) {
-    return sigmoid(getColourLogits(arguments, getCell(arguments.grid, position), basis));
+float3 shadePoint(Arguments arguments, inout Random random, float3 position, float3 direction) {
+    const Cell cell = getCell(arguments.grid, position);
+    const Material material = sampleMaterial(arguments, cell);
+    const float3 normal = sampleNormal(arguments, cell);
+    LightSample samples[lightStrategies];
+    sampleDirectLight(arguments, random, position, normal, -direction, material, false, samples);
+    float3 radiance = float3(0.0);
+    [ForceUnroll]
+    for (uint strategy = 0; strategy < lightStrategies; ++strategy)
+        radiance += getLightContribution(material, normal, -direction, samples[strategy]);
+    return radiance;
 }
 
-float3 getRadiance(Arguments arguments, Ray ray, Trace trace, float basis[shCoefficients]) {
-    if (!trace.hit)
-        return getBackground(arguments, ray.direction);
-    return getSurfaceColour(arguments, ray.at(trace.distance), basis);
+//! One camera ray with its shading, the light samples of its hit and, for the gradients, the relaxed silhouette points of the camera and shadow rays.
+struct PixelSample {
+    Ray ray;
+    Trace trace;
+    Cell cell;
+    LightSample lights[lightStrategies];
+    float3 radiance;
+    float3 grazingRadiance;
 }
 
-void writeImage(Arguments arguments, uint2 pixel, float3 colour) {
-    const uint index = (pixel.y * arguments.width + pixel.x) * 3;
-    arguments.image[index] = colour.x;
-    arguments.image[index + 1] = colour.y;
-    arguments.image[index + 2] = colour.z;
+PixelSample samplePixel(Arguments arguments, uint2 pixel, uint sample, bool findGrazing) {
+    const uint pixelIndex = pixel.y * arguments.width + pixel.x;
+    Random random = Random(pixelIndex, arguments.seed ^ (sample * 0x85ebca6bu));
+    PixelSample result;
+    result.ray = getCameraRay(arguments, getFilm(arguments, pixel, sample, random));
+    result.trace = traceSurface(arguments, result.ray, findGrazing);
+    result.grazingRadiance = float3(0.0);
+    if (!result.trace.hit) {
+        result.radiance = getBackground(arguments, result.ray.direction);
+    } else {
+        const float3 position = result.ray.at(result.trace.distance);
+        result.cell = getCell(arguments.grid, position);
+        const Material material = sampleMaterial(arguments, result.cell);
+        const float3 normal = sampleNormal(arguments, result.cell);
+        sampleDirectLight(arguments, random, position, normal, -result.ray.direction, material, findGrazing, result.lights);
+        result.radiance = float3(0.0);
+        [ForceUnroll]
+        for (uint strategy = 0; strategy < lightStrategies; ++strategy)
+            result.radiance += getLightContribution(material, normal, -result.ray.direction, result.lights[strategy]);
+    }
+    if (!result.trace.grazing)
+        return result;
+    Random grazingRandom = Random(pixelIndex, arguments.seed ^ (sample * 0x85ebca6bu) ^ 0x68e31da4u);
+    result.grazingRadiance = shadePoint(arguments, grazingRandom, result.trace.grazingPoint, result.ray.direction);
+    return result;
+}
+
+float toSrgb(float value) {
+    return value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+}
+
+float toLinear(float value) {
+    return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+}
+
+float getSrgbSlope(float value) {
+    return value <= 0.0031308 ? 12.92 : 1.055 / 2.4 * pow(value, 1.0 / 2.4 - 1.0);
+}
+
+uint getPixelIndex(Arguments arguments, uint2 pixel) {
+    return (pixel.y * arguments.width + pixel.x) * 3;
 }
 
 void renderPixel(Arguments arguments, uint2 pixel) {
     const uint samples = arguments.samplesPerSide * arguments.samplesPerSide;
     float3 sum = float3(0.0);
-    for (uint sample = 0; sample < samples; ++sample) {
-        const Ray ray = getRay(arguments, getFilm(arguments, pixel, sample));
-        float basis[shCoefficients];
-        getShBasis(ray.direction, arguments.activeCoefficients, basis);
-        sum += getRadiance(arguments, ray, traceSurface(arguments, ray), basis);
-    }
-    writeImage(arguments, pixel, sum / float(samples));
-}
-
-bool showsBackground(Arguments arguments, uint pixel) {
-    if (arguments.emptyWeight == 0.0 || arguments.background.w != 0.0)
-        return false;
-    const uint packed = arguments.target[pixel];
-    const float3 target = float3(float(packed & 0xff), float((packed >> 8) & 0xff), float((packed >> 16) & 0xff)) / 255.0;
-    return all(abs(target - arguments.background.xyz) <= backgroundTolerance);
-}
-
-//! The hit moves along the fixed ray by dt = -dSDF / (grad SDF . d), as in Vicini et al. 2022; the colour follows it.
-void addHitGradient(Arguments arguments, Ray ray, Trace trace, float basis[shCoefficients], float3 gradient, float emptyGradient) {
-    const Cell cell = getCell(arguments.grid, ray.at(trace.distance));
-    const float3 colour = sigmoid(getColourLogits(arguments, cell, basis));
-    const float3 logitGradient = gradient * colour * (1.0 - colour);
-    addColourGradient(arguments, cell, basis, logitGradient);
-    if (!trace.crossing)
-        return;
-    const float3 slope = sampleSlope(arguments.sdf, cell, arguments.grid.origin.w);
-    const float cosine = dot(slope, ray.direction);
-    if (cosine > -minimumCosine * length(slope))
-        return;
-    const float distanceGradient = dot(logitGradient, getColourLogitSlope(arguments, cell, basis, ray.direction));
-    addScalarGradient(arguments.sdfGradient, cell, -distanceGradient / cosine - emptyGradient);
-}
-
-//! The relaxed boundary term of Wang et al. 2024, equation 16: (1 / epsilon) v(y*) (L(y*) - L), with the normal velocity v = -dSDF(y*) / |grad SDF(y*)|.
-void addBoundaryGradient(Arguments arguments, Ray ray, Trace trace, float basis[shCoefficients], float3 gradient, float3 radiance) {
-    if (!trace.bracketed)
-        return;
-    const float distance = findRelaxedPoint(arguments, ray, trace);
-    const float3 position = ray.at(distance);
-    const Cell cell = getCell(arguments.grid, position);
-    const float value = sampleScalar(arguments.sdf, cell);
-    const float threshold = getThreshold(arguments, distance);
-    if (value <= 0.0 || value >= threshold)
-        return;
-    const float3 slope = sampleSlope(arguments.sdf, cell, arguments.grid.origin.w);
-    const float slopeLength = length(slope);
-    if (abs(dot(slope, ray.direction)) > maximumGrazingCosine * slopeLength)
-        return;
-    const float3 difference = getSurfaceColour(arguments, position, basis) - radiance;
-    addScalarGradient(arguments.sdfGradient, cell, -dot(gradient, difference) / (threshold * max(slopeLength, 1e-3)));
-}
-
-void backwardPixel(Arguments arguments, uint2 pixel) {
-    const uint index = pixel.y * arguments.width + pixel.x;
-    const float3 gradient = float3(arguments.imageGradient[index * 3], arguments.imageGradient[index * 3 + 1], arguments.imageGradient[index * 3 + 2]);
-    const float emptyGradient = showsBackground(arguments, index) ? arguments.emptyWeight / float(arguments.width * arguments.height) : 0.0;
-    if (all(gradient == 0.0) && emptyGradient == 0.0)
-        return;
-    const uint samples = arguments.samplesPerSide * arguments.samplesPerSide;
-    const float3 sampleGradient = gradient / float(samples);
-    for (uint sample = 0; sample < samples; ++sample) {
-        const Ray ray = getRay(arguments, getFilm(arguments, pixel, sample));
-        float basis[shCoefficients];
-        getShBasis(ray.direction, arguments.activeCoefficients, basis);
-        const Trace trace = traceSurface(arguments, ray);
-        if (trace.hit)
-            addHitGradient(arguments, ray, trace, basis, sampleGradient, emptyGradient / float(samples));
-        else
-            addBackgroundGradient(arguments, ray.direction, sampleGradient);
-        if (arguments.boundaryTerm != 0)
-            addBoundaryGradient(arguments, ray, trace, basis, sampleGradient, getRadiance(arguments, ray, trace, basis));
-    }
-}
-
-float getCurvature(Arguments arguments, int3 node, int3 axis) {
-    if (!isNode(arguments.grid, node - axis) || !isNode(arguments.grid, node + axis))
-        return 0.0;
-    const Grid grid = arguments.grid;
-    return arguments.sdf[getNodeIndex(grid, node - axis)] - 2.0 * arguments.sdf[getNodeIndex(grid, node)] + arguments.sdf[getNodeIndex(grid, node + axis)];
-}
-
-//! The squared second differences of the SDF along each axis, which keep the zero level set smooth between the views.
-void addCurvatureGradient(Arguments arguments, uint index) {
-    const Grid grid = arguments.grid;
-    const float scale = 2.0 * arguments.curvatureWeight / (float(grid.size.w) * grid.origin.w * grid.origin.w);
-    const int3 node = getNodePosition(grid, index);
-    float gradient = 0.0;
-    [ForceUnroll]
-    for (uint axisIndex = 0; axisIndex < 3; ++axisIndex) {
-        const int3 axis = int3(axisIndex == 0 ? 1 : 0, axisIndex == 1 ? 1 : 0, axisIndex == 2 ? 1 : 0);
-        gradient += getCurvature(arguments, node - axis, axis) - 2.0 * getCurvature(arguments, node, axis) + getCurvature(arguments, node + axis, axis);
-    }
-    atomicAdd(arguments.sdfGradient + index, scale * gradient);
-}
-
-void resampleNode(Arguments arguments, uint index) {
-    const Grid grid = arguments.grid;
-    const Cell cell = getCell(arguments.source, grid.origin.xyz + float3(getNodePosition(grid, index)) * grid.origin.w);
-    arguments.sdf[index] = sampleScalar(arguments.sourceSdf, cell);
-    for (uint channel = 0; channel < colourChannels; ++channel) {
-        float value = 0.0;
-        [ForceUnroll]
-        for (uint corner = 0; corner < 8; ++corner)
-            value += cell.getWeight(corner) * arguments.sourceColour[cell.getCorner(corner) * colourChannels + channel];
-        arguments.colour[index * colourChannels + channel] = value;
-    }
+    for (uint sample = 0; sample < samples; ++sample)
+        sum += samplePixel(arguments, pixel, sample, false).radiance;
+    const float3 linear = sum / float(samples);
+    const uint index = getPixelIndex(arguments, pixel);
+    arguments.image[index] = toSrgb(linear.x);
+    arguments.image[index + 1] = toSrgb(linear.y);
+    arguments.image[index + 2] = toSrgb(linear.z);
 }

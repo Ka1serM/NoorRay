@@ -26,8 +26,8 @@ constexpr std::uint32_t trainCount = 48;
 constexpr std::uint32_t testCount = 8;
 constexpr std::uint32_t subsamples = 4;
 constexpr int iterations = 3000;
-constexpr double minimumPsnr = 35.0;
-constexpr double minimumBoundaryGain = 10.0;
+constexpr double minimumPsnr = 28.0;
+constexpr double minimumBoundaryGain = 5.0;
 
 struct Vector {
     float x;

@@ -18,6 +18,7 @@ Result testAdam(NoorRHI::Device& device);
 Result testComparison(NoorRHI::Device& device);
 Result testMeshTexture(NoorRHI::Device& device);
 Result testSdfMethod(NoorRHI::Device& device);
+Result testSdfGradients(NoorRHI::Device& device);
 Result testSpz(NoorRHI::Device& device);
 Result testRefinedSplatting(NoorRHI::Device& device);
 Result testPathTracing(NoorRHI::Device& device);

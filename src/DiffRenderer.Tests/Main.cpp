@@ -37,6 +37,7 @@ int main(const int count, char** arguments) {
         Test{"sdf-method", testSdfMethod},
         Test{"spz", testSpz},
         Test{"refined-splatting", testRefinedSplatting},
+        Test{"faster-splatting", testFasterSplatting},
         Test{"path-tracing", testPathTracing},
         Test{"direct-volume", testDirectVolume},
 #ifdef NOORRAY_GAUSSIAN_TRACING

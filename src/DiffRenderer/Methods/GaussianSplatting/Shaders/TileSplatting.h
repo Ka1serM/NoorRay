@@ -51,12 +51,19 @@ struct Refinement {
     uint trained;
 };
 
+//! A train camera of the Mip-Splatting 3D filter: x/z and y/z between the bounds see the point, with the guard band of Faster-GS.
+struct FilterCamera {
+    float4 worldToCamera[3];
+    //! Left, right, top and bottom.
+    float4 bounds;
+};
+
 struct Arguments {
     View view;
     Parameters parameters;
     //! dL/d of every parameter; preprocessBackward writes it and GpuAdam updates each group from it.
     Parameters gradients;
-    //! The pixel mean in the pixel-centre-at-integer convention of the CUDA rasterizer, the depth and the radius.
+    //! The pixel mean in the pixel-centre-at-integer convention of the CUDA rasterizer and the half extent of its rectangle in x and y.
     Ptr<float4> projected;
     Ptr<float4> conics;
     Ptr<float> colors;
@@ -68,8 +75,8 @@ struct Arguments {
     //! The depth bits of each Gaussian, all ones when it covers no tile, and the Gaussians sorted by them.
     Ptr<uint> depthKeys;
     Ptr<uint> depthOrder;
-    //! The transmittance and colour of every pixel of a tile before each bucket of its Gaussians as four halves, then the normal in the refined variant.
-    Ptr<uint2> checkpoints;
+    //! The transmittance and colour of every pixel of a tile before each bucket of its Gaussians, then the normal in the refined variant.
+    Ptr<float4> checkpoints;
     Ptr<uint> instanceCount;
     Ptr<uint> instanceTotal;
     Ptr<uint> ranges;
@@ -123,6 +130,14 @@ struct DensifyArguments {
     float scaleWeight;
     float effectiveRankWeight;
     float shRestWeight;
+    //! The Mip-Splatting 3D filter of each Gaussian as the logarithm of the smallest scale that it keeps.
+    Ptr<float> filters;
+    Ptr<FilterCamera> filterCameras;
+    //! The largest filter of a visible Gaussian as float bits, which the Gaussians that no camera sees take.
+    AtomicPtr<uint> filterMaximum;
+    uint filterCameraCount;
+    //! The square root of the filter variance over the largest focal length of the train views.
+    float filterScale;
 };
 
 }
@@ -135,4 +150,6 @@ static_assert(offsetof(TileSplatting::View, width) == 80);
 static_assert(sizeof(TileSplatting::Frame) == 80);
 static_assert(offsetof(TileSplatting::Frame, background) == 48);
 static_assert(offsetof(TileSplatting::Frame, gain) == 64);
+static_assert(sizeof(TileSplatting::FilterCamera) == 64);
+static_assert(offsetof(TileSplatting::FilterCamera, bounds) == 48);
 #endif

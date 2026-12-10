@@ -1,7 +1,6 @@
 static const uint shCount = 16;
 static const float dilation = 0.3;
 static const float antialiasedDilation = 0.1;
-static const float frustumSlack = 1.3;
 static const float shC0 = 0.28209479177387814;
 static const float shC1 = 0.4886025119029199;
 static const float shC2[5] = { 1.0925484305920792, -1.0925484305920792, 0.31539156525252005, -1.0925484305920792, 0.5462742152960396 };
@@ -10,6 +9,8 @@ static const float shC3[7] = { -0.5900435899266435, 2.890611442640554, -0.457045
 
 //! The variant that refines the camera poses, renders normals and filters as Mip-Splatting does; the entry file sets it.
 extern static const bool refined;
+//! The variant of Faster-GS (Hahlbohm et al. 2026): the Mip-Splatting filter with a detached compensation, tight tile culling and no alpha clamp.
+extern static const bool faster;
 
 struct CameraPose : IDifferentiable {
     float3x3 rotation;
@@ -23,7 +24,9 @@ struct PoseDelta : IDifferentiable {
 
 struct ProjectionView {
     float4 intrinsics;
-    float2 tanFov;
+    //! The range of x/z and y/z that the Jacobian of the projection clamps to.
+    float2 low;
+    float2 high;
 }
 
 struct GaussianInput : IDifferentiable {
@@ -90,14 +93,13 @@ float3 getCovariance2d(float3 mean, float3 logScale, float4 rotation, CameraPose
     const float3x3 m = float3x3(r[0] * scale, r[1] * scale, r[2] * scale);
     const float3x3 covariance = mul(pose.rotation, mul(mul(m, transpose(m)), transpose(pose.rotation)));
     const float3 t = mul(pose.rotation, mean) + pose.translation;
-    const float2 limit = frustumSlack * view.tanFov;
-    const float2 clamped = min(limit, max(-limit, t.xy / t.z)) * t.z;
+    const float2 clamped = min(view.high, max(view.low, t.xy / t.z)) * t.z;
     const float4 k = view.intrinsics;
     const float3 jx = float3(k.x / t.z, 0.0, -k.x * clamped.x / (t.z * t.z));
     const float3 jy = float3(0.0, k.y / t.z, -k.y * clamped.y / (t.z * t.z));
     const float3 cx = mul(covariance, jx);
     const float3 cy = mul(covariance, jy);
-    const float kernel = refined ? antialiasedDilation : dilation;
+    const float kernel = refined || faster ? antialiasedDilation : dilation;
     return float3(dot(jx, cx) + kernel, dot(jx, cy), dot(jy, cy) + kernel);
 }
 
@@ -109,7 +111,7 @@ float getDeterminant(float3 covariance) {
 //! Mip-Splatting scales the opacity by the ratio of the areas without and with the dilation.
 [Differentiable]
 float getOpacityScale(float3 covariance) {
-    if (!refined)
+    if (!refined && !faster)
         return 1.0;
     const float kernel = antialiasedDilation;
     const float undilated = (covariance.x - kernel) * (covariance.z - kernel) - covariance.y * covariance.y;
@@ -162,7 +164,8 @@ Splat getSplat(GaussianInput gaussian, CameraPose pose, no_diff ProjectionView v
     Splat splat;
     splat.mean = getMean2d(gaussian.mean, pose, view);
     splat.conic = float3(covariance.z, -covariance.y, covariance.x) / determinant;
-    splat.opacity = getOpacityScale(covariance) / (1.0 + exp(-gaussian.logitOpacity));
+    const float compensation = getOpacityScale(covariance);
+    splat.opacity = (faster ? detach(compensation) : compensation) / (1.0 + exp(-gaussian.logitOpacity));
     //! The camera position follows the pose, so the view direction of the SH passes its gradient to the pose.
     splat.color = getColor(gaussian.mean, gaussian.sh, -mul(transpose(pose.rotation), pose.translation), degree);
     splat.normal = refined ? getNormal(gaussian.mean, gaussian.logScale, gaussian.rotation, pose) : float3(0.0);

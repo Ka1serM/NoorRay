@@ -18,6 +18,11 @@ static const float nearPlane = 0.2;
 static const float maxAlpha = 0.99;
 static const float alphaThreshold = 1.0 / 255.0;
 static const float transmittanceThreshold = 0.0001;
+static const float minDeterminant = 1e-6;
+static const float minQuaternionNorm = 1e-8;
+static const float minRemaining = 1e-6;
+static const float frustumSlack = 1.3;
+static const float guardBand = 0.15;
 static const float minNormalAlpha = 0.001;
 static const float minPriorLength = 0.5;
 static const float minNormalLength = 0.1;
@@ -37,9 +42,15 @@ uint getGradientCount() {
 
 ProjectionView getView(Arguments arguments) {
     const TileSplatting::View source = arguments.view;
+    const float2 size = float2(source.width, source.height);
     ProjectionView view;
     view.intrinsics = source.intrinsics;
-    view.tanFov = 0.5 * float2(source.width, source.height) / source.intrinsics.xy;
+    view.high = frustumSlack * 0.5 * size / source.intrinsics.xy;
+    view.low = -view.high;
+    if (!faster)
+        return view;
+    view.low = (-guardBand * size - source.intrinsics.zw) / source.intrinsics.xy;
+    view.high = ((1.0 + guardBand) * size - source.intrinsics.zw) / source.intrinsics.xy;
     return view;
 }
 
@@ -97,10 +108,80 @@ void storeGaussian(Parameters parameters, uint index, GaussianInput gaussian) {
         store3(parameters.featuresRest, index * (shCount - 1) + coefficient - 1, gaussian.sh[coefficient]);
 }
 
-uint4 getRect(float2 mean, float radius, uint2 tiles) {
-    const int2 low = int2((mean - radius) / float(tileSize));
-    const int2 high = int2((mean + radius + float(tileSize - 1)) / float(tileSize));
+//! Faster-GS bounds the pixels of the rectangle around the mean with the pixel centres at one half and rounds them out to tiles.
+uint4 getRect(float2 mean, float2 extent, uint2 tiles) {
+    if (faster) {
+        const float2 centre = mean + 0.5;
+        const uint2 limit = tiles * tileSize;
+        const uint2 low = min(limit, uint2(max(int2(floor(centre - extent)), int2(0))));
+        const uint2 high = min(limit, uint2(max(int2(ceil(centre + extent)), int2(0))));
+        return uint4(low / tileSize, (high + tileSize - 1) / tileSize);
+    }
+    const int2 low = int2((mean - extent) / float(tileSize));
+    const int2 high = int2((mean + extent + float(tileSize - 1)) / float(tileSize));
     return uint4(min(tiles, uint2(max(low, int2(0)))), min(tiles, uint2(max(high, int2(0)))));
+}
+
+//! The largest power -0.5 d^T conic d at which the opacity still reaches the alpha threshold.
+float getPowerLimit(float opacity) {
+    return log(opacity / alphaThreshold);
+}
+
+//! The test of StopThePop (Radl et al. 2024): the point of the tile with the largest Gaussian value lies inside the opacity-aware cutoff.
+bool touchesTile(float2 mean, float4 conic, uint2 tile, float powerLimit) {
+    const float2 low = float2(tile * tileSize);
+    const float2 high = float2((tile + 1) * tileSize - 1);
+    const float2 lowDifference = low - mean;
+    const float2 before = select(lowDifference >= 0.0, float2(1.0), float2(0.0));
+    const float2 outside = before + select(mean > high, float2(1.0), float2(0.0));
+    if (outside.x + outside.y == 0.0)
+        return true;
+    const float2 corner = lerp(high, low, before);
+    const float2 difference = mean - corner;
+    const float2 side = select(lowDifference >= 0.0, float2(tileSize - 1), -float2(tileSize - 1));
+    const float2 along = float2(outside.y * saturate((side.x * conic.x * difference.x + side.x * conic.y * difference.y) / (side.x * conic.x * side.x)),
+                                outside.x * saturate((side.y * conic.y * difference.x + side.y * conic.z * difference.y) / (side.y * conic.z * side.y)));
+    return -getPower(mean - (corner + along * side), conic) <= powerLimit;
+}
+
+bool touchesRectTile(float2 mean, float4 conic, uint2 tile) {
+    return !faster || touchesTile(mean, conic, tile, getPowerLimit(conic.w));
+}
+
+uint countTouchedTiles(float2 mean, float4 conic, uint4 rect) {
+    if (!faster)
+        return (rect.z - rect.x) * (rect.w - rect.y);
+    uint touched = 0;
+    for (uint y = rect.y; y < rect.w; ++y)
+        for (uint x = rect.x; x < rect.z; ++x)
+            if (touchesRectTile(mean, conic, uint2(x, y)))
+                ++touched;
+    return touched;
+}
+
+//! Faster-GS skips the transparent and the degenerate Gaussians before it projects them.
+bool isRenderable(GaussianInput gaussian) {
+    if (!faster)
+        return true;
+    return 1.0 / (1.0 + exp(-gaussian.logitOpacity)) >= alphaThreshold && dot(gaussian.rotation, gaussian.rotation) >= minQuaternionNorm;
+}
+
+//! The half extent of the rectangle: three standard deviations of the larger axis, or in Faster-GS the opacity-aware cutoff of each axis.
+float2 getExtent(float3 covariance, float opacity) {
+    if (faster)
+        return max(sqrt(covariance.xz * 2.0 * getPowerLimit(opacity)) - 0.5, float2(0.0));
+    const float determinant = getDeterminant(covariance);
+    const float middle = 0.5 * (covariance.x + covariance.z);
+    const float spread = sqrt(max(0.1, middle * middle - determinant));
+    return float2(ceil(3.0 * sqrt(max(middle + spread, middle - spread))));
+}
+
+float getRemaining(float alpha) {
+    return faster ? max(1.0 - alpha, minRemaining) : 1.0 - alpha;
+}
+
+float getAlpha(float opacity, float gaussianValue) {
+    return faster ? opacity * gaussianValue : min(maxAlpha, opacity * gaussianValue);
 }
 
 uint2 getTiles(Arguments arguments) {
@@ -128,22 +209,24 @@ void preprocessGaussians(uint3 id) {
         arguments.depthOrder[index] = index;
         const GaussianInput gaussian = loadGaussian(arguments.parameters, index);
         const float depth = dot(pose.rotation[2], gaussian.mean) + pose.translation.z;
-        if (depth <= nearPlane)
+        if (depth <= nearPlane || !isRenderable(gaussian))
             continue;
         const float3 covariance = getCovariance2d(gaussian.mean, gaussian.logScale, gaussian.rotation, pose, view);
         const float determinant = getDeterminant(covariance);
-        if (determinant == 0.0)
+        if (faster ? determinant < minDeterminant : determinant == 0.0)
             continue;
-        const float middle = 0.5 * (covariance.x + covariance.z);
-        const float spread = sqrt(max(0.1, middle * middle - determinant));
-        const float radius = ceil(3.0 * sqrt(max(middle + spread, middle - spread)));
+        const float opacity = getOpacityScale(covariance) / (1.0 + exp(-gaussian.logitOpacity));
+        if (faster && opacity < alphaThreshold)
+            continue;
+        const float2 extent = getExtent(covariance, opacity);
         const float2 mean = getMean2d(gaussian.mean, pose, view);
-        const uint4 rect = getRect(mean, radius, getTiles(arguments));
-        const uint area = (rect.z - rect.x) * (rect.w - rect.y);
+        const uint4 rect = getRect(mean, extent, getTiles(arguments));
+        const float4 conic = float4(covariance.z, -covariance.y, covariance.x, determinant * opacity) / determinant;
+        const uint area = countTouchedTiles(mean, conic, rect);
         if (area == 0)
             continue;
         const Splat splat = getSplat(gaussian, pose, view, arguments.shDegree);
-        arguments.projected[index] = float4(mean, depth, radius);
+        arguments.projected[index] = float4(mean, extent);
         arguments.conics[index] = float4(splat.conic, splat.opacity);
         store3(arguments.colors, index, splat.color);
         if (refined)
@@ -174,10 +257,13 @@ void duplicateTileKeys(uint3 id) {
         if (arguments.tilesTouched[index] == 0)
             continue;
         const float4 projected = arguments.projected[index];
-        const uint4 rect = getRect(projected.xy, projected.w, getTiles(arguments));
+        const float4 conic = arguments.conics[index];
+        const uint4 rect = getRect(projected.xy, projected.zw, getTiles(arguments));
         uint offset = arguments.offsets[rank];
         for (uint y = rect.y; y < rect.w; ++y)
             for (uint x = rect.x; x < rect.z && offset < arguments.instanceCapacity; ++x) {
+                if (!touchesRectTile(projected.xy, conic, uint2(x, y)))
+                    continue;
                 arguments.keys[offset] = y * arguments.view.tilesX + x;
                 arguments.values[offset] = index;
                 ++offset;
@@ -236,17 +322,9 @@ uint getCheckpoint(uint bucket, uint thread) {
 
 void storeCheckpoint(Arguments arguments, uint bucket, uint thread, float transmittance, float3 color, float3 normal) {
     const uint index = getCheckpoint(bucket, thread);
-    arguments.checkpoints[index] = packHalves(float4(transmittance, color));
+    arguments.checkpoints[index] = float4(transmittance, color);
     if (refined)
-        arguments.checkpoints[index + 1] = packHalves(float4(normal, 0.0));
-}
-
-uint2 packHalves(float4 value) {
-    return uint2(f32tof16(value.x) | f32tof16(value.y) << 16, f32tof16(value.z) | f32tof16(value.w) << 16);
-}
-
-float4 unpackHalves(uint2 value) {
-    return float4(f16tof32(value.x), f16tof32(value.x >> 16), f16tof32(value.y), f16tof32(value.y >> 16));
+        arguments.checkpoints[index + 1] = float4(normal, 0.0);
 }
 
 void blendTiles(uint3 group, uint3 local, uint thread) {
@@ -283,11 +361,12 @@ void blendTiles(uint3 group, uint3 local, uint thread) {
             const float power = getPower(sharedMeans[entry] - position, conic);
             if (power > 0.0)
                 continue;
-            const float alpha = min(maxAlpha, conic.w * exp(power));
+            const float alpha = getAlpha(conic.w, exp(power));
             if (alpha < alphaThreshold)
                 continue;
             const float next = transmittance * (1.0 - alpha);
-            if (next < transmittanceThreshold) {
+            //! The CUDA rasterizer of 3DGS stops before the Gaussian that drops the transmittance below the threshold, Faster-GS after it.
+            if (!faster && next < transmittanceThreshold) {
                 done = true;
                 continue;
             }
@@ -296,6 +375,7 @@ void blendTiles(uint3 group, uint3 local, uint thread) {
                 normal += load3(arguments.normals, sharedIds[entry]) * alpha * transmittance;
             transmittance = next;
             lastContributor = contributor;
+            done = next < transmittanceThreshold;
         }
         toDo -= int(groupSize);
     }
@@ -359,13 +439,13 @@ void blendTilesBackward(uint3 group, uint3 local, uint thread) {
             const float3 gradient = sharedColors[target];
             const float3 normalGradient = sharedNormals[target];
             const uint checkpoint = getCheckpoint(first, target);
-            const float4 front = unpackHalves(arguments.checkpoints[checkpoint]);
-            const float frontNormal = refined ? dot(unpackHalves(arguments.checkpoints[checkpoint + 1]).xyz, normalGradient) : 0.0;
+            const float4 front = arguments.checkpoints[checkpoint];
+            const float frontNormal = refined ? dot(arguments.checkpoints[checkpoint + 1].xyz, normalGradient) : 0.0;
             const float frontWeight = dot(front.yzw, gradient) + frontNormal;
             const float2 delta = mean - float2(tileOrigin + int2(target % tileSize, target / tileSize));
             const float power = getPower(delta, conic);
             const float gaussianValue = exp(power);
-            const float alpha = min(maxAlpha, conic.w * gaussianValue);
+            const float alpha = getAlpha(conic.w, gaussianValue);
             const bool contributes = valid && entry < last && power <= 0.0 && alpha >= alphaThreshold;
             const float weight = dot(color, gradient) + (refined ? dot(normal, normalGradient) : 0.0);
             const float step = contributes ? 1.0 - alpha : 1.0;
@@ -377,7 +457,7 @@ void blendTilesBackward(uint3 group, uint3 local, uint thread) {
             const float transmittance = front.x * before;
             const float through = frontWeight + front.x * (ahead + blended * before);
             const float2 totals = sharedMeans[target];
-            const float alphaGradient = transmittance * weight - (totals.x - through + totals.y) / (1.0 - alpha);
+            const float alphaGradient = transmittance * weight - (totals.x - through + totals.y) / getRemaining(alpha);
             const float valueGradient = conic.w * alphaGradient;
             const float gx = gaussianValue * delta.x;
             const float gy = gaussianValue * delta.y;

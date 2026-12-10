@@ -20,6 +20,7 @@ Result testMeshTexture(NoorRHI::Device& device);
 Result testSdfMethod(NoorRHI::Device& device);
 Result testSpz(NoorRHI::Device& device);
 Result testRefinedSplatting(NoorRHI::Device& device);
+Result testFasterSplatting(NoorRHI::Device& device);
 Result testPathTracing(NoorRHI::Device& device);
 Result testDirectVolume(NoorRHI::Device& device);
 #ifdef NOORRAY_GAUSSIAN_TRACING

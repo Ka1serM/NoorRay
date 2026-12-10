@@ -31,15 +31,17 @@ public:
 private:
     GaussianSplatting gaussianSplatting;
     GaussianSplatting refinedSplatting{SplattingVariant::Refined};
+    GaussianSplatting fasterSplatting{SplattingVariant::Faster};
     SdfGrid sdfGrid;
     VoxelGrid voxelGrid;
     MeshRasterization meshRasterization;
     DirectVolume directVolume;
 #ifdef NOORRAY_GAUSSIAN_TRACING
     GaussianTracing gaussianTracing;
-    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &gaussianTracing, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 8> all{&gaussianSplatting, &refinedSplatting, &fasterSplatting,   &gaussianTracing,
+                               &sdfGrid,           &voxelGrid,        &meshRasterization, &directVolume};
 #else
-    std::array<Method*, 6> all{&gaussianSplatting, &refinedSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
+    std::array<Method*, 7> all{&gaussianSplatting, &refinedSplatting, &fasterSplatting, &sdfGrid, &voxelGrid, &meshRasterization, &directVolume};
 #endif
 };
 

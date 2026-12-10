@@ -301,7 +301,7 @@ private:
     Buffer<uint> values;
     Buffer<uint> depthKeys;
     Buffer<uint> depthOrder;
-    Buffer<uint2> checkpoints;
+    Buffer<float4> checkpoints;
     Buffer<uint> instanceCounts;
     Buffer<uint> ranges;
     Buffer<float> image;

@@ -2,6 +2,7 @@
 import GaussianProjection;
 
 export static const bool refined = false;
+export static const bool faster = false;
 
 typealias DensifyArguments = TileSplatting::DensifyArguments;
 
@@ -144,6 +145,9 @@ static const float noiseSharpness = 100.0;
 static const float noiseOpacity = 0.005;
 static const float rankOffset = 0.99999;
 static const float minShare = 1e-30;
+static const float minQuaternionNorm = 1e-8;
+static const float filterNear = 0.2;
+static const float largestFloat = 3.402823466e+38;
 static const uint restCount = shCount - 1;
 
 [shader("compute")]
@@ -157,6 +161,8 @@ void injectNoise(uint3 id : SV_DispatchThreadID) {
         const float3 scale = exp(float3(parameters.scales[index * 3], parameters.scales[index * 3 + 1], parameters.scales[index * 3 + 2]));
         const float4 quaternion = float4(parameters.rotations[index * 4], parameters.rotations[index * 4 + 1], parameters.rotations[index * 4 + 2],
                                          parameters.rotations[index * 4 + 3]);
+        if (dot(quaternion, quaternion) < minQuaternionNorm)
+            continue;
         const float3x3 rotation = getRotationMatrix(quaternion);
         const float3 sample = float3(getNormal(arguments.seed, index, 0), getNormal(arguments.seed, index, 1), getNormal(arguments.seed, index, 2));
         const float3 noise = mul(rotation, scale * scale * mul(transpose(rotation), sample));
@@ -225,5 +231,55 @@ void addRegularization(uint3 id : SV_DispatchThreadID) {
             for (uint channel = 0; channel < 3; ++channel)
                 gradients.featuresRest[offset + channel] += pair.d.shRest[coefficient][channel];
         }
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void clampScales(uint3 id : SV_DispatchThreadID) {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    for (uint index = id.x; index < arguments.count * 3; index += arguments.threads)
+        arguments.parameters.scales[index] = max(arguments.parameters.scales[index], arguments.filters[index / 3]);
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void beginFilters() {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    atomicStore(arguments.filterMaximum, 0u);
+}
+
+//! The 3D filter of Mip-Splatting (Yu et al. 2024): the smallest depth at which a train camera sees the mean, times the filter scale.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void measureFilters(uint3 id : SV_DispatchThreadID) {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    const Ptr<float> means = arguments.parameters.means;
+    for (uint index = id.x; index < arguments.count; index += arguments.threads) {
+        const float4 mean = float4(means[index * 3], means[index * 3 + 1], means[index * 3 + 2], 1.0);
+        float filter = largestFloat;
+        for (uint camera = 0; camera < arguments.filterCameraCount; ++camera) {
+            const TileSplatting::FilterCamera view = arguments.filterCameras[camera];
+            const float3 point = float3(dot(view.worldToCamera[0], mean), dot(view.worldToCamera[1], mean), dot(view.worldToCamera[2], mean));
+            if (point.z < filterNear)
+                continue;
+            const float2 slope = point.xy / point.z;
+            if (any(slope < view.bounds.xz) || any(slope > view.bounds.yw))
+                continue;
+            filter = min(filter, arguments.filterScale * point.z);
+        }
+        arguments.filters[index] = filter;
+        if (filter < largestFloat)
+            atomicMax(arguments.filterMaximum, asuint(filter));
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void finishFilters(uint3 id : SV_DispatchThreadID) {
+    const DensifyArguments arguments = rootArguments<DensifyArguments>();
+    for (uint index = id.x; index < arguments.count; index += arguments.threads) {
+        const float filter = arguments.filters[index];
+        arguments.filters[index] = log(filter < largestFloat ? filter : asfloat(atomicLoad(arguments.filterMaximum)));
     }
 }

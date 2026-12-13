@@ -150,6 +150,26 @@ PyObject* syncMotion(PyObject* self, PyObject* arguments) {
     return result(engineOf(self).syncMotion(NoorRay::Python::Object::borrow(depsgraph), key, keys));
 }
 
+PyObject* setLighting(PyObject* self, PyObject* arguments, PyObject* keywords) {
+    static const char* names[] = {"scene_world", "scene_lights", "studio_light", "rotation", "intensity", "background_alpha", nullptr};
+    int sceneWorld = 1;
+    int sceneLights = 1;
+    const char* studioLight = "";
+    float rotation = 0.0f;
+    float intensity = 1.0f;
+    float backgroundAlpha = 1.0f;
+    if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "|$ppsfff", const_cast<char**>(names), &sceneWorld, &sceneLights, &studioLight, &rotation, &intensity,
+                                     &backgroundAlpha))
+        return nullptr;
+    engineOf(self).setLighting({.sceneWorld = sceneWorld != 0,
+                                .sceneLights = sceneLights != 0,
+                                .studioLight = studioLight,
+                                .rotation = rotation,
+                                .intensity = intensity,
+                                .backgroundAlpha = backgroundAlpha});
+    Py_RETURN_NONE;
+}
+
 PyObject* setShutter(PyObject* self, PyObject* argument) {
     const Py_ssize_t count = PySequence_Size(argument);
     if (count < 0)
@@ -310,6 +330,58 @@ PyObject* render(PyObject* self, PyObject*) {
     return PyBool_FromLong(*rendered ? 1 : 0);
 }
 
+//! The poll of render_film runs with the GIL; an exception in it stops the film and goes to the caller.
+PyObject* renderFilm(PyObject* self, PyObject* arguments, PyObject* keywords) {
+    static const char* names[] = {"poll", "interval", nullptr};
+    PyObject* poll = nullptr;
+    double interval = 0.1;
+    if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "O|d", const_cast<char**>(names), &poll, &interval))
+        return nullptr;
+    if (!PyCallable_Check(poll)) {
+        PyErr_SetString(PyExc_TypeError, "poll must be callable");
+        return nullptr;
+    }
+    bool raised = false;
+    const auto polls = [&] {
+        const PyGILState_STATE state = PyGILState_Ensure();
+        const NoorRay::Python::Object value(PyObject_CallNoArgs(poll));
+        const int keeps = value ? PyObject_IsTrue(value.get()) : -1;
+        raised = keeps < 0;
+        PyGILState_Release(state);
+        return keeps > 0;
+    };
+    const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(std::max(interval, 0.0)));
+    const std::expected<bool, NoorRay::Core::Error> rendered = withoutGil([&] { return engineOf(self).renderFilm(polls, period); });
+    if (raised)
+        return nullptr;
+    if (!rendered)
+        return raise(rendered.error());
+    return PyBool_FromLong(*rendered ? 1 : 0);
+}
+
+//! None renders a frame alone; (job, frame) a frame of an animation render job.
+PyObject* setAnimationFrame(PyObject* self, PyObject* argument) {
+    if (argument == Py_None) {
+        engineOf(self).setAnimationFrame(std::nullopt);
+        Py_RETURN_NONE;
+    }
+    unsigned long long job = 0;
+    long long frame = 0;
+    if (!PyArg_ParseTuple(argument, "KL", &job, &frame))
+        return nullptr;
+    const bool continues = engineOf(self).continuesAnimation({job, frame});
+    engineOf(self).setAnimationFrame(NoorRay::Python::Engine::AnimationFrame{job, frame});
+    return PyBool_FromLong(continues ? 1 : 0);
+}
+
+PyObject* continuesAnimation(PyObject* self, PyObject* argument) {
+    unsigned long long job = 0;
+    long long frame = 0;
+    if (!PyArg_ParseTuple(argument, "KL", &job, &frame))
+        return nullptr;
+    return PyBool_FromLong(engineOf(self).continuesAnimation({job, frame}) ? 1 : 0);
+}
+
 PyObject* denoise(PyObject* self, PyObject*) {
     return result(withoutGil([&] { return engineOf(self).denoise(); }));
 }
@@ -339,6 +411,8 @@ std::optional<FilmPass> parsePass(const std::string_view name) {
         return FilmPass::Normal;
     if (name == "Diffuse Color")
         return FilmPass::DiffuseColor;
+    if (name == "Noisy Image")
+        return FilmPass::NoisyImage;
     return std::nullopt;
 }
 
@@ -408,6 +482,11 @@ PyObject* getSamples(PyObject* self, void*) {
 PyObject* getCompiling(PyObject* self, void*) {
     const std::string notice = engineOf(self).getCompileNotice();
     return PyUnicode_FromStringAndSize(notice.data(), static_cast<Py_ssize_t>(notice.size()));
+}
+
+PyObject* getCompileProgress(PyObject* self, void*) {
+    const NoorRay::Render::CompileProgress progress = engineOf(self).getCompileProgress();
+    return Py_BuildValue("(II)", progress.ready, progress.total);
 }
 
 PyObject* getWidth(PyObject* self, void*) {
@@ -522,11 +601,20 @@ PyMethodDef engineMethods[] = {
     {"sync", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(sync)), METH_VARARGS | METH_KEYWORDS,
      "Brings the scene to a Blender depsgraph: sync(depsgraph, *, approximate=False). Unsupported nodes fail unless approximate is set."},
     {"sync_motion", syncMotion, METH_VARARGS,
-     "Reads the object and camera transforms of the depsgraph as motion key key of keys: sync_motion(depsgraph, key, keys). Call it after sync, for each key "
+     "Reads the object and camera transforms and the deformed mesh vertices of the depsgraph as motion key key of keys: sync_motion(depsgraph, key, keys). "
+     "Call it after sync, for each key "
      "at its time; the last key gives the scene the keys."},
+    {"set_lighting", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(setLighting)), METH_VARARGS | METH_KEYWORDS,
+     "Sets the lighting of a rendered viewport, which the next sync applies: set_lighting(*, scene_world=True, scene_lights=True, studio_light='', "
+     "rotation=0, intensity=1, background_alpha=1). Without the scene world the studio light file lights the scene, turned by rotation about z, "
+     "and camera rays see it over the world colour by background_alpha; without the scene lights the light objects go."},
     {"set_shutter", setShutter, METH_O,
      "Sets the shutter times in [0, 1] at evenly spaced quantiles of the shutter curve, which the samples of motion blur take; an empty list turns motion "
      "blur off."},
+    {"set_animation_frame", setAnimationFrame, METH_O,
+     "Sets the frame of the final render that follows: (job, frame) in an animation render job, or None for a frame alone. A frame after the last one "
+     "of the same job keeps the history of OpenDLSS-RR, so an animation denoises without flicker. Returns whether it goes on from the last frame."},
+    {"continues_animation", continuesAnimation, METH_O, "Whether (job, frame) is the frame after the last animation frame of the session."},
     {"resize", resize, METH_VARARGS, "Resizes the film to width x height."},
     {"configure", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(configure)), METH_VARARGS | METH_KEYWORDS,
      "Sets the path tracer settings: samples (the frames of a final render; the samples of a still viewport, 0 has no limit), denoiser (see denoisers()), "
@@ -542,9 +630,13 @@ PyMethodDef engineMethods[] = {
      "metres."},
     {"crop", crop, METH_VARARGS, "Sets the part of the image that the film covers: crop(left, top, right, bottom), from 0 to 1 with the top at 0."},
     {"read_pass", readPass, METH_VARARGS,
-     "Writes a geometry pass of the first samples, top row first: read_pass(name, buffer), with Depth, Normal or Diffuse Color."},
+     "Writes a geometry pass of the first samples, or the film before its denoise, top row first: read_pass(name, buffer), with Depth, Normal, "
+     "Diffuse Color or Noisy Image."},
     {"render", render, METH_NOARGS,
      "Renders one frame; False without one when a viewport that shares its film still waits for the GPU or OpenGL, so the next redraw tries again."},
+    {"render_film", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(renderFilm)), METH_VARARGS | METH_KEYWORDS,
+     "Renders frames until the film is complete, at least one, without the GIL: render_film(poll, interval=0.1). poll() runs between frames at most "
+     "every interval seconds, and False from it stops the film. Returns False when poll stopped it."},
     {"denoise", denoise, METH_NOARGS, "Denoises the film of a final render that stopped before its samples; a complete film is denoised already."},
     {"read", read, METH_O, "Writes the linear RGBA film, top row first, into a writable buffer of width * height * 4 floats."},
     {"open_gl", openGl, METH_NOARGS,
@@ -563,6 +655,7 @@ PyGetSetDef engineProperties[] = {
     {"samples", getSamples, nullptr, "The number of samples in the film.", nullptr},
     {"ready", getReady, nullptr, "True when a redraw of the viewport has work: a finished frame to show, or room for the next frame.", nullptr},
     {"copy_pending", getCopyPending, nullptr, "True when a rendered frame waits for read_copy or present_gl.", nullptr},
+    {"compile_progress", getCompileProgress, nullptr, "The kernels of the next traced frame that are compiled and all of them, as (ready, total).", nullptr},
     {"compiling", getCompiling, nullptr, "What still compiles in the background and what the frames show until it is ready; empty when nothing does.", nullptr},
     {"width", getWidth, nullptr, "The width of the film.", nullptr},
     {"height", getHeight, nullptr, "The height of the film.", nullptr},

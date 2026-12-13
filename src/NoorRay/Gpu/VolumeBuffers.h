@@ -30,6 +30,10 @@ public:
     std::uint32_t getCount() const { return count; }
     //! The density program that the medium kernels run, or null when no volume has a density graph.
     const std::shared_ptr<const Materials::GraphCode>& getGraphCode() const { return graphCode; }
+    //! The density program that the next update gives for the volumes, written once; update takes it.
+    [[nodiscard]] std::expected<std::shared_ptr<const Materials::GraphCode>, Core::Error> predictGraphCode(std::span<const Scene::Volume> volumes);
+    //! True when an update with the volumes gives the frame a volume, as getCount() > 0 unless the bricks of every volume fail.
+    static bool showsAny(std::span<const Scene::Volume> volumes);
 
 private:
     struct Grid {
@@ -62,6 +66,8 @@ private:
     bool baking = false;
     std::shared_ptr<const Materials::Graph> codeGraph;
     std::shared_ptr<const Materials::GraphCode> graphCode;
+    std::shared_ptr<const Materials::Graph> predictedGraph;
+    std::shared_ptr<const Materials::GraphCode> predictedCode;
     std::uint32_t count = 0;
 };
 

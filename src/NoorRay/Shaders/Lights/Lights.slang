@@ -5,6 +5,13 @@ import Common.Sampling;
 import Common.Frame;
 import Lights.Environment;
 import Lights.SgLighting;
+import Scene.Motion;
+
+//! The shutter time of the path that samples or hits the lights; a kernel sets it before it reads lights.
+static float lightTime = 0.5;
+
+//! A light record at lightTime.
+LightRecord sceneLight(SceneRecord scene, uint index) { return loadLight(scene, index, lightTime); }
 
 //! radiance is linear sRGB for the caller to weight and divide by pdf; pdf is per solid angle with the selection, a delta light's is the selection.
 struct LightSample {
@@ -140,13 +147,26 @@ float2 areaUv(float2 offset) { return 0.5 + 0.5 * offset; }
 //! The solid angle pdf of an area light point seen from origin, from its area pdf.
 float areaToSolidAngle(float areaPdf, float distanceSquared, float cosine) { return cosine > 0.0 ? areaPdf * distanceSquared / cosine : 0.0; }
 
+//! The light shader of a light that reads only the Ray Length, linear in the octaves of the distance; one for any other light.
+float3 lightDistanceTable(LightRecord light, float distance) {
+    if ((light.linking.z & lightFlagDistanceTable) == 0)
+        return float3(1.0, 1.0, 1.0);
+    Ptr<float4> table;
+    table.low = light.meta.y;
+    table.high = light.meta.z;
+    const float last = float(lightDistanceTableSize - 1);
+    const float position = clamp(log2(max(distance, 1e-30) / lightDistanceTableNear) * (last / lightDistanceTableOctaves), 0.0, last);
+    const uint low = min(uint(position), lightDistanceTableSize - 2);
+    return lerp(table[low].xyz, table[low + 1].xyz, saturate(position - float(low)));
+}
+
 //! The Light Falloff of the light shader at distance, as Cycles: d^power, times d^2 / (smooth + d^2) when smooth is set.
-float lightFalloff(LightRecord light, float distance) {
+float3 lightFalloff(LightRecord light, float distance) {
     const uint power = (light.linking.z & lightFalloffMask) >> lightFalloffShift;
     const float smooth = asfloat(light.linking.w);
     const float squared = distance * distance;
     const float scale = power == 0u ? 1.0 : (power == 1u ? distance : squared);
-    return smooth > 0.0 ? scale * squared / (smooth + squared) : scale;
+    return (smooth > 0.0 ? scale * squared / (smooth + squared) : scale) * lightDistanceTable(light, distance);
 }
 
 //! The light flag of the face of a triangle light that a receiver sees, from the cosine of cross(tangent, bitangent) with the direction to the light.
@@ -411,7 +431,8 @@ LightSample sampleLightShape(LightRecord light, float3 origin, float2 u, bool sp
 
 LightSample sampleLightRecord(LightRecord light, float3 origin, float2 u, bool spherical = false) {
     LightSample sample = sampleLightShape(light, origin, u, spherical);
-    if (light.meta.x != lightTypeDirectional && light.meta.x != lightTypeTriangle && ((light.linking.z & lightFalloffMask) != 0 || light.linking.w != 0u))
+    if (light.meta.x != lightTypeDirectional && light.meta.x != lightTypeTriangle
+        && ((light.linking.z & (lightFalloffMask | lightFlagDistanceTable)) != 0 || light.linking.w != 0u))
         sample.radiance *= lightFalloff(light, sample.distance);
     return sample;
 }
@@ -531,7 +552,7 @@ LightTreeTop lightTreeTop(SceneRecord scene, uint set, ReceiverLobes lobes) {
     top.distantCount = tree.distantCount;
     top.treeCutCount = tree.cutCount;
     const float response = picksByPower(scene, lobes) ? 1.0 : uniformResponse(lobes);
-    top.environment = scene.environmentParams.y * response;
+    top.environment = environmentSelectionWeight(scene) * response;
     return top;
 }
 
@@ -808,7 +829,7 @@ float lightSelection(SceneRecord scene, uint set, uint light, float3 position, L
 
 LightSample sampleLight(SceneRecord scene, uint light, float3 origin, float3 u) {
     if (light != environmentLight) {
-        LightSample sample = sampleLightRecord(scene.lights[light], origin, u.xy, true);
+        LightSample sample = sampleLightRecord(sceneLight(scene, light), origin, u.xy, true);
         sample.light = light;
         return sample;
     }
@@ -839,7 +860,7 @@ float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightRece
     const float selection = lightSelection(scene, set, index, origin, receiver, splitDistant);
     if (index == environmentLight)
         return selection * environmentPdf(scene, direction);
-    const LightRecord light = scene.lights[index];
+    const LightRecord light = sceneLight(scene, index);
     switch (light.meta.x) {
     case lightTypeSphere: {
         const float3 toCenter = light.position.xyz - origin;
@@ -907,7 +928,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
         const uint index = entry.light;
         if (index == invalidIndex)
             continue;
-        const LightRecord light = scene.lights[index];
+        const LightRecord light = sceneLight(scene, index);
         const uint type = light.meta.x;
         if (!reachesSet(scene, index, set) || (!camera && (light.linking.z & lightFlagNoMis) != 0))
             continue;
@@ -977,7 +998,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
         hit.emitterCosine = -denominator;
     }
     if (hit.light != invalidIndex)
-        hit.radiance *= lightFalloff(scene.lights[hit.light], hit.distance);
+        hit.radiance *= lightFalloff(sceneLight(scene, hit.light), hit.distance);
     return hit;
 }
 
@@ -1028,9 +1049,9 @@ float3 directionalRadiance(SceneRecord scene, uint set, float3 direction, out ui
     light = invalidIndex;
     float3 total = float3(0.0, 0.0, 0.0);
     for (uint index = 0; index < scene.counts.y; ++index) {
-        const LightRecord record = scene.lights[index];
-        if (record.meta.x == lightTypeTriangle)
+        if (scene.lights[index].meta.x == lightTypeTriangle)
             break;
+        const LightRecord record = sceneLight(scene, index);
         if (record.meta.x != lightTypeDirectional || record.direction.w >= 1.0 - 1e-7 || !reachesSet(scene, index, set))
             continue;
         if (dot(-record.direction.xyz, direction) >= record.direction.w) {

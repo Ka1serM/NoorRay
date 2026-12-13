@@ -29,7 +29,7 @@ struct RenderSettingsModel {
     //! off, di (ReSTIR DI) or pt (ReSTIR PT).
     Rml::String reuse = "off";
     bool radianceCache = true;
-    //! native, quality, balanced, performance or ultraPerformance.
+    //! native, quality, performance or ultraPerformance.
     Rml::String upscaleQuality = "quality";
 
     int maxBounces = 12;

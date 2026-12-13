@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <set>
+#include <span>
 #include <unordered_map>
 
 #include "NoorRay.Python/Blender/BlenderTextures.h"
@@ -48,6 +52,35 @@ std::shared_ptr<const Materials::NodeTree> defaultTree() {
                         numberProperty("roughness", 0.5f)};
     return tree;
 }
+
+Materials::NodeSocket socket(std::string identifier, std::string name, const Materials::NodeSocketType type, const Core::float4 value = {}) {
+    using enum Materials::NodeSocketType;
+    const std::uint8_t components = type == Vector ? 3 : type == Color ? 4 : 1;
+    return {.identifier = std::move(identifier), .name = std::move(name), .type = type, .components = components, .value = value};
+}
+
+Materials::NodeSocket socket(const std::string& name, const Materials::NodeSocketType type, const Core::float4 value = {}) {
+    return socket(name, name, type, value);
+}
+
+//! The textures of a studio world: the image of its one environment texture, from a file outside Blender's data.
+class StudioTextures : public Materials::NodeTextureSource {
+public:
+    using Load = std::function<Scene::TextureHandle(bool needsTexels)>;
+
+    explicit StudioTextures(Load load) : file(std::move(load)) {}
+
+    std::expected<Materials::NodeTexture, std::string> load(const Materials::NodeTree&, std::uint32_t, const Materials::NodeTextureUse use) override {
+        using Materials::NodeTextureUse;
+        if (use != NodeTextureUse::Background && use != NodeTextureUse::Premultiplied && use != NodeTextureUse::Straight)
+            return std::unexpected("has no texture");
+        return Materials::NodeTexture{.texture = file(use == NodeTextureUse::Background)};
+    }
+    std::span<const Core::float4> samples(const Materials::NodeTree&, std::uint32_t) override { return {}; }
+
+private:
+    Load file;
+};
 
 //! The voxels of a density grid along its longest side.
 constexpr std::uint32_t gridResolution = 256;
@@ -124,6 +157,7 @@ struct SceneSync::Pass {
     std::set<std::uintptr_t> dirtyOwners;
     std::set<std::uintptr_t> dirtyData;
     std::set<std::uintptr_t> dirtyMaterials;
+    std::vector<Object> updatedMaterials;
     //! Blender reuses one temporary object for every dupli, so a dupli is keyed by its original, data and parent instead.
     std::map<std::array<std::uintptr_t, 3>, ObjectState> objects;
     std::unordered_map<std::uintptr_t, std::uintptr_t> parentOriginals;
@@ -152,6 +186,7 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
         startImages(pass, depsgraph);
     readEmitters(pass, depsgraph);
     reader.forEach(reader.get(depsgraph, "object_instances"), [&](const Object& instance) { syncInstance(pass, instance); });
+    keepMaterials(pass, depsgraph);
     applyLightLinking(pass);
     syncCamera(pass);
     syncWorld(pass);
@@ -171,6 +206,26 @@ void SceneSync::startImages(Pass& pass, const Object& depsgraph) {
     for (const Object& id : reader.items(reader.get(depsgraph, "ids")))
         if (reader.text(id, "id_type") == "IMAGE")
             textures.start(reader, pass.diagnostics, pass.scene, id);
+}
+
+void SceneSync::keepMaterials(Pass& pass, const Object& depsgraph) {
+    for (const Object& updated : pass.updatedMaterials)
+        material(pass, updated);
+    const auto unread = [&](const MaterialRecord& record) {
+        return record.generation != generation
+               && (pass.imagesChanged || std::ranges::any_of(record.trees, [&](const std::uintptr_t tree) { return pass.dirtyTrees.contains(tree); }));
+    };
+    //! A material that no instance shows keeps its last read until a change needs a new read, which only the walk over the depsgraph can make.
+    keptMaterials =
+        walkedMaterials
+        && ((!pass.imagesChanged && pass.dirtyTrees.empty()) || std::ranges::none_of(materials, [&](const auto& item) { return unread(item.second); }));
+    if (keptMaterials)
+        return;
+    Reader& reader = pass.reader;
+    for (const Object& id : reader.items(reader.get(depsgraph, "ids")))
+        if (reader.text(id, "id_type") == "MATERIAL")
+            material(pass, id);
+    walkedMaterials = true;
 }
 
 void SceneSync::removeUnusedTextures(Scene::Scene& scene) {
@@ -206,6 +261,15 @@ void SceneSync::removeUnusedTextures(Scene::Scene& scene) {
 
 void SceneSync::readUpdates(Pass& pass, const Object& depsgraph) {
     Reader& reader = pass.reader;
+    const Object scene = reader.get(depsgraph, "scene");
+    const Object settings = reader.string(reader.text(depsgraph, "mode") == "RENDER" ? "RENDER" : "PREVIEW");
+    //! A material or image change flags the geometry of the objects that use it, so an unmodified mesh object goes by the flag of its data.
+    const auto isModified = [&](const Object& object) {
+        if (reader.text(object, "type") != "MESH")
+            return true;
+        const Object modified = reader.call(object, "is_modified", std::array{scene, settings});
+        return reader.failed() || PyObject_IsTrue(modified.get()) == 1;
+    };
     reader.forEach(reader.get(depsgraph, "updates"), [&](const Object& update) {
         const Object id = reader.get(update, "id");
         const std::string type = reader.text(id, "id_type");
@@ -215,9 +279,10 @@ void SceneSync::readUpdates(Pass& pass, const Object& depsgraph) {
             pass.imagesChanged = true;
         } else if (type == "NODETREE")
             pass.dirtyTrees.insert(original);
-        else if (type == "MATERIAL")
+        else if (type == "MATERIAL") {
             pass.dirtyMaterials.insert(original);
-        else if (reader.flag(update, "is_updated_geometry"))
+            pass.updatedMaterials.push_back(id);
+        } else if (reader.flag(update, "is_updated_geometry") && (type != "OBJECT" || isModified(id)))
             (type == "OBJECT" ? pass.dirtyOwners : pass.dirtyData).insert(original);
     });
 }
@@ -357,6 +422,7 @@ std::expected<void, Core::Error> SceneSync::syncMotion(Scene::Scene& scene, cons
     if (key == 0) {
         motionKeys.clear();
         cameraKeys = {};
+        deformKeys.clear();
     }
     Reader reader;
     const auto record = [&](std::pair<std::vector<Core::Transform>, std::uint32_t>& keyed, const Core::Transform& transform) {
@@ -365,18 +431,31 @@ std::expected<void, Core::Error> SceneSync::syncMotion(Scene::Scene& scene, cons
         //! An object that a key misses has no motion.
         keyed.second = keyed.second == key ? key + 1 : 0;
     };
+    //! An object whose own motion blur is off, or the object that instances it, has no motion, as in Cycles.
+    std::unordered_map<std::uintptr_t, bool> blurs;
+    const auto blurred = [&](const Object& object) {
+        const auto [found, inserted] = blurs.try_emplace(reader.pointer(object), true);
+        if (inserted)
+            if (const Object cycles = reader.find(object, "cycles"); cycles && reader.find(cycles, "use_motion_blur"))
+                found->second = reader.flag(cycles, "use_motion_blur");
+        return found->second;
+    };
     reader.forEach(reader.get(depsgraph, "object_instances"), [&](const Object& instance) {
         if (reader.failed() || (!reader.flag(instance, "show_self") && !reader.flag(instance, "show_particles")))
             return;
         const bool instanced = reader.flag(instance, "is_instance");
         const Object object = reader.get(instance, "object");
+        if (!blurred(object) || (instanced && !blurred(reader.get(instance, "parent"))))
+            return;
         const std::uintptr_t parent = instanced ? reader.pointer(reader.get(reader.get(instance, "parent"), "original")) : 0;
         const std::optional<InstanceKey> id = readKey(reader, instance, instanced, parent, instanced ? 0 : reader.pointer(reader.get(object, "original")));
         if (!id || reader.failed())
             return;
         record(motionKeys[*id], toYUp(reader.matrix(reader.get(instance, "matrix_world"))));
+        if (!instanced && reader.flag(instance, "show_self") && reader.text(object, "type") == "MESH")
+            readDeformation(reader, scene, depsgraph, object, key, keys);
     });
-    if (const Object camera = reader.find(reader.get(depsgraph, "scene_eval"), "camera"))
+    if (const Object camera = reader.find(reader.get(depsgraph, "scene_eval"), "camera"); camera && blurred(camera))
         record(cameraKeys, toYUp(reader.matrix(reader.get(camera, "matrix_world"))));
     if (std::expected<void, Core::Error> read = reader.takeError(); !read)
         return read;
@@ -405,14 +484,75 @@ void SceneSync::applyMotion(Scene::Scene& scene, const std::uint32_t keys) {
             if (!motion.empty() || !current->motion.empty())
                 scene.setLightMotion(light.handle, std::move(motion));
         }
+    for (const auto& [id, mesh] : meshes)
+        if (const Scene::Mesh* current = scene.find(mesh.handle); current) {
+            const auto found = deformKeys.find(&mesh);
+            if (found != deformKeys.end() && found->second.second == keys)
+                scene.setMeshMotion(mesh.handle, std::move(found->second.first));
+            else if (current->motion.keys != 0)
+                scene.setMeshMotion(mesh.handle, {});
+        }
     cameraMotion = cameraKeys.second == keys ? cameraKeys.first : std::vector<Core::Transform>{};
     if (scene.find(camera))
         scene.setCameraMotion(camera, cameraMotion);
     motionKeys.clear();
     cameraKeys = {};
+    deformKeys.clear();
+}
+
+void SceneSync::readDeformation(Reader& reader, const Scene::Scene& scene, const Object& depsgraph, const Object& object, const std::uint32_t key,
+                                const std::uint32_t keys) {
+    const auto owner = meshOwners.find({reader.pointer(reader.get(object, "original")), 0});
+    const auto record = owner != meshOwners.end() ? meshes.find(owner->second) : meshes.end();
+    const Scene::Mesh* mesh = record != meshes.end() ? scene.find(record->second.handle) : nullptr;
+    if (!mesh)
+        return;
+    if (const Object cycles = reader.find(object, "cycles"); cycles && reader.find(cycles, "use_deform_motion") && !reader.flag(cycles, "use_deform_motion"))
+        return;
+    const std::array arguments{reader.get(depsgraph, "scene"), reader.string("RENDER")};
+    const Object deforms = reader.call(object, "is_deform_modified", arguments);
+    if (reader.failed() || PyObject_IsTrue(deforms.get()) != 1)
+        return;
+    auto& [motion, read] = deformKeys[&record->second];
+    if (read != key)
+        return;
+    const Object data = reader.get(object, "data");
+    const std::string name = reader.text(object, "name");
+    const std::size_t vertexCount = mesh->positions.size();
+    const bool vertexNormals = mesh->normalDomain == Scene::MeshDomain::Vertex && !mesh->normals.empty();
+    const bool cornerNormals = mesh->normalDomain == Scene::MeshDomain::Corner && !mesh->normals.empty();
+    const std::vector<std::uint32_t>& triangleCorners = record->second.layout.triangleCorners;
+    const std::size_t cornerCount = reader.size(reader.get(data, "loops"));
+    const std::string domain = reader.text(data, "normals_domain");
+    if (reader.failed())
+        return;
+    if (reader.size(reader.get(data, "vertices")) != vertexCount || (vertexNormals && domain != "POINT")
+        || (cornerNormals && (domain != "CORNER" || triangleCorners.size() != mesh->normals.size()))) {
+        warnings.push_back(std::format("object '{}': its mesh changes its vertices or normals over the shutter, so it has no deformation motion blur", name));
+        read = keys + 1;
+        return;
+    }
+    motion.keys = keys;
+    motion.positions.resize(std::size_t(keys) * vertexCount);
+    const std::span<Core::float3> positions = std::span(motion.positions).subspan(key * vertexCount, vertexCount);
+    reader.foreachGet(reader.get(reader.item(reader.get(data, "attributes"), "position"), "data"), "vector",
+                      std::span(reinterpret_cast<float*>(positions.data()), positions.size() * 3));
+    if (vertexNormals || cornerNormals) {
+        std::vector<Core::float3> normals(vertexNormals ? vertexCount : cornerCount);
+        reader.foreachGet(reader.get(data, vertexNormals ? "vertex_normals" : "corner_normals"), "vector",
+                          std::span(reinterpret_cast<float*>(normals.data()), normals.size() * 3));
+        const std::size_t normalCount = mesh->normals.size();
+        motion.normals.resize(std::size_t(keys) * normalCount);
+        for (std::size_t index = 0; index < normalCount; ++index)
+            motion.normals[key * normalCount + index] = Core::packOctahedral(normals[vertexNormals ? index : triangleCorners[index]]);
+    }
+    if (!reader.failed())
+        read = key + 1;
 }
 
 void SceneSync::clearMotion(Scene::Scene& scene) {
+    for (const auto& [id, mesh] : meshes)
+        scene.setMeshMotion(mesh.handle, {});
     for (const auto& [id, instance] : instances)
         scene.setInstanceMotion(instance.handle, {});
     for (const auto& [id, light] : lights)
@@ -519,6 +659,9 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
         return state;
     state.original = reader.pointer(reader.get(object, "original"));
     if (type == "LIGHT") {
+        //! A viewport without the scene lights skips the light objects, and emitting surfaces stay, as in Cycles.
+        if (!lighting.sceneLights)
+            return state;
         //! A Cycles portal only guides the sampling of the world and emits nothing.
         if (const Object cycles = reader.find(reader.get(object, "data"), "cycles");
             cycles && reader.find(cycles, "is_portal") && reader.flag(cycles, "is_portal"))
@@ -552,6 +695,8 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
     const Values color = reader.values(object, "color");
     state.color = {color.values[0], color.values[1], color.values[2], color.values[3]};
     state.passIndex = static_cast<std::uint32_t>(reader.integer(object, "pass_index"));
+    if (reader.find(object, "shadow_terminator_geometry_offset"))
+        state.terminatorOffset = reader.number(object, "shadow_terminator_geometry_offset");
     return state;
 }
 
@@ -781,9 +926,14 @@ Scene::MeshHandle SceneSync::resolveMesh(Pass& pass, const Object& object, const
     if (mesh.generation != generation && stale) {
         if (mesh.request != request)
             mesh.layout = {};
-        Scene::Mesh read = type == "MESH"     ? pass.meshes.read(data, object, reader.text(data, "name"), request, mesh.layout)
+        //! A mesh in edit mode wraps its BMesh and has no corners or faces, so it is read from a copy, as Cycles does.
+        const bool edited = type == "MESH" && reader.flag(data, "is_editmode");
+        const Object source = edited ? reader.call(object, "to_mesh") : data;
+        Scene::Mesh read = type == "MESH"     ? pass.meshes.read(source, object, reader.text(data, "name"), request, mesh.layout)
                            : type == "CURVES" ? pass.strands.readCurves(data, request.slotMaterials.front())
                                               : pass.strands.readPoints(data, request.slotMaterials.front());
+        if (edited)
+            reader.call(object, "to_mesh_clear");
         if (reader.failed())
             return {};
         if (mesh.layout.reused) {
@@ -833,6 +983,7 @@ void SceneSync::placeInstance(Pass& pass, const InstanceKey& key, const Scene::M
                                              .color = state.color,
                                              .passIndex = state.passIndex,
                                              .random = random,
+                                             .terminatorOffset = state.terminatorOffset,
                                              .attributes = attributes});
         instance.lightMask = ~std::uint64_t{0};
     } else {
@@ -842,8 +993,9 @@ void SceneSync::placeInstance(Pass& pass, const InstanceKey& key, const Scene::M
             scene.setInstanceFlags(instance.handle, state.flags);
         if (instance.lightSet != lightSet)
             scene.setInstanceLightLinking(instance.handle, lightSet, instance.lightMask);
-        if (instance.color != state.color || instance.passIndex != state.passIndex || instance.random != random || instance.attributes != attributes)
-            scene.setInstanceInfo(instance.handle, state.color, state.passIndex, random, attributes);
+        if (instance.color != state.color || instance.passIndex != state.passIndex || instance.random != random || instance.attributes != attributes
+            || instance.terminatorOffset != state.terminatorOffset)
+            scene.setInstanceInfo(instance.handle, state.color, state.passIndex, random, attributes, state.terminatorOffset);
     }
     instance.original = state.original;
     instance.lightSet = lightSet;
@@ -853,6 +1005,7 @@ void SceneSync::placeInstance(Pass& pass, const InstanceKey& key, const Scene::M
     instance.color = state.color;
     instance.passIndex = state.passIndex;
     instance.random = random;
+    instance.terminatorOffset = state.terminatorOffset;
     instance.attributes = attributes;
     instance.generation = generation;
 }
@@ -1061,11 +1214,12 @@ void SceneSync::syncWorld(Pass& pass) {
     Reader& reader = pass.reader;
     const Object scene = reader.get(pass.depsgraph, "scene_eval");
     const Object world = reader.find(scene, "world");
-    const Object source = world ? nodeTree(reader, world) : Object();
-    std::shared_ptr<Materials::NodeTree> tree = pass.trees.read(source);
+    const bool studio = !lighting.sceneWorld;
+    const Object source = world && !studio ? nodeTree(reader, world) : Object();
+    std::shared_ptr<Materials::NodeTree> tree = studio ? studioWorld(pass, world) : pass.trees.read(source);
     std::vector<Materials::NodeProperty>& settings = tree->properties;
     settings.push_back(textProperty("name", world ? reader.text(world, "name") : std::string()));
-    settings.push_back(booleanProperty("use_nodes", static_cast<bool>(source)));
+    settings.push_back(booleanProperty("use_nodes", studio || static_cast<bool>(source)));
     settings.push_back(booleanProperty("film_transparent", reader.flag(reader.get(scene, "render"), "film_transparent")));
     if (const Object visibility = world ? reader.find(world, "cycles_visibility") : Object())
         for (const char* ray : {"camera", "diffuse", "glossy", "transmission", "scatter"})
@@ -1074,10 +1228,14 @@ void SceneSync::syncWorld(Pass& pass) {
         settings.push_back(textProperty("sampling_method", reader.text(cycles, "sampling_method")));
     BlenderTextures loader(reader, pass.diagnostics, textures, pass.scene, pass.trees, pass.images,
                            [&](const Object& node) { return worldSkyTable(pass, node); });
-    Scene::Environment environment = Materials::compileEnvironment(*tree, pass.scene.getEnvironment(), pass.diagnostics.forNodes(), loader);
+    StudioTextures studioLoader([&](const bool needsTexels) { return textures.file(reader, pass.diagnostics, pass.scene, lighting.studioLight, needsTexels); });
+    Materials::NodeTextureSource& images = studio ? static_cast<Materials::NodeTextureSource&>(studioLoader) : loader;
+    Scene::Environment environment = Materials::compileEnvironment(*tree, pass.scene.getEnvironment(), pass.diagnostics.forNodes(), images);
     pass.diagnostics.settle();
     loader.storeRecords();
-    syncWorldVolume(pass, world, *tree);
+    //! The studio world has no volume, so the volume of the scene world goes with the rest of the unseen records.
+    if (!studio)
+        syncWorldVolume(pass, world, *tree);
     if (reader.failed())
         return;
     if (worldSky && environment.texture != worldSky->second) {
@@ -1087,6 +1245,72 @@ void SceneSync::syncWorld(Pass& pass) {
     const Scene::Environment& last = pass.scene.getEnvironment();
     environment.nodeTree = last.nodeTree && Materials::isSameTree(*last.nodeTree, *tree) ? last.nodeTree : tree;
     pass.scene.setEnvironment(environment);
+}
+
+std::shared_ptr<Materials::NodeTree> SceneSync::studioWorld(Pass& pass, const Object& world) const {
+    using enum Materials::NodeSocketType;
+    Reader& reader = pass.reader;
+    Core::float4 worldColor{0.0f, 0.0f, 0.0f, 1.0f};
+    if (world) {
+        const Values color = reader.values(world, "color");
+        worldColor = {color.values[0], color.values[1], color.values[2], 1.0f};
+    }
+    const float intensity = lighting.intensity;
+    //! Cycles lets camera rays see the world colour through the studio light where its opacity is below 1; the light lights the scene either way.
+    const bool mixed = lighting.backgroundAlpha < 1.0f;
+    auto tree = std::make_shared<Materials::NodeTree>();
+    tree->name = "NoorRay Studio World";
+    const auto add = [&](std::string type, std::vector<Materials::NodeSocket> inputs, std::vector<Materials::NodeSocket> outputs,
+                         std::vector<Materials::NodeProperty> properties = {}) {
+        Materials::Node node;
+        node.name = type;
+        node.type = std::move(type);
+        node.inputs = std::move(inputs);
+        node.outputs = std::move(outputs);
+        node.properties = std::move(properties);
+        tree->nodes.push_back(std::move(node));
+        return static_cast<std::uint32_t>(tree->nodes.size() - 1);
+    };
+    const auto link = [&](const std::uint32_t from, const std::uint32_t fromSocket, const std::uint32_t to, const std::uint32_t toSocket) {
+        tree->links.push_back({.fromNode = from, .fromSocket = fromSocket, .toNode = to, .toSocket = toSocket});
+    };
+    const std::uint32_t output = add("ShaderNodeOutputWorld", {socket("Surface", Shader), socket("Volume", Shader)}, {},
+                                     {textProperty("target", "ALL"), booleanProperty("is_active_output", true)});
+    const std::uint32_t background =
+        add("ShaderNodeBackground",
+            {socket("Color", Color, {1.0f, 1.0f, 1.0f, 1.0f}), socket("Strength", Float, {mixed ? 1.0f : intensity}), socket("Weight", Float)},
+            {socket("Background", Shader)});
+    const std::uint32_t coordinates = add("ShaderNodeTexCoord", {}, {socket("Generated", Vector)}, {booleanProperty("from_instancer", false)});
+    const std::uint32_t mapping = add("ShaderNodeMapping",
+                                      {socket("Vector", Vector), socket("Location", Vector), socket("Rotation", Vector, {0.0f, 0.0f, lighting.rotation}),
+                                       socket("Scale", Vector, {1.0f, 1.0f, 1.0f})},
+                                      {socket("Vector", Vector)}, {textProperty("vector_type", "POINT")});
+    const std::uint32_t texture = add("ShaderNodeTexEnvironment", {socket("Vector", Vector)}, {socket("Color", Color), socket("Alpha", Float)},
+                                      {textProperty("image", std::filesystem::path(lighting.studioLight).filename().string()),
+                                       textProperty("projection", "EQUIRECTANGULAR"), textProperty("interpolation", "Linear")});
+    link(coordinates, 0, mapping, 0);
+    link(mapping, 0, texture, 0);
+    link(background, 0, output, 0);
+    if (!mixed) {
+        link(texture, 0, background, 0);
+        return tree;
+    }
+    const std::uint32_t path = add("ShaderNodeLightPath", {}, {socket("Is Camera Ray", Float)});
+    const std::uint32_t share = add(
+        "ShaderNodeMath", {socket("Value", Float), socket("Value_001", "Value", Float, {1.0f - lighting.backgroundAlpha}), socket("Value_002", "Value", Float)},
+        {socket("Value", Float)}, {textProperty("operation", "MULTIPLY"), booleanProperty("use_clamp", false)});
+    const auto mix = [&](const char* blend, const float factor, const Core::float4 second) {
+        return add("ShaderNodeMixRGB", {socket("Fac", Float, {factor}), socket("Color1", Color), socket("Color2", Color, second)}, {socket("Color", Color)},
+                   {textProperty("blend_type", blend), booleanProperty("use_clamp", false), booleanProperty("use_alpha", false)});
+    };
+    const std::uint32_t scaled = mix("MULTIPLY", 1.0f, {intensity, intensity, intensity, 1.0f});
+    const std::uint32_t shown = mix("MIX", 0.0f, worldColor);
+    link(path, 0, share, 0);
+    link(texture, 0, scaled, 1);
+    link(share, 0, shown, 0);
+    link(scaled, 0, shown, 1);
+    link(shown, 0, background, 0);
+    return tree;
 }
 
 void SceneSync::syncWorldVolume(Pass& pass, const Object& world, const Materials::NodeTree& tree) {
@@ -1133,13 +1357,15 @@ void SceneSync::removeUnseen(Scene::Scene& scene) {
     });
     removeOlder(meshes, scene, generation);
     std::erase_if(meshOwners, [&](const auto& item) { return !meshes.contains(item.second); });
-    removeOlder(materials, scene, generation);
+    if (!keptMaterials)
+        removeOlder(materials, scene, generation);
 }
 
 void SceneSync::reset(Scene::Scene& scene) {
     scene.clear();
     materials.clear();
     defaultMaterial = {};
+    walkedMaterials = false;
     meshes.clear();
     meshOwners.clear();
     instances.clear();

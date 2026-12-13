@@ -47,9 +47,11 @@ struct PhaseScatter : IScatterFunction {
     float lightShare(uint hidden, float3 wi, float diffuseFraction) { return (hidden & lightHiddenVolumeScatter) != 0 ? 0.0 : 1.0; }
 };
 
-//! Samples a light and hands its shadow ray to the events of the path; position is offset already, ends marks no scatter ray after. True when queued.
+//! Samples a light and hands its shadow ray to the events of the path; position is offset already, and the shadow ray leaves from it lifted by
+//! lift towards the light. ends marks no scatter ray after. True when queued.
 bool queueDirectLight<S : IScatterFunction, E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot, SceneRecord scene, PathState path,
-                                                             Wavelengths wavelengths, S scatter, float3 position, float4 u, bool ends = false) {
+                                                             Wavelengths wavelengths, S scatter, float3 position, TerminatorLift lift, float4 u,
+                                                             bool ends = false) {
     LightSample light = sampleLights(scene, path.lightSet(), position, path.lightReceiver(), u);
     //! The material kernels put the emission of an evaluated light in later, at the light point that the shadow ray reaches.
     const bool evaluated = light.light < scene.counts.y && scene.lights[light.light].meta.x == lightTypeTriangle
@@ -71,17 +73,26 @@ bool queueDirectLight<S : IScatterFunction, E : IPathEvents>(WavefrontFrame fram
         return false;
     if (path.hasFlag(pathFlagCacheUpdate))
         setRadianceCacheDirect(frame.cache, wavelengths, slot, evaluated ? float4(0.0, 0.0, 0.0, 0.0) : local);
-    E.queueShadow(frame, parity, slot, path, light, position, u, value, diffuseFraction, local, contribution, evaluated);
+    E.queueShadow(frame, parity, slot, path, light, position, lift.apply(position, light.direction), u, value, diffuseFraction, local, contribution,
+                  evaluated);
     return true;
 }
 
-//! The shadow ray of a light sample of the path tracer, which Shadow adds to the film.
-void writeShadowRay(WavefrontFrame frame, uint parity, uint slot, SceneRecord scene, PathState path, LightSample light, float3 position, float diffuseFraction,
-                    float4 contribution, bool evaluated) {
-    const float distance = castsShadow(scene, light.light) ? shadowDistance(light.distance) : 0.0;
-    frame.pool.shadowOrigin[slot] = float4(position, distance);
+//! The shadow ray of a light sample of the path tracer, which Shadow adds to the film. It leaves from origin, the position that sampled the light or
+//! that position lifted, and aims at the same light point, as Cycles' light_sample_to_surface_shadow_ray.
+void writeShadowRay(WavefrontFrame frame, uint parity, uint slot, SceneRecord scene, PathState path, LightSample light, float3 position, float3 origin,
+                    float diffuseFraction, float4 contribution, bool evaluated) {
+    float3 direction = light.direction;
+    float length = light.distance;
+    if (light.distance < floatMax && any(origin != position)) {
+        const float3 toLight = position + light.direction * light.distance - origin;
+        length = sqrt(dot(toLight, toLight));
+        direction = toLight / length;
+    }
+    const float distance = castsShadow(scene, light.light) ? shadowDistance(length) : 0.0;
+    frame.pool.shadowOrigin[slot] = float4(origin, distance);
     //! w is the vertex depth, which picks the direct or the indirect clamp in Shadow.
-    frame.pool.shadowDirection[slot] = float4(light.direction, float(path.depth()));
+    frame.pool.shadowDirection[slot] = float4(direction, float(path.depth()));
     frame.pool.shadowRadiance[slot] = contribution;
     if (evaluated)
         frame.pool.pathBin[slot] = pathBinEmissionLight | light.light;
@@ -96,7 +107,7 @@ void binEmissionLight(WavefrontFrame frame, uint parity, uint index) {
     if ((marked & (pathBinEmissionLight | (pathBinEmissionLight >> 1))) != pathBinEmissionLight)
         return;
     const SceneRecord scene = SceneRecord(frame.scene);
-    const LightRecord light = scene.lights[marked & ~pathBinEmissionLight];
+    const LightRecord light = loadLight(scene, marked & ~pathBinEmissionLight, slotTime(frame, slot));
     const float4 origin = frame.pool.shadowOrigin[slot];
     const float distance = origin.w / (1.0 - 1e-4);
     const float3 local = origin.xyz + frame.pool.shadowDirection[slot].xyz * distance - light.position.xyz;
@@ -130,27 +141,79 @@ LightReceiver depthReceiver(WavefrontFrame frame, PathState path, LightReceiver 
 
 float3 offsetAlong(float3 position, float3 normal, float3 direction) { return offsetRayOrigin(position, dot(direction, normal) >= 0.0 ? normal : -normal); }
 
-//! The origin of a ray that leaves the surface: on the viewer side it starts from the lifted hit, so a coarse mesh shows no shadow terminator.
+//! The share of the lift that a ray leaving the viewer side takes, as Cycles' shadow_ray_offset: rays below or at grazing angles to the geometric
+//! normal, where the terminator shows, take all of it, fading out at the offset. normal and geometricNormal face the viewer.
+float terminatorShare(float offset, float3 normal, float3 geometricNormal, float3 direction) {
+    if (!(offset > 0.0))
+        return 0.0;
+    const float cosShading = abs(dot(normal, direction));
+    const float cosGeometric = dot(geometricNormal, direction);
+    return saturate(cosShading < offset ? 2.0 - (cosGeometric + cosShading) / offset : 1.0 - cosGeometric / offset);
+}
+
+//! Whether a ray leaves on the viewer side, as Cycles' shadow_ray_offset: above the geometric or the shading normal. A ray below the triangle but
+//! above the smooth surface is the one that the terminator shadows, so it leaves from the lifted hit too.
+bool leavesViewerSide(float3 normal, float3 geometricNormal, float3 direction) { return dot(direction, geometricNormal) > 0.0 || dot(direction, normal) > 0.0; }
+
+//! The origin of a ray that leaves the surface: on the viewer side it starts from the hit lifted towards the smooth surface by terminatorShare, so a
+//! coarse mesh shows no shadow terminator.
 float3 spawnOrigin(Surface surface, float3 direction) {
     const float3 facing = surface.context.geometricNormal.xyz;
-    if (dot(direction, facing) > 0.0)
-        return offsetRayOrigin(surface.liftedPosition, facing);
-    return offsetRayOrigin(surface.context.position.xyz, -facing);
+    const float3 position = surface.context.position.xyz;
+    if (leavesViewerSide(surface.context.normal.xyz, facing, direction)) {
+        const float share = terminatorShare(surface.terminatorOffset, surface.context.normal.xyz, facing, direction);
+        return offsetRayOrigin(position + (surface.liftedPosition - position) * share, facing);
+    }
+    return offsetRayOrigin(position, -facing);
 }
 
-//! The height of the lifted position over the triangle, on the viewer side.
-float surfaceLift(Surface surface) { return max(dot(surface.liftedPosition - surface.context.position.xyz, surface.context.geometricNormal.xyz), 0.0); }
+//! The lift of a NEE origin, which queueDirectLight applies once it knows the light direction: the height of the lifted hit over the triangle along
+//! the geometric normal, the terminator offset of the instance, and the shading and geometric normals on the viewer side.
+struct TerminatorLift {
+    float height;
+    float offset;
+    float3 normal;
+    float3 geometricNormal;
 
-//! An octahedral normal with 12 bits per coordinate and a lift in the 4 low bits of each, on a log scale from a micrometre in steps of 2^(1/8).
-uint packLiftedNormal(float3 normal, float lift) {
-    const uint code = lift < 1e-6 ? 0u : uint(clamp(round(8.0 * log2(lift * 1e6)) + 1.0, 1.0, 255.0));
-    return (packOctahedral(normal) & 0xfff0fff0u) | (code & 15u) | ((code >> 4) << 16);
+    //! The shadow ray origin towards direction, from the origin on the viewer side.
+    float3 apply(float3 origin, float3 direction) {
+        if (!(height > 0.0) || !leavesViewerSide(normal, geometricNormal, direction))
+            return origin;
+        return origin + geometricNormal * (height * terminatorShare(offset, normal, geometricNormal, direction));
+    }
+};
+
+TerminatorLift noTerminatorLift() {
+    TerminatorLift lift = (TerminatorLift)0;
+    return lift;
 }
 
-float3 unpackLiftedNormal(uint packed, out float lift) {
-    const uint code = (packed & 15u) | (((packed >> 16) & 15u) << 4);
-    lift = code == 0u ? 0.0 : 1e-6 * exp2(float(code - 1u) / 8.0);
-    return unpackOctahedral(packed & 0xfff0fff0u);
+TerminatorLift surfaceTerminatorLift(Surface surface) {
+    TerminatorLift lift;
+    lift.offset = surface.terminatorOffset;
+    lift.normal = surface.context.normal.xyz;
+    lift.geometricNormal = surface.context.geometricNormal.xyz;
+    lift.height = lift.offset > 0.0 ? max(dot(surface.liftedPosition - surface.context.position.xyz, lift.geometricNormal), 0.0) : 0.0;
+    return lift;
+}
+
+//! The lift in the low 24 bits of a direct request: the height on a log scale from a micrometre in steps of 2^(1/8), rounded up so that the origin
+//! clears the triangle, and the offset in 16 bits.
+uint packTerminatorLift(TerminatorLift lift) {
+    if (!(lift.height >= 1e-6) || !(lift.offset > 0.0))
+        return 0u;
+    const uint height = uint(clamp(ceil(8.0 * log2(lift.height * 1e6)) + 1.0, 1.0, 255.0));
+    return height | uint(round(saturate(lift.offset) * 65535.0)) << 8;
+}
+
+TerminatorLift unpackTerminatorLift(uint packed, float3 normal, float3 geometricNormal) {
+    const uint height = packed & 255u;
+    TerminatorLift lift;
+    lift.height = height == 0u ? 0.0 : 1e-6 * exp2(float(height - 1u) / 8.0);
+    lift.offset = float((packed >> 8) & 0xffffu) / 65535.0;
+    lift.normal = normal;
+    lift.geometricNormal = geometricNormal;
+    return lift;
 }
 
 //! The Light Path event of a BSDF sample: Cycles counts a singular event as glossy.
@@ -174,11 +237,14 @@ void continueOrFinish(WavefrontFrame frame, uint parity, uint slot, inout PathSt
     pushActive(frame, parity, slot);
 }
 
+//! Whether the ray of the path writes the guides of the denoiser: the camera ray of the first sample of a pixel when the film splits the lighting.
+bool writesPrimaryGuides(FilmRecord film, PathState path) { return film.splitsLighting != 0 && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample); }
+
 //! The fog opacity between the camera and the point at t on the ray of the first sample of a pixel, in the w of its specular guide. It starts at the
 //! camera rather than at the ray origin, so a ray behind transparent hits writes the opacity of the whole camera ray.
 void writeFogOpacity(WavefrontFrame frame, SceneRecord scene, PathState path, uint slot, float t) {
     const FilmRecord film = frame.film;
-    if (film.splitsLighting == 0 || path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample))
+    if (!writesPrimaryGuides(film, path))
         return;
     const float offset = cameraRayDistance(frame, path, slot, 0.0);
     const float3 origin = path.origin - path.direction * offset;

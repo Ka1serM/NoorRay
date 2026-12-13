@@ -22,6 +22,8 @@ public:
                                                           const Shaders::CameraRecord& camera, NoorRHI::float2 jitter);
     Shaders::RasterRecord getRecord(const Gpu::GpuScene& scene, NoorRHI::float2 jitter, bool rgb) const;
     const NoorRHI::Image& getDepth() const { return depth; }
+    //! The camera of the last record.
+    NoorRHI::Ptr<Shaders::CameraRecord> getCamera() const { return cameraBuffer.getPtr(); }
 
 private:
     NoorRHI::GraphicsPipeline pipeline;

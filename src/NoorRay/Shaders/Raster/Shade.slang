@@ -41,7 +41,7 @@ void shadeRasterPath(WavefrontFrame frame, uint parity, uint slot) {
     PathState path = loadPath(frame.pool, slot);
     const PathHit hit = loadHit(frame.pool, slot);
     const Wavelengths wavelengths = pathWavelengths(scene, path);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, propagate(path.cone, hit.t));
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, propagate(path.cone, hit.t), 0.5);
     const ShadingContext context = surface.context;
 
     const PackedClosure closure = frame.pool.closures[slot];

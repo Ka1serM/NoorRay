@@ -385,7 +385,9 @@ GraphCompiler::Value GraphCompiler::stream(const Context& context, const std::st
     if (*set < Scene::shadedUvSets)
         return hit(context, graphUvInputs[*set]);
     Ops o{builder};
-    return o.call(GraphFunction::MeshUv, {o.c(static_cast<float>(*set)), o.toNoorRay(hit(context, GraphInput::Position))});
+    //! The weights of the triangle are one call for all the sets, which the builder shares, so each set only reads its three values.
+    const Value weights = o.call(GraphFunction::Parametric, {o.toNoorRay(hit(context, GraphInput::Position))});
+    return o.call(GraphFunction::MeshUv, {o.c(static_cast<float>(*set)), weights});
 }
 
 GraphCompiler::Value GraphCompiler::compileOutput(const Context& context, NodeRef node, const std::string& identifier, const std::string& type) {
@@ -1525,6 +1527,7 @@ std::optional<GraphCompiler::ImageSlot> GraphCompiler::imageSlot(NodeRef node, c
     texture.texture = image->texture;
     texture.wrap = text(node, "image_source") == "TILED" ? Scene::TextureWrap::Clip : wrap;
     texture.filter = toFilter(text(node, "interpolation"));
+    texture.mipmaps = usesMipmaps(node);
     texture.associated = image->associated;
     return ImageSlot{textureSlot(texture), image->columns, image->rows};
 }

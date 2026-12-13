@@ -13,6 +13,7 @@ static const uint graphBakeGroupSize = 64u;
 //! The groups of one dispatch row; a grid of more groups than a dispatch side allows takes more rows.
 static const uint graphBakeRowGroups = 4096u;
 static const uint lightAverageGroupSize = 256u;
+static const uint environmentCellGroupSize = 64u;
 
 //! Bake kinds: a spot gobo over its UV, a rect or disk over its UV square or leaving direction, a point or sphere over map_to_sphere, two volume passes.
 static const uint graphBakeSpot = 0u;
@@ -64,6 +65,28 @@ struct LightAverageArguments {
     Ptr<float4> average;
     uint resolution;
     uint kind;
+};
+
+//! The luminance times sin(theta) of each cell of an equirect map split into columns by rows cells, the base of the environment pyramid.
+struct EnvironmentCellArguments {
+    Ptr<float> cells;
+    uint texture;
+    uint sampler;
+    uint width;
+    uint height;
+    uint columns;
+    uint rows;
+    uint2 padding;
+};
+
+//! One level of the environment pyramid: each cell sums its two by two cells of the level below.
+struct EnvironmentPyramidArguments {
+    Ptr<float> source;
+    Ptr<float> target;
+    uint sourceColumns;
+    uint sourceRows;
+    uint columns;
+    uint rows;
 };
 
 NR_NAMESPACE_END

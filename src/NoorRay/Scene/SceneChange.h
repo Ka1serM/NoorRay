@@ -22,6 +22,8 @@ enum class Change : std::uint32_t {
     Camera = 1u << 11,
     Environment = 1u << 12,
     MeshReplaced = 1u << 13,
+    //! The motion keys of an instance, a light, a mesh or a camera.
+    Motion = 1u << 14,
 };
 
 constexpr Change operator|(const Change a, const Change b) {
@@ -35,7 +37,7 @@ constexpr Change& operator|=(Change& a, const Change b) {
 }
 
 inline constexpr Change geometryChanges = Change::InstanceTransforms | Change::InstanceSet | Change::MeshPositions | Change::MeshTopology | Change::MeshReplaced
-                                          | Change::GaussianValues | Change::GaussianSet;
+                                          | Change::GaussianValues | Change::GaussianSet | Change::Motion;
 //! Changes that make cached path radiance stale, so ReSTIR reservoirs need validation.
 inline constexpr Change lightingChanges =
     geometryChanges | Change::MaterialValues | Change::MaterialSet | Change::Textures | Change::Lights | Change::Volumes | Change::Environment;

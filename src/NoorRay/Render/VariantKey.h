@@ -16,9 +16,10 @@ enum class LinkConstant : std::uint32_t {
     HasAlphaTest = 1u << 3,
     LitGaussians = 1u << 4,
     HasSubsurface = 1u << 5,
+    StaticGeometry = 1u << 6,
 };
 
-inline constexpr std::size_t variantCount = 64;
+inline constexpr std::size_t variantCount = 128;
 using KernelVariants = std::array<const NoorRHI::Shader*, variantCount>;
 
 class VariantKey {
@@ -31,6 +32,7 @@ public:
         set(LinkConstant::HasDispersion, content.hasDispersion);
         set(LinkConstant::HasAlphaTest, content.hasAlphaTest);
         set(LinkConstant::HasSubsurface, content.hasSubsurface);
+        set(LinkConstant::StaticGeometry, !content.hasGeometryMotion);
     }
 
     bool has(const LinkConstant constant) const { return (mask & static_cast<std::uint32_t>(constant)) != 0; }

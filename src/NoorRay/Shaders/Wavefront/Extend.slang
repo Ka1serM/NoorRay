@@ -32,6 +32,7 @@ struct SurfaceFilter : IHitFilter {
     float3 direction;
     float4 rayType;
     uint seed;
+    float time;
     float t;
     float opacity;
 
@@ -40,7 +41,7 @@ struct SurfaceFilter : IHitFilter {
         const MaterialRecord material = scene.materials[triangleMaterial(scene, candidate.instanceId, candidate.primitiveIndex)];
         float hitOpacity = 1.0;
         if (hasAlphaTest && (material.flags & materialFlagAlphaTest) != 0) {
-            hitOpacity = alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed);
+            hitOpacity = alphaHitOpacity(frame, scene, material, candidate, direction, rayType, seed, time);
             if (hitOpacity <= 0.0 && (material.flags & materialFlagEmissive) == 0)
                 return HitVerdict.Ignore;
         }
@@ -76,7 +77,7 @@ struct GaussianFilter : IHitFilter {
 };
 
 //! Whether light reaches a fog point along a ray: the fog points trace their own shadow rays, with the alpha choices of a shadow ray.
-bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, float3 direction, float tMax, uint seed) {
+bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, float3 direction, float tMax, uint seed, float time) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -88,8 +89,9 @@ bool isFogLightVisible(WavefrontFrame frame, SceneRecord scene, float3 origin, f
     filter.direction = direction;
     filter.rayType = float4(0.0, 1.0, 0.0, 0.0);
     filter.seed = seed;
+    filter.time = time;
     RayHit hit;
-    if (traceRayInline(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, filter, hit))
+    if (traceGeometry(scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | meshRayFlags, instanceMaskShadow, ray, time, filter, hit))
         return false;
     if (!litGaussians)
         return true;
@@ -104,31 +106,104 @@ bool isAlphaTested(SceneRecord scene, uint instance, uint primitive) {
     return (scene.materials[triangleMaterial(scene, instance, primitive)].flags & materialFlagAlphaTest) != 0;
 }
 
+//! The steps of the lights that a ray finds: the analytic lights before its hit, then on a miss the environment and the sun.
+static const uint rayLightSteps = 4;
+static const uint rayLightEnvironment = rayLightSteps;
+static const uint rayLightSun = rayLightSteps + 1;
+static const uint rayLightEnd = rayLightSteps + 2;
+
+//! A light that a ray finds at a step; pdf, the light sample pdf of its MIS, is set only when the path sees the light.
+struct RayLight {
+    uint light;
+    uint step;
+    float3 radiance;
+    float distance;
+    float emitterCosine;
+    float pdf;
+    bool visible;
+};
+
+//! The light of the next step, from which step and start go on. Every light of a ray comes through here, so a kernel holds one light pdf.
+//! Analytic area lights do not occlude, and volumes do not attenuate them.
+RayLight nextRayLight(SceneRecord scene, PathState path, uint lightPath, float tMax, bool misses, inout uint step, inout float start) {
+    RayLight found = (RayLight)0;
+    found.light = invalidIndex;
+    found.step = step;
+    found.distance = floatMax;
+    found.emitterCosine = 1.0;
+    const bool camera = path.depth() == 0;
+    if (step < rayLightSteps && camera && (sceneFlags(scene) & sceneFlagCameraLights) == 0)
+        step = rayLightSteps;
+    if (step < rayLightSteps) {
+        const LightHit hit = intersectLights(scene, path.lightSet(), path.origin + path.direction * start, path.direction, tMax - start, camera);
+        if (hit.light != invalidIndex) {
+            ++step;
+            found.light = hit.light;
+            found.radiance = hit.radiance;
+            found.distance = start + hit.distance;
+            found.emitterCosine = hit.emitterCosine;
+            start = found.distance * (1.0 + 1e-5) + 1e-5;
+            found.visible = camera ? (scene.lights[hit.light].linking.z & lightFlagCamera) != 0 : !isHiddenFrom(hiddenRays(scene, hit.light), lightPath);
+        } else
+            step = rayLightSteps;
+    }
+    if (found.light == invalidIndex && step >= rayLightSteps) {
+        found.step = step;
+        if (!misses || step >= rayLightEnd)
+            step = rayLightEnd;
+        else if (step == rayLightEnvironment) {
+            step = camera ? rayLightEnd : rayLightSun;
+            found.light = environmentLight;
+            found.radiance = camera ? backgroundRadiance(scene, path.direction) : environmentRadiance(scene, path.direction);
+            found.visible = (camera || !isHiddenFrom(hiddenRays(scene, environmentLight), lightPath)) && any(found.radiance > 0.0);
+        } else {
+            step = rayLightEnd;
+            found.radiance = directionalRadiance(scene, path.lightSet(), path.direction, found.light);
+            found.visible = found.light != invalidIndex && !isHiddenFrom(hiddenRays(scene, found.light), lightPath);
+        }
+    }
+    if (found.visible)
+        found.pdf = lightPdf(scene, path.lightSet(), found.light, path.origin, path.lightReceiver(), path.direction, found.distance, found.emitterCosine);
+    return found;
+}
+
+MissLights emptyMissLights() {
+    MissLights lights;
+    lights.environment = float4(0.0, 0.0, 0.0, 0.0);
+    lights.sun = float4(0.0, 0.0, 0.0, 0.0);
+    lights.directional = invalidIndex;
+    return lights;
+}
+
+//! Keeps a light of a miss step for the miss, which weighs it with the throughput that the media leave.
+void keepMissLight(inout MissLights lights, RayLight found) {
+    if (found.step == rayLightEnvironment)
+        lights.environment = float4(found.radiance, found.pdf);
+    else {
+        lights.sun = float4(found.radiance, found.pdf);
+        lights.directional = found.light;
+    }
+}
+
 float misWeight(PathState path, float lightPdf) {
     if (path.hasFlag(pathFlagDelta) || path.previousPdf <= 0.0)
         return 1.0;
     return powerHeuristic(path.previousPdf, lightPdf);
 }
 
-//! Emission of analytic area lights that the ray passes before tMax. Lights do not occlude, and volumes do not attenuate them.
-float4 lightsAlongRay(WavefrontFrame frame, SceneRecord scene, PathState path, uint lightPath, Wavelengths wavelengths, float tMax) {
+//! Emission of the analytic lights that the ray passes before tMax, and the lights of a miss in lights.
+float4 lightsAlongRay(SceneRecord scene, PathState path, uint lightPath, Wavelengths wavelengths, float tMax, bool misses, out MissLights lights) {
+    lights = emptyMissLights();
     float4 total = float4(0.0, 0.0, 0.0, 0.0);
-    const bool camera = path.depth() == 0;
-    if (camera && (sceneFlags(scene) & sceneFlagCameraLights) == 0)
-        return total;
     float start = 0.0;
-    for (uint step = 0; step < 4; ++step) {
-        const LightHit hit = intersectLights(scene, path.lightSet(), path.origin + path.direction * start, path.direction, tMax - start, camera);
-        if (hit.light == invalidIndex)
-            break;
-        const float distance = start + hit.distance;
-        start = distance * (1.0 + 1e-5) + 1e-5;
-        if (camera ? (scene.lights[hit.light].linking.z & lightFlagCamera) == 0
-                   : isHiddenFrom(hiddenRays(scene, hit.light), lightPath))
+    for (uint step = 0; step < rayLightEnd;) {
+        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, step, start);
+        if (!found.visible)
             continue;
-        const float pdf =
-            lightPdf(scene, path.lightSet(), hit.light, path.origin, path.lightReceiver(), path.direction, distance, hit.emitterCosine);
-        total += wavelengths.upsample(hit.radiance) * misWeight(path, pdf);
+        if (found.step < rayLightSteps)
+            total += wavelengths.upsample(found.radiance) * misWeight(path, found.pdf);
+        else
+            keepMissLight(lights, found);
     }
     return total;
 }
@@ -274,7 +349,7 @@ void writeMissAovs(WavefrontFrame frame, PathState path, uint slot, MediumRange 
 //! The guides of the first sample of a pixel whose camera ray passes a medium that lets less than half through before the first surface.
 void writeMediumGuide(WavefrontFrame frame, SceneRecord scene, MediumRange range, inout PathState path, uint slot, float tEnd) {
     const FilmRecord film = frame.film;
-    if (film.splitsLighting == 0 || path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample))
+    if (!writesPrimaryGuides(film, path))
         return;
     const float offset = cameraRayDistance(frame, path, slot, 0.0);
     const MediumGuide guide = mediumGuide(scene, cameraMediumRange(frame, scene, range, path, offset, tEnd), path.origin - path.direction * offset,
@@ -286,39 +361,40 @@ void writeMediumGuide(WavefrontFrame frame, SceneRecord scene, MediumRange range
     path.setFlag(pathFlagVolumeGuide, true);
 }
 
-//! The mean emission of the segment points, which a path that does not scatter in the medium adds; LightMedium traces their light.
-float4 mediumSegmentEmission(WavefrontFrame frame, SceneRecord scene, PathState path, Wavelengths wavelengths, MediumRange range, VolumeDirect plan, float4 u) {
-    const uint count = mediumPointCount(path);
-    float4 emission = float4(0.0, 0.0, 0.0, 0.0);
-    for (uint point = 0; point < count; ++point)
-        emission += sampleMediumLight(scene, path, wavelengths, range, stratifyMediumPoint(plan, point, count), rotateMediumLightU(u, point),
-                                      hashCombine(raySeed(frame, path, 7), point), true).emission / float(count);
-    return emission;
-}
-
-//! Lights the segment points with their own shadow rays, as the path may still shade the surface behind.
+//! The segment points: with lights, their light by their own shadow rays, as the path may still shade the surface behind; with emits, their mean
+//! emission, which a path that does not scatter in the medium adds.
 void lightMediumSegment(WavefrontFrame frame, SceneRecord scene, PathState path, Wavelengths wavelengths, MediumRange range, VolumeDirect plan, float4 u,
-                        bool scatters) {
+                        bool scatters, bool lights, bool emits) {
     const bool ends = !scatters || isLastVertex(frame, path);
     const uint count = mediumPointCount(path);
+    float4 emission = float4(0.0, 0.0, 0.0, 0.0);
     float4 contribution = float4(0.0, 0.0, 0.0, 0.0);
     for (uint point = 0; point < count; ++point) {
         const MediumLight light = sampleMediumLight(scene, path, wavelengths, range, stratifyMediumPoint(plan, point, count), rotateMediumLightU(u, point),
                                                     hashCombine(raySeed(frame, path, 7), point), ends);
-        if (all(light.contribution <= 0.0)
-            || !isFogLightVisible(frame, scene, light.position, light.direction, light.distance, hashCombine(raySeed(frame, path, 8), point)))
+        emission += light.emission / float(count);
+        if (!lights || all(light.contribution <= 0.0)
+            || !isFogLightVisible(frame, scene, light.position, light.direction, light.distance, hashCombine(raySeed(frame, path, 8), point), lightTime))
             continue;
         contribution += light.contribution / float(count)
                         * mediumTransmittance(scene, light.position, light.direction, light.distance, wavelengths, hashCombine(raySeed(frame, path, 9), point));
     }
-    if (all(contribution <= 0.0))
-        return;
-    const float3 film = filmValue(frame, wavelengths, contribution * restirEarly(frame, path.pixel), path.depth() > 0);
-    splatRadiance(frame.film, path.pixel, film);
+    const float4 early = restirEarly(frame, path.pixel);
+    //! The emission is light that the path finds, which addRadiance would add: indirect from depth 2.
+    if (emits && any(emission > 0.0))
+        splatRadiance(frame.film, path.pixel, sanitize(filmValue(frame, wavelengths, emission * early, path.depth() > 1)));
+    if (any(contribution > 0.0))
+        splatRadiance(frame.film, path.pixel, filmValue(frame, wavelengths, contribution * early, path.depth() > 0));
 }
 
-//! The fog light job of a path in the shadow origin of its slot, which is free until Shade: the end of the ray, whether the path scatters, and w 1.
-float4 mediumJob(float tEnd, bool scatters) { return float4(tEnd, scatters ? 1.0 : 0.0, 0.0, 1.0); }
+//! The tasks of a medium job, which LightMedium does after Extend so that their volume lookups do not weigh on Extend.
+static const uint mediumTaskLight = 1u;
+static const uint mediumTaskEmission = 2u;
+static const uint mediumTaskGuide = 4u;
+static const uint mediumTaskFogOpacity = 8u;
+
+//! The medium job of a path in the shadow origin of its slot, which is free until Shade: the end of the ray, whether the path scatters, the tasks, and w 1.
+float4 mediumJob(float tEnd, bool scatters, uint tasks) { return float4(tEnd, scatters ? 1.0 : 0.0, asfloat(tasks), 1.0); }
 
 //! The plan of the segment from the state of the path before Extend; its throughput is in the shadow radiance of the slot.
 VolumeDirect planMediumSegment(WavefrontFrame frame, SceneRecord scene, PathState path, MediumRange range) {
@@ -326,38 +402,40 @@ VolumeDirect planMediumSegment(WavefrontFrame frame, SceneRecord scene, PathStat
                             depthReceiver(frame, path, mediumReceiver()).byPower);
 }
 
-//! Traces the fog light of the segment that Extend left in the slot, apart from Extend so that its shadow rays do not weigh on the registers of Extend.
+//! Does the medium job that Extend left in the slot: the fog light and emission of the segment, and the fog guides of the pixel. The guides overwrite
+//! those that Extend wrote, and the guide flag reaches Shade through the stored path.
 void lightMediumPath(WavefrontFrame frame, uint parity, uint index) {
     const uint slot = activeQueue(frame.queues, parity)[index];
     const float4 job = frame.pool.shadowOrigin[slot];
     if (job.w == 0.0)
         return;
+    const uint tasks = asuint(job.z);
     PathState path = loadPath(frame.pool, slot);
-    path.throughput = frame.pool.shadowRadiance[slot];
     const SceneRecord scene = SceneRecord(frame.scene);
+    lightTime = pathTime(frame, path);
     const MediumRange range = mediumRange(scene, path.origin, path.direction, job.x);
+    if ((tasks & mediumTaskFogOpacity) != 0)
+        writeFogOpacity(frame, scene, path, slot, job.x);
+    if ((tasks & mediumTaskGuide) != 0) {
+        writeMediumGuide(frame, scene, range, path, slot, job.x);
+        frame.pool.state[slot].z = path.flags;
+    }
+    if ((tasks & (mediumTaskLight | mediumTaskEmission)) == 0)
+        return;
+    path.throughput = frame.pool.shadowRadiance[slot];
     lightMediumSegment(frame, scene, path, pathWavelengths(scene, path), range, planMediumSegment(frame, scene, path, range), bouncePattern(frame, path, 3),
-                       job.y != 0.0);
+                       job.y != 0.0, (tasks & mediumTaskLight) != 0, (tasks & mediumTaskEmission) != 0);
 }
 
 //! The light of the environment and the sun that a path tracer ray finds when it leaves the scene, which ends the path.
-void addMissLight(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, MediumRange range) {
+void addMissLight(WavefrontFrame frame, uint slot, inout PathState path, Wavelengths wavelengths, MediumRange range, MissLights lights) {
     const SceneRecord scene = SceneRecord(frame.scene);
     writeMissAovs(frame, path, slot, range);
     if (path.depth() == 0 && scene.sceneCenter.w == environmentTransparent)
         countTransparentSample(frame.film, path.pixel);
-    float3 environmentSeen = path.depth() == 0 ? backgroundRadiance(scene, path.direction) : environmentRadiance(scene, path.direction);
-    if (path.depth() > 0 && isHiddenFrom(hiddenRays(scene, environmentLight), lightPath))
-        environmentSeen = float3(0.0, 0.0, 0.0);
-    float4 background = wavelengths.upsample(environmentSeen)
-                        * misWeight(path, lightPdf(scene, path.lightSet(), environmentLight, path.origin, path.lightReceiver(),
-                                                   path.direction, floatMax, 1.0));
-    uint directional;
-    const float3 sun = directionalRadiance(scene, path.lightSet(), path.direction, directional);
-    if (directional != invalidIndex && path.depth() > 0 && !isHiddenFrom(hiddenRays(scene, directional), lightPath))
-        background += wavelengths.upsample(sun)
-                      * misWeight(path, lightPdf(scene, path.lightSet(), directional, path.origin, path.lightReceiver(),
-                                                 path.direction, floatMax, 1.0));
+    float4 background = wavelengths.upsample(lights.environment.xyz) * misWeight(path, lights.environment.w);
+    if (lights.directional != invalidIndex)
+        background += wavelengths.upsample(lights.sun.xyz) * misWeight(path, lights.sun.w);
     addRadiance(frame, path, wavelengths, path.throughput * background);
     if (path.hasFlag(pathFlagCacheUpdate)) {
         applyRadianceCachePending(frame.cache, slot);
@@ -391,6 +469,8 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
     filter.direction = path.direction;
     filter.rayType = graphRayType(path.depth() == 0, false, lightPath);
     filter.seed = raySeed(frame, path, opacitySalt(frame.pool, slot));
+    filter.time = pathTime(frame, path);
+    lightTime = filter.time;
     filter.t = floatMax;
     filter.opacity = 1.0;
     RayHit meshHit = (RayHit)0;
@@ -400,7 +480,7 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
         const uint2 pixel = uint2(path.pixel % frame.film.width, path.pixel / frame.film.width);
         coverage = loadRasterHit(frame.raster, scene, pixel, path.origin, path.direction, meshHit);
     }
-    const bool found = coverage == RasterCoverage.NeedsTrace ? traceRayInline(scene.tlas, meshRayFlags, rayInstanceMask(lightPath, path.depth() == 0), ray, filter, meshHit)
+    const bool found = coverage == RasterCoverage.NeedsTrace ? traceGeometry(scene.tlas, meshRayFlags, rayInstanceMask(lightPath, path.depth() == 0), ray, filter.time, filter, meshHit)
                                                              : coverage == RasterCoverage.Mesh;
     //! Gaussians trace after the surfaces, bounded by them, with back faces culled so each proxy is tested once, where the ray enters it. A proxy
     //! encloses its peak, so the second pass up to the bound of the first tests every proxy with a nearer peak; the hash of the seed accepts the same
@@ -445,28 +525,38 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
 
     if (path.depth() == 1)
         E.hitDistance(frame, path, hit.t);
-    E.rayLights(frame, slot, path, lightPath, wavelengths, hit.t);
+    const MissLights missLights = E.rayLights(frame, slot, path, lightPath, wavelengths, hit.t, hit.kind == hitKindMiss);
 
     const MediumRange range = hasVolumes && scene.counts.w != 0 ? mediumRange(scene, path.origin, path.direction, hit.t) : (MediumRange)0;
+    uint mediumTasks = 0;
     //! An alpha-tested hit may be clear, so Shade writes the fog opacity of the pixel once it knows; a ray that ends in the medium before it keeps that of
-    //! an earlier frame.
-    if (E.film() && !path.hasFlag(pathFlagAlphaCandidate))
-        writeFogOpacity(frame, scene, path, slot, hit.t);
-    if (hasVolumes && hasMedium(range)) {
-        writeMediumGuide(frame, scene, range, path, slot, hit.t);
+    //! an earlier frame. Without volumes the fog opacity is zero.
+    if (E.film() && !path.hasFlag(pathFlagAlphaCandidate) && writesPrimaryGuides(frame.film, path)) {
+        if (hasVolumes && scene.counts.w != 0)
+            mediumTasks |= mediumTaskFogOpacity;
+        else
+            writeFogOpacity(frame, scene, path, slot, hit.t);
+    }
+    const bool inMedium = hasVolumes && hasMedium(range);
+    const bool final = path.hasFlag(pathFlagFinalRay);
+    const bool below = ((path.flags & pathVolumeMask) >> pathVolumeShift) < (frame.settings.x >> 8);
+    const bool scatters = !final && (below || frame.bounces.w != 0);
+    if (inMedium) {
+        if (writesPrimaryGuides(frame.film, path))
+            mediumTasks |= mediumTaskGuide;
+        //! As Cycles, a final ray still gathers the emission of the media it crosses, which light sampling cannot reach.
+        if (!scatters)
+            mediumTasks |= mediumTaskEmission;
+        if (!final)
+            mediumTasks |= mediumTaskLight;
+    }
+    if (hasVolumes && mediumTasks != 0) {
+        frame.pool.shadowOrigin[slot] = mediumJob(hit.t, scatters, mediumTasks);
+        frame.pool.shadowRadiance[slot] = path.throughput;
+    }
+    if (inMedium) {
         //! The segment of the light tree, as planVolumeDirect sets it; LightMedium plans the light of the segment points itself.
         const float2 segment = range.volume < scene.counts.w && range.tEnd > range.tStart ? float2(range.tStart, range.tEnd) : float2(0.0, 0.0);
-        const bool final = path.hasFlag(pathFlagFinalRay);
-        const bool below = ((path.flags & pathVolumeMask) >> pathVolumeShift) < (frame.settings.x >> 8);
-        const bool scatters = !final && (below || frame.bounces.w != 0);
-        if (!final) {
-            if (!scatters) {
-                const VolumeDirect plan = planMediumSegment(frame, scene, path, range);
-                addRadiance(frame, path, wavelengths, mediumSegmentEmission(frame, scene, path, wavelengths, range, plan, bouncePattern(frame, path, 3)));
-            }
-            frame.pool.shadowOrigin[slot] = mediumJob(hit.t, scatters);
-            frame.pool.shadowRadiance[slot] = path.throughput;
-        }
         float4 absorbed;
         const float before = spectralMean(path.throughput, wavelengths);
         const MediumEvent event =
@@ -499,7 +589,7 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
     }
 
     if (hit.kind == hitKindMiss) {
-        E.miss(frame, slot, path, lightPath, wavelengths, range);
+        E.miss(frame, slot, path, wavelengths, range, missLights);
         storePath(frame.pool, slot, path);
         frame.pool.pathBin[slot] = invalidIndex;
         pushFree(frame, slot);

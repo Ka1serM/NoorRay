@@ -30,27 +30,27 @@ struct SceneState {
     std::uint32_t activeCamera = 0;
 };
 
-template <auto member>
+template <auto Member>
 struct MemberOf;
 
-template <class Object, class Value, Value Object::* member>
-struct MemberOf<member> {
+template <class Object, class Value, Value Object::* Member>
+struct MemberOf<Member> {
     using ObjectType = Object;
     using ValueType = Value;
 };
 
-template <auto member>
+template <auto Member>
 constexpr auto field(const std::string_view name) {
-    using Object = typename MemberOf<member>::ObjectType;
-    using Value = typename MemberOf<member>::ValueType;
+    using Object = typename MemberOf<Member>::ObjectType;
+    using Value = typename MemberOf<Member>::ValueType;
     if constexpr (std::is_same_v<Value, float>)
-        return AnimatedProperty<Object>{name, 1, Interpolation::Linear, [](Object& object, const float* values) { object.*member = values[0]; }};
+        return AnimatedProperty<Object>{name, 1, Interpolation::Linear, [](Object& object, const float* values) { object.*Member = values[0]; }};
     else if constexpr (std::is_same_v<Value, Core::float3>)
         return AnimatedProperty<Object>{name, 3, Interpolation::Linear,
-                                        [](Object& object, const float* values) { object.*member = Core::float3{values[0], values[1], values[2]}; }};
+                                        [](Object& object, const float* values) { object.*Member = Core::float3{values[0], values[1], values[2]}; }};
     else
         return AnimatedProperty<Object>{name, 12, Interpolation::Linear,
-                                        [](Object& object, const float* values) { std::copy_n(values, 12, &(object.*member).rows[0][0]); }};
+                                        [](Object& object, const float* values) { std::copy_n(values, 12, &(object.*Member).rows[0][0]); }};
 }
 
 constexpr std::array sceneProperties{
@@ -137,8 +137,8 @@ struct PropertyInfo {
     ChannelValues values = ChannelValues::Fixed;
 };
 
-template <class Object, std::size_t count>
-std::optional<PropertyInfo> find(const std::array<AnimatedProperty<Object>, count>& properties, const std::string_view name) {
+template <class Object, std::size_t Count>
+std::optional<PropertyInfo> find(const std::array<AnimatedProperty<Object>, Count>& properties, const std::string_view name) {
     const auto found = std::ranges::find(properties, name, &AnimatedProperty<Object>::name);
     if (found == properties.end())
         return std::nullopt;
@@ -320,9 +320,9 @@ std::expected<void, Core::Error> changeInstance(Scene::Scene& scene, const Scene
     if (current.material != changed.material)
         scene.setInstanceMaterial(handle, changed.material);
     scene.setInstanceLightLinking(handle, changed.lightSet, changed.lightMask);
-    if (current.color != changed.color || current.passIndex != changed.passIndex || current.random != changed.random
-        || current.attributes != changed.attributes)
-        scene.setInstanceInfo(handle, changed.color, changed.passIndex, changed.random, std::move(changed.attributes));
+    if (current.color != changed.color || current.passIndex != changed.passIndex || current.random != changed.random || current.attributes != changed.attributes
+        || current.terminatorOffset != changed.terminatorOffset)
+        scene.setInstanceInfo(handle, changed.color, changed.passIndex, changed.random, std::move(changed.attributes), changed.terminatorOffset);
     return {};
 }
 

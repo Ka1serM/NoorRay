@@ -50,6 +50,8 @@ struct MaterialTexture {
     UvTransform transform;
     //! The texels hold colours scaled by alpha, which a lookup divides by alpha after the filter.
     bool associated = false;
+    //! Lookups filter over the mipmaps by their footprint; without, they read the full-resolution image as Cycles does, which keeps UV islands apart.
+    bool mipmaps = true;
 
     bool operator==(const MaterialTexture&) const = default;
 };

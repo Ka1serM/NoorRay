@@ -103,7 +103,7 @@ struct FilmHooks {
 class WavefrontPathTracer {
 public:
     //! The pipelines may be shared with other path tracers on the device, so each kernel compiles once. The film opens at the first resize.
-    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<PipelineCache> pipelines);
+    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, const std::shared_ptr<PipelineCache>& pipelines);
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     //! A change of the camera or the lighting also drops the ReSTIR history: the temporal pass reuses the reservoir of the same pixel without reprojection.
     void restartAccumulation() {
@@ -138,6 +138,12 @@ public:
     Reuse getCompilingReuse() const { return compilingReuse; }
     //! A frame in the background leaves ReSTIR PT off until its kernels are compiled; true when ReSTIR PT turns on, so accumulation restarts.
     [[nodiscard]] std::expected<bool, Core::Error> prepare(const Gpu::GpuScene& scene, const WavefrontSettings& settings);
+    //! The kernels of the next frame and the material kernels that are compiled; call it after prepare.
+    [[nodiscard]] std::expected<CompileProgress, Core::Error> countCompiled();
+    //! The kernels of the next frame and the material kernels that are compiled, at the last prepare.
+    CompileProgress getCompileProgress() const { return progress; }
+    //! Starts the kernels of a frame of the content with the graph codes staged in the pipeline cache; true once they are all compiled.
+    [[nodiscard]] std::expected<bool, Core::Error> isNextReady(const Gpu::SceneContent& content, const WavefrontSettings& settings);
 
 private:
     struct Capacity {
@@ -220,9 +226,14 @@ private:
     Capacity capacity;
     std::uint32_t frameIndex = 0;
     std::uint32_t accumulatedFrames = 0;
+    //! The frame the random numbers follow: an accumulation counts its own frames, repeating noise like Cycles without Animated Seed.
+    std::uint32_t samplingFrame(const WavefrontSettings& settings) const { return settings.accumulate ? accumulatedFrames : frameIndex; }
     NoorRHI::float3 cameraPosition;
     GpuProfiler* profiler = nullptr;
     Reuse compilingReuse = Reuse::Off;
+    //! The kernels that the next frame runs, from the last prefetch.
+    std::vector<const NoorRHI::Shader*> firstKernels;
+    CompileProgress progress;
     //! The next frame runs ReSTIR PT: its kernels are compiled, or the frame waits for them.
     bool restirActive = false;
     //! The pixels that took samples in this frame and in the frame before, by the parity of the frame index.

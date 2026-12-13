@@ -37,6 +37,15 @@ bool showsFrontOnly(const Scene::Scene& scene, const TextureTable& textures, con
 //! The GPU records of the scene materials in dense order, then a default material for empty slots at getCount(), and the texture records of their set slots.
 class MaterialTable {
 public:
+    //! The graph codes and the flag union that update will give for the scene, so that their kernels can compile before it.
+    struct Prediction {
+        std::vector<std::shared_ptr<const Materials::GraphCode>> codes;
+        std::vector<std::shared_ptr<const Materials::GraphCode>> alphaCodes;
+        std::uint32_t flags = 0;
+    };
+
+    //! Uploads nothing; update takes the graph codes it wrote.
+    [[nodiscard]] std::expected<Prediction, Core::Error> predict(const Scene::Scene& scene, const TextureTable& textures);
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures);
 
     NoorRHI::Ptr<Shaders::MaterialRecord> getRecords() const { return records.getPtr(); }
@@ -57,7 +66,7 @@ private:
     };
 
     [[nodiscard]] static std::expected<void, Core::Error> updateGraphCode(std::vector<std::shared_ptr<const Materials::Graph>> graphs, std::string_view name,
-                                                                          GraphCodes& codes);
+                                                                          GraphCodes& codes, const GraphCodes& predicted);
 
     std::vector<MaterialInfo> infos;
     std::uint32_t flagUnion = 0;
@@ -66,6 +75,8 @@ private:
     NoorRHI::Buffer<NoorRHI::float4> graphParameters;
     GraphCodes graphCodes;
     GraphCodes alphaGraphCodes;
+    GraphCodes predictedGraphCodes;
+    GraphCodes predictedAlphaGraphCodes;
 };
 
 }

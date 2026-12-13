@@ -37,31 +37,32 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         WriteImage
         StillMean
         PackImage
-        Extend:hasGaussians,hasVolumes,hasAlphaTest
-        LightMedium:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
-        Shadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
+        Extend:hasGaussians,hasVolumes,hasAlphaTest,staticGeometry
+        LightMedium:hasGaussians,hasVolumes,hasAlphaTest,litGaussians,staticGeometry
+        Shadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians,staticGeometry
         ShadeMedium:hasGaussians,hasVolumes,litGaussians
         ShadeSurface:hasDispersion,hasAlphaTest,hasSubsurface
         RestirBegin
         RestirResolve
-        RestirExtend:hasGaussians,hasVolumes,hasAlphaTest
+        RestirExtend:hasGaussians,hasVolumes,hasAlphaTest,staticGeometry
         RestirShadeSurface:hasAlphaTest,hasSubsurface
         RestirDirectLight:hasSubsurface
-        RestirShadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians
+        RestirShadow:hasGaussians,hasVolumes,hasAlphaTest,litGaussians,staticGeometry
         RestirShiftConnect:hasVolumes
-        RestirShiftShadow:hasGaussians,hasAlphaTest,litGaussians
+        RestirShiftShadow:hasGaussians,hasAlphaTest,litGaussians,staticGeometry
         RestirShiftReconnect
         RestirShiftFinish
         RestirSpatial
         RestirTemporal
         DirectLight:hasDispersion,hasSubsurface
-        ShadeSubsurface:hasAlphaTest
+        ShadeSubsurface:hasAlphaTest,staticGeometry
         ShadeRaster:hasAlphaTest
         EvaluateMaterials
         EvaluateFixedMaterials
         AlphaGraph
         VisibilityVertex
         VisibilityFragment
+        SolidPreview
         ResetSplats
         ProjectSplats
         PrepareSplatSort
@@ -80,6 +81,8 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         DisplaceScatter
         BakeGraph
         AverageLightBake
+        EnvironmentCells
+        EnvironmentPyramid
         EncodeBc7
         PrepareTexels
         BuildBricks

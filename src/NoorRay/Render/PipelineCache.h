@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -17,6 +18,13 @@
 
 namespace NoorRay::Render {
 
+//! The kernels of a frame that are compiled, of all of them.
+struct CompileProgress {
+    std::uint32_t ready = 0;
+    std::uint32_t total = 0;
+    bool isDone() const { return ready == total; }
+};
+
 //! Compiles each compute kernel once, the material kernel once per material graph, and each kernel that runs graphs once per volume graph and alpha graphs.
 class PipelineCache {
 public:
@@ -24,13 +32,20 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> setGraphCodes(NoorRHI::Device& device, std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
                                                                  std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes);
     //! The density graph that the medium kernels run from now on, or null when no volume has one.
-    void setVolumeGraphCode(std::shared_ptr<const Materials::GraphCode> code);
+    void setVolumeGraphCode(const std::shared_ptr<const Materials::GraphCode>& code);
+    //! The graph codes of the next state of the scene, whose kernels compile in the background beside the current ones; isReady with next checks them.
+    [[nodiscard]] std::expected<void, Core::Error> stageGraphCodes(NoorRHI::Device& device, std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
+                                                                   std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes,
+                                                                   const std::shared_ptr<const Materials::GraphCode>& volume);
+    void clearStaged() { staged.reset(); }
     //! The material kernel of a material program: 0 for the materials without a graph, else 1 + the graph index; it waits for a graph still compiling.
     [[nodiscard]] std::expected<const NoorRHI::ComputePipeline*, Core::Error> getMaterial(NoorRHI::Device& device, std::uint32_t program);
     //! The pipeline of a compute shader, compiled on first use.
     [[nodiscard]] std::expected<const NoorRHI::ComputePipeline*, Core::Error> get(NoorRHI::Device& device, const NoorRHI::Shader& shader);
-    //! Starts the compilation in the background on the first call; true once the kernel is compiled.
-    [[nodiscard]] std::expected<bool, Core::Error> isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader);
+    //! Starts the compilation in the background on the first call; true once the kernel is compiled. next takes the staged graph codes.
+    [[nodiscard]] std::expected<bool, Core::Error> isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader, bool next = false);
+    //! Adds the material kernels of all graphs to the progress.
+    void countMaterials(NoorRHI::Device& device, CompileProgress& progress, bool next = false);
 
 private:
     void markReady(NoorRHI::Device& device, bool& ready, std::chrono::steady_clock::time_point start, std::string_view what);
@@ -77,10 +92,24 @@ private:
         std::uint64_t alphaKey = 0;
     };
 
-    [[nodiscard]] std::expected<Compute*, Core::Error> openCompute(NoorRHI::Device& device, const NoorRHI::Shader& shader, bool async);
+    //! The graph codes of the current or of the staged state.
+    struct Graphs {
+        std::vector<std::shared_ptr<const Materials::GraphCode>> codes;
+        std::vector<std::shared_ptr<const Materials::GraphCode>> alphaCodes;
+        std::shared_ptr<const Materials::GraphCode> volume;
+        std::uint64_t key = 0;
+        std::uint64_t alphaKey = 0;
+    };
+
+    [[nodiscard]] std::expected<Compute*, Core::Error> openCompute(NoorRHI::Device& device, const NoorRHI::Shader& shader, bool async, bool next);
     [[nodiscard]] std::expected<GraphCalls, Core::Error> getGraphCalls(const NoorRHI::Shader& shader);
-    [[nodiscard]] std::expected<Compute*, Core::Error> openGraphs(NoorRHI::Device& device, const NoorRHI::Shader& shader, GraphCalls calls, bool async);
-    [[nodiscard]] std::expected<void, Core::Error> openAlphaDonors();
+    [[nodiscard]] std::expected<Compute*, Core::Error> openGraphs(NoorRHI::Device& device, const NoorRHI::Shader& shader, GraphCalls calls, bool async,
+                                                                  const Graphs& graphs);
+    [[nodiscard]] std::expected<void, Core::Error> openAlphaDonors(std::span<const std::shared_ptr<const Materials::GraphCode>> codes);
+    static GraphSet makeSet(std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
+                            std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes);
+    //! Keeps the volume graph among the recent ones and drops the medium kernels of the oldest that is neither current nor staged.
+    void keepVolumeCode(std::uint64_t key);
     //! Splices the material kernels of the new graphs on all cores: each splice parses the whole kernel.
     [[nodiscard]] std::expected<void, Core::Error> spliceMaterials(std::span<const std::shared_ptr<const Materials::GraphCode>> codes);
     [[nodiscard]] std::expected<Material*, Core::Error> openMaterial(NoorRHI::Device& device, const Materials::GraphCode& code);
@@ -90,16 +119,16 @@ private:
     std::unordered_map<const NoorRHI::Shader*, GraphCalls> graphCallers;
     //! The kernels that run graphs, by their shader, volume graph and alpha graphs.
     std::unordered_map<std::uint64_t, std::unique_ptr<Compute>> graphKernels;
-    std::shared_ptr<const Materials::GraphCode> volumeCode;
     Materials::GraphCode emptyVolumeCode;
     //! The volume graphs that have medium kernels, the current one last.
     std::vector<std::uint64_t> recentVolumeCodes;
     std::unordered_map<std::uint64_t, std::unique_ptr<Material>> materials;
-    std::vector<std::shared_ptr<const Materials::GraphCode>> graphCodes;
-    std::vector<std::shared_ptr<const Materials::GraphCode>> alphaGraphCodes;
+    //! The graph codes of the frames that render; key is zero before the first.
+    Graphs current;
+    std::optional<Graphs> staged;
     //! The donors of the alpha graphs by their code key.
     std::unordered_map<std::uint64_t, std::unique_ptr<AlphaDonor>> alphaDonors;
-    //! The graph sets that have material kernels, the current one last.
+    //! The graph sets that have material kernels, the last used one last.
     std::vector<GraphSet> recentSets;
 };
 

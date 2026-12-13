@@ -183,64 +183,51 @@ void chooseRayLight(WavefrontFrame frame, PathState path, uint light, float3 rad
     restir.chosen[path.pixel] = data;
 }
 
-//! The analytic lights along the ray before tMax, as lightsAlongRay, one candidate each.
-void addRayLightCandidates(WavefrontFrame frame, PathState path, uint lightPath, Wavelengths wavelengths, float tMax) {
+//! The analytic lights along the ray before tMax, as lightsAlongRay, one candidate each, and the lights of a miss for addMissCandidates.
+MissLights addRayLightCandidates(WavefrontFrame frame, PathState path, uint lightPath, Wavelengths wavelengths, float tMax, bool misses) {
     const SceneRecord scene = SceneRecord(frame.scene);
-    const bool camera = path.depth() == 0;
-    if (camera && (sceneFlags(scene) & sceneFlagCameraLights) == 0)
-        return;
+    MissLights lights = emptyMissLights();
     const float4 early = frame.restir.early[path.pixel];
     float start = 0.0;
-    for (uint step = 0; step < 4; ++step) {
-        const LightHit hit = intersectLights(scene, path.lightSet(), path.origin + path.direction * start, path.direction, tMax - start, camera);
-        if (hit.light == invalidIndex)
-            break;
-        const float distance = start + hit.distance;
-        start = distance * (1.0 + 1e-5) + 1e-5;
-        if (camera ? (scene.lights[hit.light].linking.z & lightFlagCamera) == 0 : isHiddenFrom(hiddenRays(scene, hit.light), lightPath))
+    for (uint step = 0; step < rayLightEnd;) {
+        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, step, start);
+        if (!found.visible)
             continue;
-        const float pdf =
-            lightPdf(scene, path.lightSet(), hit.light, path.origin, path.lightReceiver(), path.direction, distance, hit.emitterCosine);
-        const float weight = misWeight(path, pdf);
-        const float4 weighted = path.throughput * wavelengths.upsample(hit.radiance) * weight;
-        if (addCandidate(frame, path.pixel, path.depth() * restirEventStride + restirEventRayLight + step, wavelengths.toFilm(early * weighted), path.depth() + 1))
-            chooseRayLight(frame, path, hit.light, hit.radiance, pdf, distance, hit.emitterCosine, false, wavelengths.toFilm(weighted));
+        if (found.step >= rayLightSteps) {
+            keepMissLight(lights, found);
+            continue;
+        }
+        const float4 weighted = path.throughput * wavelengths.upsample(found.radiance) * misWeight(path, found.pdf);
+        if (addCandidate(frame, path.pixel, path.depth() * restirEventStride + restirEventRayLight + found.step, wavelengths.toFilm(early * weighted),
+                         path.depth() + 1))
+            chooseRayLight(frame, path, found.light, found.radiance, found.pdf, found.distance, found.emitterCosine, false, wavelengths.toFilm(weighted));
     }
+    return lights;
+}
+
+//! One light of a miss as candidate, with the throughput that the media leave; returns its weighted radiance.
+float4 addMissCandidate(WavefrontFrame frame, PathState path, Wavelengths wavelengths, uint light, float4 lit, uint kind) {
+    const float weight = misWeight(path, lit.w);
+    const float4 weighted = path.throughput * wavelengths.upsample(lit.xyz) * weight;
+    if (addCandidate(frame, path.pixel, path.depth() * restirEventStride + kind, wavelengths.toFilm(frame.restir.early[path.pixel] * weighted),
+                     path.depth() + 1))
+        chooseRayLight(frame, path, light, lit.xyz, lit.w, floatMax, 1.0, true, wavelengths.toFilm(weighted));
+    return wavelengths.upsample(lit.xyz) * weight;
 }
 
 //! The environment and the sun that a ray leaving the scene sees, as addMissLight, one candidate each.
-void addMissCandidates(WavefrontFrame frame, uint slot, PathState path, uint lightPath, Wavelengths wavelengths, MediumRange range) {
+void addMissCandidates(WavefrontFrame frame, uint slot, PathState path, Wavelengths wavelengths, MediumRange range, MissLights lights) {
     const SceneRecord scene = SceneRecord(frame.scene);
     writeMissAovs(frame, path, slot, range);
     if (path.depth() == 0 && scene.sceneCenter.w == environmentTransparent)
         countTransparentSample(frame.film, path.pixel);
     if (path.depth() == 0)
         frame.restir.primaries[path.pixel] = float4(0.0, -1.0, spectralMean(path.throughput, wavelengths), asfloat(packOctahedral(-path.direction)));
-    const float4 early = frame.restir.early[path.pixel];
-    const uint event = path.depth() * restirEventStride;
-    float3 environmentSeen = path.depth() == 0 ? backgroundRadiance(scene, path.direction) : environmentRadiance(scene, path.direction);
-    if (path.depth() > 0 && isHiddenFrom(hiddenRays(scene, environmentLight), lightPath))
-        environmentSeen = float3(0.0, 0.0, 0.0);
-    const LightReceiver receiver = path.lightReceiver();
     float4 background = float4(0.0, 0.0, 0.0, 0.0);
-    if (any(environmentSeen > 0.0)) {
-        const float pdf = lightPdf(scene, path.lightSet(), environmentLight, path.origin, receiver, path.direction, floatMax, 1.0);
-        const float weight = misWeight(path, pdf);
-        background += wavelengths.upsample(environmentSeen) * weight;
-        const float4 weighted = path.throughput * wavelengths.upsample(environmentSeen) * weight;
-        if (addCandidate(frame, path.pixel, event + restirEventEnvironment, wavelengths.toFilm(early * weighted), path.depth() + 1))
-            chooseRayLight(frame, path, environmentLight, environmentSeen, pdf, floatMax, 1.0, true, wavelengths.toFilm(weighted));
-    }
-    uint directional;
-    const float3 sun = directionalRadiance(scene, path.lightSet(), path.direction, directional);
-    if (directional != invalidIndex && path.depth() > 0 && !isHiddenFrom(hiddenRays(scene, directional), lightPath)) {
-        const float pdf = lightPdf(scene, path.lightSet(), directional, path.origin, receiver, path.direction, floatMax, 1.0);
-        const float weight = misWeight(path, pdf);
-        background += wavelengths.upsample(sun) * weight;
-        const float4 weighted = path.throughput * wavelengths.upsample(sun) * weight;
-        if (addCandidate(frame, path.pixel, event + restirEventSun, wavelengths.toFilm(early * weighted), path.depth() + 1))
-            chooseRayLight(frame, path, directional, sun, pdf, floatMax, 1.0, true, wavelengths.toFilm(weighted));
-    }
+    if (any(lights.environment.xyz > 0.0))
+        background += addMissCandidate(frame, path, wavelengths, environmentLight, lights.environment, restirEventEnvironment);
+    if (lights.directional != invalidIndex)
+        background += addMissCandidate(frame, path, wavelengths, lights.directional, lights.sun, restirEventSun);
     if (path.hasFlag(pathFlagCacheUpdate)) {
         applyRadianceCachePending(frame.cache, slot);
         updateRadianceCacheEnd(frame.cache, wavelengths, slot, background);
@@ -391,15 +378,15 @@ void crossRestirMedium(WavefrontFrame frame, PathState path, MediumRange range, 
 struct RestirEvents : IPathEvents {
     static bool film() { return true; }
     static Wavelengths wavelengths(SceneRecord scene, PathState path) { return pathWavelengths(scene, path); }
-    static void rayLights(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, float tMax) {
-        addRayLightCandidates(frame, path, lightPath, wavelengths, tMax);
+    static MissLights rayLights(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, float tMax, bool misses) {
+        return addRayLightCandidates(frame, path, lightPath, wavelengths, tMax, misses);
     }
     static void hitDistance(WavefrontFrame frame, PathState path, float t) { splitHitDistance(frame.film, path, t); }
     static void crossMedium(WavefrontFrame frame, PathState path, MediumRange range, float tEnd, Wavelengths wavelengths, bool scatters, float kept) {
         crossRestirMedium(frame, path, range, tEnd, wavelengths, scatters, kept);
     }
-    static void miss(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, MediumRange range) {
-        addMissCandidates(frame, slot, path, lightPath, wavelengths, range);
+    static void miss(WavefrontFrame frame, uint slot, inout PathState path, Wavelengths wavelengths, MediumRange range, MissLights lights) {
+        addMissCandidates(frame, slot, path, wavelengths, range, lights);
     }
     static void end(WavefrontFrame frame, PathState path) { finishPath(frame.film, path); }
     static void holdout(WavefrontFrame frame, uint slot, PathState path, float3 view, float distance, uint instance) {
@@ -433,10 +420,10 @@ struct RestirEvents : IPathEvents {
             recordView<uint>(frame.restir.paths)[(path.pixel * restirRows + restirRowMeta) * 4u + 1u] = packOctahedral(sample.direction);
         scatterFilmPath(frame, parity, slot, path, surface, bsdf, wavelengths, sample, diffuseFraction, cone, roulette, updates);
     }
-    static void queueShadow(WavefrontFrame frame, uint parity, uint slot, PathState path, LightSample light, float3 position, float4 u, BsdfValue value,
-                            float diffuseFraction, float4 local, float4 contribution, bool evaluated) {
+    static void queueShadow(WavefrontFrame frame, uint parity, uint slot, PathState path, LightSample light, float3 position, float3 origin, float4 u,
+                            BsdfValue value, float diffuseFraction, float4 local, float4 contribution, bool evaluated) {
         queueRestirLight(frame, path, light, position, contribution, evaluated);
-        writeShadowRay(frame, parity, slot, SceneRecord(frame.scene), path, light, position, diffuseFraction, contribution, evaluated);
+        writeShadowRay(frame, parity, slot, SceneRecord(frame.scene), path, light, position, origin, diffuseFraction, contribution, evaluated);
     }
     //! The light sample of a scatter in a medium goes to the film.
     static void arrive(WavefrontFrame frame, uint slot, PathState path, float4 origin, float3 direction) {

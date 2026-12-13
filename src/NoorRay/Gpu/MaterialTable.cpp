@@ -68,7 +68,7 @@ Materials::GraphRange getTextureRange(const Scene::Scene& scene, const TextureTa
     const Scene::Texture* texture = scene.find(binding.texture);
     if (!texture || !isNormalized(texture->format))
         return {};
-    const float alpha = textures.isOpaque(binding.texture) && binding.wrap != Scene::TextureWrap::Clip ? 1.0f : 0.0f;
+    const float alpha = textures.willBeOpaque(binding.texture, *texture) && binding.wrap != Scene::TextureWrap::Clip ? 1.0f : 0.0f;
     return {{0.0f, 0.0f, 0.0f, alpha}, {1.0f, 1.0f, 1.0f, 1.0f}};
 }
 
@@ -100,6 +100,32 @@ std::uint32_t getGraphFlags(const Scene::Material& material, const std::span<con
     return flags;
 }
 
+//! The index of a graph among the graphs, which takes it when no graph has its program.
+std::uint32_t placeGraph(std::vector<std::shared_ptr<const Materials::Graph>>& graphs, const std::shared_ptr<const Materials::Graph>& graph) {
+    const auto found = std::ranges::find_if(graphs, [&](const auto& other) { return other == graph || other->hasSameProgram(*graph); });
+    if (found != graphs.end())
+        return static_cast<std::uint32_t>(found - graphs.begin());
+    graphs.push_back(graph);
+    return static_cast<std::uint32_t>(graphs.size() - 1);
+}
+
+//! The index of the transparency slice of a graph among the alpha graphs, shared by the materials whose slices are one program.
+std::expected<std::uint32_t, Core::Error> placeAlphaGraph(std::vector<std::shared_ptr<const Materials::Graph>>& alphaGraphs, const Materials::Graph& graph) {
+    std::expected<Materials::Graph, Core::Error> slice = Materials::makeTransparencyGraph(graph);
+    if (!slice)
+        return std::unexpected(std::move(slice.error()));
+    const auto found = std::ranges::find_if(alphaGraphs, [&](const auto& other) { return other->hasSameProgram(*slice); });
+    if (found != alphaGraphs.end())
+        return static_cast<std::uint32_t>(found - alphaGraphs.begin());
+    alphaGraphs.push_back(std::make_shared<const Materials::Graph>(std::move(*slice)));
+    return static_cast<std::uint32_t>(alphaGraphs.size() - 1);
+}
+
+//! True when the parameters and textures of a graph material fit its graph; update fails on a material that does not.
+bool fitsGraph(const Scene::Material& material) {
+    return material.graphParameters.size() == material.graph->getParameterSlots() && material.graphTextures.size() == material.graph->getTextureCount();
+}
+
 //! The faces of the triangle lights of a material that light sampling skips, as the light flags of a triangle that keeps the winding of the mesh.
 std::uint32_t skippedFaces(const Scene::EmissionSampling sampling) {
     if (sampling == Scene::EmissionSampling::Front)
@@ -126,7 +152,9 @@ Shaders::MaterialTextureRecord makeTextureRecord(const Scene::MaterialTexture& t
         .sampler = textures.getSampler(texture.wrap, texture.filter).value,
         .uvSet = texture.uvSet,
         .channel = texture.channel | (texture.associated ? Shaders::textureChannelAssociated : 0u)
-                   | (textures.isSrgb(texture.texture) ? Shaders::textureChannelSrgb : 0u) | textures.getChannelFill(texture.texture),
+                   | (textures.isSrgb(texture.texture) ? Shaders::textureChannelSrgb : 0u) | textures.getChannelFill(texture.texture)
+                   | (texture.mipmaps ? 0u : Shaders::textureChannelNoMipmaps)
+                   | (texture.filter == Scene::TextureFilter::Cubic ? Shaders::textureChannelCubic : 0u),
         .row0 = widen(texture.transform.row0, 0.0f),
         .row1 = widen(texture.transform.row1, 0.0f),
     };
@@ -149,13 +177,17 @@ bool showsFrontOnly(const Scene::Scene& scene, const TextureTable& textures, con
 }
 
 std::expected<void, Core::Error> MaterialTable::updateGraphCode(std::vector<std::shared_ptr<const Materials::Graph>> graphs, const std::string_view name,
-                                                                GraphCodes& codes) {
+                                                                GraphCodes& codes, const GraphCodes& predicted) {
     std::vector<std::shared_ptr<const Materials::GraphCode>> written;
     written.reserve(graphs.size());
     for (const std::shared_ptr<const Materials::Graph>& graph : graphs) {
         const auto same = [&](const auto& other) { return other == graph || other->hasSameProgram(*graph); };
         if (const auto found = std::ranges::find_if(codes.graphs, same); found != codes.graphs.end()) {
             written.push_back(codes.codes[static_cast<std::size_t>(found - codes.graphs.begin())]);
+            continue;
+        }
+        if (const auto found = std::ranges::find_if(predicted.graphs, same); found != predicted.graphs.end()) {
+            written.push_back(predicted.codes[static_cast<std::size_t>(found - predicted.graphs.begin())]);
             continue;
         }
         std::expected<Materials::GraphCode, Core::Error> code = Materials::writeGraphCode(*graph, name);
@@ -166,6 +198,41 @@ std::expected<void, Core::Error> MaterialTable::updateGraphCode(std::vector<std:
     codes.codes = std::move(written);
     codes.graphs = std::move(graphs);
     return {};
+}
+
+std::expected<MaterialTable::Prediction, Core::Error> MaterialTable::predict(const Scene::Scene& scene, const TextureTable& textures) {
+    std::vector<std::shared_ptr<const Materials::Graph>> graphs;
+    std::vector<std::shared_ptr<const Materials::Graph>> alphaGraphs;
+    std::vector<Materials::GraphRange> textureRanges;
+    Prediction prediction;
+    for (const Scene::Material& material : scene.getMaterials().getValues()) {
+        if (!material.graph) {
+            prediction.flags |= getMaterialFlags(material);
+            continue;
+        }
+        if (!fitsGraph(material))
+            continue;
+        const std::uint32_t index = placeGraph(graphs, material.graph);
+        textureRanges.clear();
+        for (const Scene::MaterialTexture& texture : material.graphTextures)
+            textureRanges.push_back(getTextureRange(scene, textures, texture));
+        const std::uint32_t flags = getGraphFlags(material, textureRanges);
+        prediction.flags |= flags;
+        if ((flags & Shaders::materialFlagAlphaTest) != 0)
+            if (auto placed = placeAlphaGraph(alphaGraphs, *graphs[index]); !placed)
+                return std::unexpected(std::move(placed.error()));
+    }
+    GraphCodes next = graphCodes;
+    if (auto written = updateGraphCode(std::move(graphs), Materials::graphFunctionName, next, predictedGraphCodes); !written)
+        return std::unexpected(std::move(written.error()));
+    GraphCodes nextAlpha = alphaGraphCodes;
+    if (auto written = updateGraphCode(std::move(alphaGraphs), Materials::alphaGraphFunctionName, nextAlpha, predictedAlphaGraphCodes); !written)
+        return std::unexpected(std::move(written.error()));
+    prediction.codes = next.codes;
+    prediction.alphaCodes = nextAlpha.codes;
+    predictedGraphCodes = std::move(next);
+    predictedAlphaGraphCodes = std::move(nextAlpha);
+    return prediction;
 }
 
 std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures) {
@@ -186,26 +253,26 @@ std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, 
         firstTextures.push_back(static_cast<std::uint32_t>(textureValues.size()));
         if (material.graph) {
             const Materials::Graph& graph = *material.graph;
-            if (material.graphParameters.size() != graph.getParameterSlots() || material.graphTextures.size() != graph.getTextureCount())
+            if (!fitsGraph(material))
                 return Core::fail(Core::ErrorCode::InvalidArgument,
                                   std::format("the material {} has {} parameter slots and {} textures, but its graph has {} and {}", material.name,
                                               material.graphParameters.size(), material.graphTextures.size(), graph.getParameterSlots(),
                                               graph.getTextureCount()));
-            const auto found = std::ranges::find_if(graphs, [&](const auto& other) { return other == material.graph || other->hasSameProgram(graph); });
-            const auto index = static_cast<std::uint32_t>(found - graphs.begin());
-            if (found == graphs.end())
-                graphs.push_back(material.graph);
+            const std::uint32_t index = placeGraph(graphs, material.graph);
             textureRanges.clear();
             for (const Scene::MaterialTexture& texture : material.graphTextures)
                 textureRanges.push_back(getTextureRange(scene, textures, texture));
             const std::uint32_t flags = getGraphFlags(material, textureRanges);
             Shaders::MaterialRecord record = makeRecord(material, flags);
-            const auto alphaFound = std::ranges::find(alphaGraphs, graphs[index]);
-            const auto alphaIndex = static_cast<std::uint32_t>(alphaFound - alphaGraphs.begin());
             const bool alpha = (flags & Shaders::materialFlagAlphaTest) != 0;
-            if (alpha && alphaFound == alphaGraphs.end())
-                alphaGraphs.push_back(graphs[index]);
-            record.graph = {index, static_cast<std::uint32_t>(parameterValues.size()), alpha ? alphaIndex : Shaders::invalidIndex, 0};
+            std::uint32_t alphaIndex = Shaders::invalidIndex;
+            if (alpha) {
+                std::expected<std::uint32_t, Core::Error> placed = placeAlphaGraph(alphaGraphs, *graphs[index]);
+                if (!placed)
+                    return std::unexpected(std::move(placed.error()));
+                alphaIndex = *placed;
+            }
+            record.graph = {index, static_cast<std::uint32_t>(parameterValues.size()), alphaIndex, 0};
             for (const Core::float4& value : material.graphParameters)
                 parameterValues.push_back({value.x, value.y, value.z, value.w});
             for (const Scene::MaterialTexture& texture : material.graphTextures)
@@ -237,10 +304,12 @@ std::expected<void, Core::Error> MaterialTable::update(NoorRHI::Device& device, 
                     material.emissionSampling != Scene::EmissionSampling::Disabled, skippedFaces(material.emissionSampling)};
         flagUnion |= flags;
     }
-    if (auto written = updateGraphCode(std::move(graphs), Materials::graphFunctionName, graphCodes); !written)
+    if (auto written = updateGraphCode(std::move(graphs), Materials::graphFunctionName, graphCodes, predictedGraphCodes); !written)
         return written;
-    if (auto written = updateGraphCode(std::move(alphaGraphs), Materials::alphaGraphFunctionName, alphaGraphCodes); !written)
+    if (auto written = updateGraphCode(std::move(alphaGraphs), Materials::alphaGraphFunctionName, alphaGraphCodes, predictedAlphaGraphCodes); !written)
         return written;
+    predictedGraphCodes = {};
+    predictedAlphaGraphCodes = {};
     if (auto uploaded = uploadValues<NoorRHI::float4>(device, graphParameters, parameterValues); !uploaded)
         return uploaded;
     recordValues.push_back(makeRecord(Scene::Material{}, 0));

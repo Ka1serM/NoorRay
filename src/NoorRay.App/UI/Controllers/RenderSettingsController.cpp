@@ -22,7 +22,7 @@ namespace {
 constexpr std::array<std::string_view, 2> denoiserNames{"off", "openDlssRr"};
 constexpr std::array<std::string_view, 3> reuseNames{"off", "di", "pt"};
 constexpr std::array<std::string_view, 3> gaussianShadingNames{"off", "emissive", "scattering"};
-constexpr std::array<std::string_view, 5> upscaleQualityNames{"native", "quality", "balanced", "performance", "ultraPerformance"};
+constexpr std::array<std::string_view, 4> upscaleQualityNames{"native", "quality", "performance", "ultraPerformance"};
 
 template <class Enum, std::size_t Count>
 Rml::String nameOf(const std::array<std::string_view, Count>& names, const Enum value) {

@@ -30,12 +30,14 @@ class Renderer {
 public:
     //! Without a shared cache the renderer compiles its own pipelines; renderers on one device can share one.
     [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::uint32_t width, std::uint32_t height,
-                                                        std::shared_ptr<PipelineCache> pipelines = nullptr);
+                                                        const std::shared_ptr<PipelineCache>& pipelines = nullptr);
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void setSettings(const RendererSettings& changed);
     void restartAccumulation() { restartPending = true; }
     //! A camera cut: DLSS-RR drops their history at the next frame.
     void resetHistory() { historyPending = true; }
+    //! Whether the next films continue an animation, keeping the DLSS-RR history of the last film so the denoise stays stable between frames.
+    void setFilmContinues(const bool continues) { filmContinues = continues; }
     //! Each traced frame also writes its linear display output to this storage image of display size, which another API shares; null stops it.
     void setSharedOutput(const NoorRHI::Image* image) { sharedOutput = image; }
     //! True when the last record wrote a new frame to the shared output.
@@ -44,6 +46,13 @@ public:
     void setProfiler(GpuProfiler* timing);
 
     [[nodiscard]] std::expected<void, Core::Error> record(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const Scene::Camera& camera);
+    //! Compiles the kernels of the next scene state in the background beside the current ones; true once all of them are ready.
+    [[nodiscard]] std::expected<bool, Core::Error> prepareNext(const Gpu::NextKernels& next, const Scene::Camera& camera);
+    void clearNext() { pipelines->clearStaged(); }
+    //! True when a frame waits for the kernels of the next scene state in the background instead of for the compiler.
+    bool waitsInBackground(const Scene::Camera& camera) const;
+    //! True after a traced frame, so that a later frame can show it again while new kernels compile.
+    bool hasTraced() const { return traced; }
 
     const RendererSettings& getSettings() const { return settings; }
     //! The settings of the last frame after validation.
@@ -80,10 +89,14 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> recordFilmDenoise(NoorRHI::CommandList& list);
     //! What still compiles in the background and what the frames show until it is ready; empty when nothing does.
     std::string getCompileNotice() const;
+    //! The kernels of the next traced frame that are compiled, of all of them.
+    CompileProgress getCompileProgress() const { return pathTracer.getCompileProgress(); }
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> resizeFilm(const RendererSettings& frame, bool splatsGaussians);
     [[nodiscard]] std::expected<void, Core::Error> openDisplay();
+    //! Shades the visibility buffer of the display size in grey into the shared output, as Blender's solid view, while the kernels compile.
+    [[nodiscard]] std::expected<void, Core::Error> recordSolidPreview(NoorRHI::CommandList& list, const Gpu::GpuScene& scene, const Scene::Camera& sceneCamera);
     //! Frees every image and buffer of the film size.
     void closeFilm();
     enum class DenoisePass { Prepare, Gather, Composite };
@@ -116,11 +129,15 @@ private:
     std::uint32_t stillFrames = 0;
     WavefrontPathTracer pathTracer;
     VisibilityBuffer visibility;
+    VisibilityBuffer solidVisibility;
     GaussianSplats splats;
     //! The splat image of the last traced frame goes over the film, also after accumulation completes.
     bool splatted = false;
     const NoorRHI::Image* sharedOutput = nullptr;
     bool sharedWritten = false;
+    //! The last frame traced nothing, as its kernels still compile in the background.
+    bool compilingKernels = false;
+    bool traced = false;
     ToneMap toneMap;
     Gpu::CameraBuffers camera;
     std::shared_ptr<PipelineCache> pipelines;
@@ -138,6 +155,10 @@ private:
     bool hasLastCamera = false;
     //! DLSS-RR drops its history after a resize, a settings change or a camera cut; a camera move keeps it.
     bool historyPending = true;
+    bool filmContinues = false;
+    //! True while the history of DLSS-RR holds the last denoised film alone, whose camera is filmCamera.
+    bool filmHistory = false;
+    Shaders::CameraRecord filmCamera{};
     std::chrono::steady_clock::time_point lastFrame;
     std::uint32_t frameIndex = 0;
     std::uint32_t realtimeFrames = 0;

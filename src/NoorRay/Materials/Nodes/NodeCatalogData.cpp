@@ -821,7 +821,8 @@ constexpr NodeEnumData table209[] = {{"EQUIRECTANGULAR", "Equirectangular"}, {"M
 constexpr NodeEnumData table210[] = {{"Linear", "Linear"}, {"Closest", "Closest"}, {"Cubic", "Cubic"}, {"Smart", "Smart"}};
 constexpr NodePropertyData table211[] = {{"image", "Image", NodePropertyKind::Text, 0.0f, 0, "", {}, {}, 1.0f, 0.0f, true, false},
                                          {"projection", "Projection", NodePropertyKind::Text, 0.0f, 0, "EQUIRECTANGULAR", {}, table209, 1.0f, 0.0f, true, true},
-                                         {"interpolation", "Interpolation", NodePropertyKind::Text, 0.0f, 0, "Linear", {}, table210, 1.0f, 0.0f, true, true}};
+                                         {"interpolation", "Interpolation", NodePropertyKind::Text, 0.0f, 0, "Linear", {}, table210, 1.0f, 0.0f, true, true},
+                                         {"noorray_mipmaps", "Mipmaps", NodePropertyKind::Boolean, 0.0f, 1, "", {}, {}, 1.0f, 0.0f, true, true}};
 constexpr NodeSocketData table212[] = {
     {"Vector", "Vector", NodeSocketType::Vector, 3, true, false, true, {0.0f, 0.0f, 0.0f, 0.0f}, "", -3.40282347e+38f, 3.40282347e+38f, "NONE"},
     {"Scale", "Scale", NodeSocketType::Float, 1, true, false, false, {5.0f, 0.0f, 0.0f, 0.0f}, "", -3.40282347e+38f, 3.40282347e+38f, "NONE"},
@@ -881,7 +882,8 @@ constexpr NodePropertyData table228[] = {{"image", "Image", NodePropertyKind::Te
                                          {"projection", "Projection", NodePropertyKind::Text, 0.0f, 0, "FLAT", {}, table226, 1.0f, 0.0f, true, true},
                                          {"interpolation", "Interpolation", NodePropertyKind::Text, 0.0f, 0, "Linear", {}, table210, 1.0f, 0.0f, true, true},
                                          {"projection_blend", "Projection Blend", NodePropertyKind::Number, 0.0f, 0, "", {}, {}, 0.0f, 1.0f, true, true},
-                                         {"extension", "Extension", NodePropertyKind::Text, 0.0f, 0, "REPEAT", {}, table227, 1.0f, 0.0f, true, true}};
+                                         {"extension", "Extension", NodePropertyKind::Text, 0.0f, 0, "REPEAT", {}, table227, 1.0f, 0.0f, true, true},
+                                         {"noorray_mipmaps", "Mipmaps", NodePropertyKind::Boolean, 0.0f, 1, "", {}, {}, 1.0f, 0.0f, true, true}};
 constexpr NodeSocketData table229[] = {
     {"Vector", "Vector", NodeSocketType::Vector, 3, true, false, true, {0.0f, 0.0f, 0.0f, 0.0f}, "", -3.40282347e+38f, 3.40282347e+38f, "NONE"},
     {"Scale", "Scale", NodeSocketType::Float, 1, true, false, false, {5.0f, 0.0f, 0.0f, 0.0f}, "", -1000.0f, 1000.0f, "NONE"},

@@ -55,7 +55,7 @@ struct ShadingContext {
     float4 rayDepth;
     //! The colour of the object.
     float4 objectColor;
-    //! The pass index of the object, the transparent depth, 1 for a perspective camera, and 0.
+    //! The pass index of the object, the transparent depth, 1 for a perspective camera, and the shutter time of the path in [0, 1].
     float4 objectInfo;
     //! UV sets 4 to 7, after the other members so that the members keep their indices.
     float4 uv45;
@@ -103,6 +103,10 @@ static const uint textureChannelSrgb = 8u;
 static const uint textureChannelGray = 16u;
 //! The bit of MaterialTextureRecord::channel that marks a two-channel image, whose lookup puts the normal z in blue, as Blender loads BC5.
 static const uint textureChannelNormalZ = 32u;
+//! The bit of MaterialTextureRecord::channel that turns mipmaps off: a lookup reads the full-resolution image whatever its footprint, as Cycles does.
+static const uint textureChannelNoMipmaps = 64u;
+//! The bit of MaterialTextureRecord::channel that marks Cubic or Smart interpolation, a cubic B-spline over 4x4 texels as Cycles filters.
+static const uint textureChannelCubic = 128u;
 
 //! One texture of a material slot: texture and sampler handle, UV set, channel of a scalar slot, and the UV transform rows (xyz).
 struct MaterialTextureRecord {

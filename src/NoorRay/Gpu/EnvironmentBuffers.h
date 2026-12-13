@@ -4,6 +4,8 @@
 #include <expected>
 #include <span>
 
+#include "NoorRHI/Commands/CommandList.h"
+#include "NoorRHI/Pipelines/Pipeline.h"
 #include "NoorRHI/Resources/Buffer.h"
 #include "NoorRHI/Resources/Image.h"
 #include "NoorRay/Core/Error.h"
@@ -15,37 +17,36 @@ namespace NoorRay::Gpu {
 
 class TextureTable;
 
-//! An alias table over the base level reduced by a power of two to at most maxWidth wide, weighted by mean luminance times sin(theta); empty without a texture.
+//! The device bakes a world graph into RGB9E5 images and builds the luminance pyramid that samples the map, all in one submission with nothing sent back.
 class EnvironmentBuffers {
 public:
+    //! The pyramid base is the largest power of two at most this wide and at most the map width, by half that.
     static constexpr std::uint32_t maxWidth = 1024;
 
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures, GraphBakes& bakes);
     void fill(Shaders::SceneData& record) const;
-    //! The mean radiance over the sphere, for the selection probability against the lights.
-    float getAverageLuminance() const { return averageLuminance; }
+    //! The factor of the environment weight against the lights; the device multiplies in the mean luminance of a map.
+    float getSelectionScale() const { return selectionScale; }
     std::uint32_t getHidden() const { return hidden; }
-    bool isPresent() const { return averageLuminance > 0.0f; }
-    //! True while the maps of a world graph are on their way back from the device; until then the environment keeps its earlier maps.
-    bool isBaking() const { return bakingKey != 0; }
-
-    static Core::float4 readTexel(const Scene::Texture& texture, std::uint32_t x, std::uint32_t y);
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> bake(NoorRHI::Device& device, const Scene::Scene& scene, const TextureTable& textures, GraphBakes& bakes);
-    [[nodiscard]] std::expected<void, Core::Error> takeMap(NoorRHI::Device& device, const WorldBake& world, NoorRHI::Image& target);
+    //! Records the pyramid of a map of mapWidth by mapHeight texels.
+    [[nodiscard]] std::expected<void, Core::Error> measure(NoorRHI::Device& device, NoorRHI::CommandList& list, NoorRHI::TextureHandle map,
+                                                           std::uint32_t mapWidth, std::uint32_t mapHeight);
 
-    NoorRHI::Buffer<Shaders::AliasEntry> alias;
-    NoorRHI::TextureHandle texture;
     //! The baked maps of a world graph: for all rays, and for camera rays when the graph reads the ray type.
-    Scene::Texture baked;
     NoorRHI::Image image;
     NoorRHI::Image cameraImage;
     std::uint64_t bakedKey = 0;
-    std::uint64_t bakingKey = 0;
-    WorldBake worldBake;
-    WorldBake cameraBake;
+    NoorRHI::ComputePipeline cellPipeline;
+    NoorRHI::ComputePipeline pyramidPipeline;
+    NoorRHI::Buffer<float> pyramid;
+    //! The map that the pyramid weighs.
+    std::uint64_t measuredKey = 0;
+    NoorRHI::TextureHandle texture;
     NoorRHI::SamplerHandle sampler;
+    NoorRHI::SamplerHandle nearest;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     Core::float3 color;
@@ -53,7 +54,7 @@ private:
     float rotation = 0.0f;
     std::uint32_t hidden = 0;
     float cameraView = Shaders::environmentTransparent;
-    float averageLuminance = 0.0f;
+    float selectionScale = 0.0f;
 };
 
 }

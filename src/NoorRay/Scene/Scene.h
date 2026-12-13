@@ -65,13 +65,16 @@ public:
     //! Moves the node to position index among the children of parent, or of the roots, and keeps its world transform. A node never moves below itself.
     bool setParent(NodeHandle handle, NodeHandle parent, std::size_t index);
     bool setInstanceFlags(InstanceHandle handle, InstanceFlags flags);
-    //! Motion keys change no record of the GPU scene; it moves the objects to the time of each sample with GpuScene::setMotionTime.
+    //! Keys spread evenly over the shutter; each ray sees the objects at its own time in it.
     bool setInstanceMotion(InstanceHandle handle, std::vector<Core::Transform> keys);
     bool setLightMotion(LightHandle handle, std::vector<Core::Transform> keys);
     bool setCameraMotion(CameraHandle handle, std::vector<Core::Transform> keys);
-    //! Whether an instance, a light or the active camera has motion keys.
+    //! Keys with one position per vertex and one normal per normal of the mesh, or none; keys that all equal the mesh are no motion.
+    bool setMeshMotion(MeshHandle handle, MeshMotion motion);
+    //! Whether an instance, a light, a mesh or the active camera has motion keys.
     bool hasMotion() const;
-    bool setInstanceInfo(InstanceHandle handle, Core::float4 color, std::uint32_t passIndex, float random, std::vector<Core::float4> attributes);
+    bool setInstanceInfo(InstanceHandle handle, Core::float4 color, std::uint32_t passIndex, float random, std::vector<Core::float4> attributes,
+                         float terminatorOffset);
     bool setInstanceMaterial(InstanceHandle handle, MaterialHandle material);
     bool setInstanceLightLinking(InstanceHandle handle, std::uint32_t lightSet, std::uint64_t lightMask);
     //! Sets the material of one subset; subset 0 of a mesh without subsets becomes one subset over the whole mesh.
@@ -162,6 +165,7 @@ private:
     Environment environment;
     CameraHandle activeCamera;
     SceneChange change;
+    std::uint64_t meshMotionVersions = 0;
 };
 
 }

@@ -29,12 +29,8 @@ MaterialTextureRecord slotTexture(MaterialRecord material, uint slot) { return m
 float4 sampleTexture(MaterialTextureRecord record, ShadingContext context) {
     const float2 uv = selectUv(context, record.uvSet);
     const float2 transformed = float2(dot(record.row0.xy, uv) + record.row0.z, dot(record.row1.xy, uv) + record.row1.z);
-    TextureHandle texture;
-    texture.value = record.texture;
-    SamplerHandle sampler;
-    sampler.value = record.sampler;
-    return decodeTexel(record, texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
-                                                  transformUvDirection(record, context.uvGradients.zw)));
+    return decodeTexel(record, filterTexel(record, float2(transformed.x, 1.0 - transformed.y), transformUvDirection(record, context.uvGradients.xy),
+                                           transformUvDirection(record, context.uvGradients.zw)));
 }
 
 static const uint materialTextureSlots = 11;

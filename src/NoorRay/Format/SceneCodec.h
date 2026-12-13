@@ -19,7 +19,7 @@
 namespace NoorRay::Format {
 
 inline constexpr std::array<char, 4> fileMagic{'N', 'R', 'S', 'C'};
-inline constexpr std::uint32_t fileVersion = 10;
+inline constexpr std::uint32_t fileVersion = 11;
 
 //! The start of a scene file. The scene follows it, then the frame area, the shared objects and the animation directory.
 struct FileHeader {
@@ -166,7 +166,7 @@ void transfer(auto& archive, Of<Scene::Texture> auto& texture) {
 }
 
 void transfer(auto& archive, Of<Scene::MaterialTexture> auto& texture) {
-    archive(texture.texture, texture.wrap, texture.filter, texture.uvSet, texture.channel, texture.transform, texture.associated);
+    archive(texture.texture, texture.wrap, texture.filter, texture.uvSet, texture.channel, texture.transform, texture.associated, texture.mipmaps);
 }
 
 void transfer(auto& archive, Of<Scene::Material> auto& material) {
@@ -195,7 +195,7 @@ void transfer(auto& archive, Of<Scene::Mesh> auto& mesh) {
 
 void transfer(auto& archive, Of<Scene::Instance> auto& instance) {
     archive(instance.transform, instance.previousTransform, instance.mesh, instance.flags, instance.id, instance.material, instance.lightSet,
-            instance.lightMask, instance.color, instance.passIndex, instance.random, instance.attributes);
+            instance.lightMask, instance.color, instance.passIndex, instance.random, instance.attributes, instance.terminatorOffset);
 }
 
 void transfer(auto& archive, Of<Scene::Light> auto& light) {

@@ -33,7 +33,7 @@ std::uint64_t mix(std::uint64_t hash, const Core::float3 value) {
 
 std::uint64_t hashTexture(const Scene::Scene& scene, const Scene::MaterialTexture& texture, std::uint64_t hash) {
     hash = Core::combineHash(hash, static_cast<std::uint64_t>(texture.wrap) | static_cast<std::uint64_t>(texture.filter) << 8
-                                       | std::uint64_t{texture.uvSet} << 16 | std::uint64_t{texture.channel} << 32);
+                                       | std::uint64_t{texture.uvSet} << 16 | std::uint64_t{texture.channel} << 32 | std::uint64_t{texture.mipmaps} << 63);
     hash = mix(mix(hash, texture.transform.row0), texture.transform.row1);
     const Scene::Texture* found = scene.find(texture.texture);
     if (!found)
@@ -69,11 +69,11 @@ std::uint64_t MaterialPreviews::hashMaterial(const Scene::Scene& scene, const Sc
     return hash;
 }
 
-std::expected<void, Core::Error> MaterialPreviews::open(NoorRHI::Device& openedDevice, std::shared_ptr<Render::PipelineCache> pipelines,
+std::expected<void, Core::Error> MaterialPreviews::open(NoorRHI::Device& openedDevice, const std::shared_ptr<Render::PipelineCache>& pipelines,
                                                         const std::uint32_t previewSize, const std::uint32_t samples) {
     device = &openedDevice;
     size = std::max(previewSize, 1u);
-    if (auto opened = session.open(*device, size, size, std::move(pipelines)); !opened)
+    if (auto opened = session.open(*device, size, size, pipelines); !opened)
         return opened;
     Scene::Scene& scene = session.getScene();
     Import::Primitives::add(scene, Import::Primitive::Sphere);

@@ -74,6 +74,10 @@ bool hasNoAlpha(const NoorRHI::ImageFormat format) {
     return format == Bc4Unorm || format == Bc5Unorm || format == Bc6hUfloat || format == Bc6hSfloat;
 }
 
+bool isOpaqueTexture(const Scene::Texture& texture) {
+    return texture.opaque || texture.alpha == Scene::AlphaChange::Opaque || hasNoAlpha(texture.format);
+}
+
 std::uint32_t channelFillOf(const NoorRHI::ImageFormat format) {
     if (format == NoorRHI::ImageFormat::Bc4Unorm)
         return Shaders::textureChannelGray;
@@ -99,8 +103,8 @@ TextureTable::~TextureTable() {
         }
 }
 
-std::expected<void, Core::Error> TextureTable::open(NoorRHI::Device& device, std::shared_ptr<KeptImages> keptImages) {
-    kept = std::move(keptImages);
+std::expected<void, Core::Error> TextureTable::open(NoorRHI::Device& device, const std::shared_ptr<KeptImages>& keptImages) {
+    kept = keptImages;
     for (std::uint8_t wrap = 0; wrap < 4; ++wrap)
         for (std::uint8_t nearest = 0; nearest < 2; ++nearest) {
             const NoorRHI::AddressMode mode = toAddressMode(static_cast<Scene::TextureWrap>(wrap));
@@ -225,6 +229,12 @@ std::expected<NoorRHI::Image, Core::Error> TextureTable::prepareTexels(NoorRHI::
     return result;
 }
 
+bool TextureTable::willBeOpaque(const Scene::TextureHandle handle, const Scene::Texture& texture) const {
+    if (images.contains(getKey(handle)))
+        return isOpaque(handle);
+    return isOpaqueTexture(texture);
+}
+
 std::expected<void, Core::Error> TextureTable::update(NoorRHI::Device& device, const Scene::Scene& scene) {
     const Core::SlotMap<Scene::Texture>& textures = scene.getTextures();
     std::unordered_set<std::uint64_t> live;
@@ -264,7 +274,7 @@ std::expected<void, Core::Error> TextureTable::update(NoorRHI::Device& device, c
                 images.emplace(key, shared->second.image);
                 continue;
             }
-        const bool isOpaque = texture.opaque || texture.alpha == Scene::AlphaChange::Opaque || hasNoAlpha(texture.format);
+        const bool isOpaque = isOpaqueTexture(texture);
         if (isOpaque)
             opaque.insert(key);
         std::shared_ptr<NoorRHI::Image> image;

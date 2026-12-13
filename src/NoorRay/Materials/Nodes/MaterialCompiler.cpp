@@ -317,6 +317,7 @@ bool MaterialCompiler::imageTexture(Record& record, const TextureSlot slot, cons
     }
     texture.wrap = *wrap;
     texture.filter = toFilter(text(node, "interpolation"));
+    texture.mipmaps = usesMipmaps(node);
     if (!image || diagnostics.failed())
         return false;
     record.result.material.texture(slot) = texture;

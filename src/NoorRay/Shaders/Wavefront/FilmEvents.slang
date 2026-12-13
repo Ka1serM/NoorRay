@@ -19,13 +19,16 @@ import Spectral.Wavelengths;
 struct FilmEvents : IPathEvents {
     static bool film() { return true; }
     static Wavelengths wavelengths(SceneRecord scene, PathState path) { return pathWavelengths(scene, path); }
-    static void rayLights(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, float tMax) {
-        addRadiance(frame, path, wavelengths, path.throughput * lightsAlongRay(frame, SceneRecord(frame.scene), path, lightPath, wavelengths, tMax));
+    static MissLights rayLights(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, float tMax, bool misses) {
+        MissLights lights;
+        addRadiance(frame, path, wavelengths,
+                    path.throughput * lightsAlongRay(SceneRecord(frame.scene), path, lightPath, wavelengths, tMax, misses, lights));
+        return lights;
     }
     static void hitDistance(WavefrontFrame frame, PathState path, float t) { splitHitDistance(frame.film, path, t); }
     static void crossMedium(WavefrontFrame frame, PathState path, MediumRange range, float tEnd, Wavelengths wavelengths, bool scatters, float kept) {}
-    static void miss(WavefrontFrame frame, uint slot, inout PathState path, uint lightPath, Wavelengths wavelengths, MediumRange range) {
-        addMissLight(frame, slot, path, lightPath, wavelengths, range);
+    static void miss(WavefrontFrame frame, uint slot, inout PathState path, Wavelengths wavelengths, MediumRange range, MissLights lights) {
+        addMissLight(frame, slot, path, wavelengths, range, lights);
     }
     static void end(WavefrontFrame frame, PathState path) { finishPath(frame.film, path); }
     static void holdout(WavefrontFrame frame, uint slot, PathState path, float3 view, float distance, uint instance) {
@@ -54,9 +57,9 @@ struct FilmEvents : IPathEvents {
                         BsdfSample sample, float diffuseFraction, RayCone cone, float roulette, bool updates) {
         scatterFilmPath(frame, parity, slot, path, surface, bsdf, wavelengths, sample, diffuseFraction, cone, roulette, updates);
     }
-    static void queueShadow(WavefrontFrame frame, uint parity, uint slot, PathState path, LightSample light, float3 position, float4 u, BsdfValue value,
-                            float diffuseFraction, float4 local, float4 contribution, bool evaluated) {
-        writeShadowRay(frame, parity, slot, SceneRecord(frame.scene), path, light, position, diffuseFraction, contribution, evaluated);
+    static void queueShadow(WavefrontFrame frame, uint parity, uint slot, PathState path, LightSample light, float3 position, float3 origin, float4 u,
+                            BsdfValue value, float diffuseFraction, float4 local, float4 contribution, bool evaluated) {
+        writeShadowRay(frame, parity, slot, SceneRecord(frame.scene), path, light, position, origin, diffuseFraction, contribution, evaluated);
     }
     static void arrive(WavefrontFrame frame, uint slot, PathState path, float4 origin, float3 direction) { addShadowLight(frame, slot, path, origin, direction); }
 };

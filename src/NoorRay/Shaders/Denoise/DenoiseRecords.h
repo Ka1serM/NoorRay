@@ -15,14 +15,15 @@ static const uint denoiseFlagReconstruct = 1u;
 //! Prepare and composite read the accumulated film and its split sums instead of this frame, for one denoise of a finished final render.
 static const uint denoiseFlagFilm = 2u;
 
-//! The guide planes of a film denoised once: surface frames, sums of albedo and roughness, specular albedo, normal, depth, frames, fog.
+//! Guide planes of a film denoised once: surfaces, albedo and roughness, specular albedo, normal, depth, frames, fog and motion.
 static const uint denoiseFilmSurfaces = 0u;
 static const uint denoiseFilmDiffuseAlbedo = 1u;
 static const uint denoiseFilmSpecularAlbedo = 5u;
 static const uint denoiseFilmNormalDepth = 8u;
 static const uint denoiseFilmFrames = 12u;
 static const uint denoiseFilmFogOpacity = 13u;
-static const uint denoiseFilmStride = 14u;
+static const uint denoiseFilmMotion = 14u;
+static const uint denoiseFilmStride = 16u;
 
 //! The view depth of a pixel without a surface: beyond every denoising range.
 static const float denoiseSkyViewZ = 1e7f;
@@ -32,7 +33,7 @@ static const float denoiseSkyHitDistance = 65504.0f;
 //! The root arguments of the denoise kernels; prepare and gather run before Accumulate, composite after it.
 struct DenoiseArguments {
     Ptr<WavefrontFrameData> frame;
-    //! The camera of the previous frame, for the motion vectors.
+    //! The camera of the previous frame, for the motion vectors; for a film, that of the film before it in an animation.
     Ptr<CameraRecord> previousCamera;
     //! The guide sums that gather adds each frame to, denoiseFilmStride planes of one float per pixel.
     Ptr<float> filmSums;

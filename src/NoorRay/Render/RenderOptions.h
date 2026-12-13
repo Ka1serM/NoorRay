@@ -8,10 +8,10 @@
 
 namespace NoorRay::Render {
 
-//! The quality modes of DLSS; the render scale of each is in upscaleQualityScales.
-enum class UpscaleQuality : std::uint8_t { Native, Quality, Balanced, Performance, UltraPerformance };
+//! The quality modes of DLSS whose scales OpenDLSS-RR checks against DLSS-RR; the render scale of each is in upscaleQualityScales.
+enum class UpscaleQuality : std::uint8_t { Native, Quality, Performance, UltraPerformance };
 
-constexpr std::array<float, 5> upscaleQualityScales{1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 3.0f};
+constexpr std::array<float, 4> upscaleQualityScales{1.0f, 1.0f / 1.5f, 0.5f, 1.0f / 3.0f};
 
 //! The render settings of the Blender add-on and of the app: the defaults are those of the add-on and of Cycles, so a scene renders the same in both.
 struct RenderOptions {

@@ -37,6 +37,36 @@ float4 graphParameter(uint4 material, float index) {
     return parameters[uint(index)];
 }
 
+//! The filtered, still encoded texel of a lookup at uv (v from the top) with the UV gradients dx and dy, by the interpolation and mipmaps of the record.
+//! Cubic is Cycles' cubic B-spline, as four bilinear taps; with mipmaps each tap keeps the footprint, so minified lookups stay filtered.
+float4 filterTexel(MaterialTextureRecord record, float2 uv, float2 dx, float2 dy) {
+    TextureHandle texture;
+    texture.value = record.texture;
+    SamplerHandle sampler;
+    sampler.value = record.sampler;
+    const bool mipmaps = (record.channel & textureChannelNoMipmaps) == 0;
+    if ((record.channel & textureChannelCubic) == 0)
+        return mipmaps ? texture.SampleGrad(sampler, uv, dx, dy) : texture.SampleLevel(sampler, uv, 0.0);
+    const float2 size = float2(texture.GetDimensions(0));
+    const float2 position = uv * size - 0.5;
+    const float2 base = floor(position);
+    const float2 f = position - base;
+    const float2 inverse = 1.0 - f;
+    const float2 w0 = inverse * inverse * inverse / 6.0;
+    const float2 w1 = (4.0 + 3.0 * f * f * f - 6.0 * f * f) / 6.0;
+    const float2 w3 = f * f * f / 6.0;
+    const float2 w2 = 1.0 - w0 - w1 - w3;
+    const float2 g0 = w0 + w1;
+    const float2 g1 = w2 + w3;
+    const float2 low = (base - 0.5 + w1 / max(g0, 1e-8)) / size;
+    const float2 high = (base + 1.5 + w3 / max(g1, 1e-8)) / size;
+    const float4 a = mipmaps ? texture.SampleGrad(sampler, float2(low.x, low.y), dx, dy) : texture.SampleLevel(sampler, float2(low.x, low.y), 0.0);
+    const float4 b = mipmaps ? texture.SampleGrad(sampler, float2(high.x, low.y), dx, dy) : texture.SampleLevel(sampler, float2(high.x, low.y), 0.0);
+    const float4 c = mipmaps ? texture.SampleGrad(sampler, float2(low.x, high.y), dx, dy) : texture.SampleLevel(sampler, float2(low.x, high.y), 0.0);
+    const float4 d = mipmaps ? texture.SampleGrad(sampler, float2(high.x, high.y), dx, dy) : texture.SampleLevel(sampler, float2(high.x, high.y), 0.0);
+    return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+}
+
 //! The texel of a lookup, linear and straight. All uses of an image share its texels, the stored colours scaled by alpha: a lookup divides the
 //! filtered colour by alpha where it wants the straight colour, as Cycles does, and then decodes sRGB.
 float4 decodeTexel(MaterialTextureRecord record, float4 texel) {
@@ -63,13 +93,9 @@ float4 graphTexture(uint4 material, float4 uvGradients, float slot, float2 uv) {
     textures.high = material.w;
     const MaterialTextureRecord record = textures[uint(slot)];
     const float2 transformed = float2(dot(record.row0.xy, uv) + record.row0.z, dot(record.row1.xy, uv) + record.row1.z);
-    TextureHandle texture;
-    texture.value = record.texture;
-    SamplerHandle sampler;
-    sampler.value = record.sampler;
     const float2 dx = float2(dot(record.row0.xy, uvGradients.xy), -dot(record.row1.xy, uvGradients.xy));
     const float2 dy = float2(dot(record.row0.xy, uvGradients.zw), -dot(record.row1.xy, uvGradients.zw));
-    return decodeTexel(record, texture.SampleGrad(sampler, float2(transformed.x, 1.0 - transformed.y), dx, dy));
+    return decodeTexel(record, filterTexel(record, float2(transformed.x, 1.0 - transformed.y), dx, dy));
 }
 
 //! Bob Jenkins' lookup3 hashes, as Blender's procedural textures use them.

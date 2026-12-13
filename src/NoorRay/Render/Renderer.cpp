@@ -8,6 +8,7 @@
 
 #include "NoorRay/Shaders/Denoise/DenoiseRecords.h"
 #include "NoorRay/Shaders/Display/DisplayRecords.h"
+#include "NoorRay/Shaders/Raster/RasterRecords.h"
 #include "NoorRayShadersVariants.h"
 
 namespace NoorRay::Render {
@@ -39,9 +40,9 @@ std::uint32_t scaled(const std::uint32_t size, const float scale) {
 }
 
 std::expected<void, Core::Error> Renderer::open(NoorRHI::Device& openedDevice, const std::uint32_t width, const std::uint32_t height,
-                                                std::shared_ptr<PipelineCache> sharedPipelines) {
+                                                const std::shared_ptr<PipelineCache>& sharedPipelines) {
     device = &openedDevice;
-    pipelines = sharedPipelines ? std::move(sharedPipelines) : std::make_shared<PipelineCache>();
+    pipelines = sharedPipelines ? sharedPipelines : std::make_shared<PipelineCache>();
     if (auto opened = pathTracer.open(*device, pipelines); !opened)
         return opened;
     if (auto opened = Core::check(previousCamera.open(*device, 1)); !opened)
@@ -57,6 +58,7 @@ std::expected<void, Core::Error> Renderer::resize(const std::uint32_t width, con
         return {};
     restartPending = true;
     historyPending = true;
+    filmHistory = false;
     //! With a film open, the next record frees it first and the display after that, so the old and the new film are never open together.
     pendingDisplay = {width, height};
     if (getRenderWidth() != 0)
@@ -82,6 +84,7 @@ void Renderer::closeFilm() {
     visibility = {};
     splats = {};
     dlssRr = {};
+    filmHistory = false;
     stillFrames = 0;
 }
 
@@ -92,6 +95,7 @@ std::expected<void, Core::Error> Renderer::resizeFilm(const RendererSettings& fr
     if (getRenderWidth() != width || getRenderHeight() != height) {
         restartPending = true;
         historyPending = true;
+        filmHistory = false;
     }
     if (auto resized = pathTracer.resize(width, height); !resized)
         return resized;
@@ -131,7 +135,41 @@ void Renderer::setSettings(const RendererSettings& changed) {
     settings = changed;
 }
 
+std::expected<void, Core::Error> Renderer::recordSolidPreview(NoorRHI::CommandList& list, const Gpu::GpuScene& scene, const Scene::Camera& sceneCamera) {
+    sharedWritten = false;
+    if (!sharedOutput)
+        return {};
+    std::expected<bool, Core::Error> ready = pipelines->isReady(*device, *Shaders::solidPreview[0]);
+    if (!ready || !*ready)
+        return ready.transform([](bool) {});
+    if (auto resized = solidVisibility.resize(*device, getWidth(), getHeight()); !resized)
+        return resized;
+    if (auto updated = camera.update(*device, sceneCamera, getWidth(), getHeight()); !updated)
+        return updated;
+    if (auto drawn = solidVisibility.record(*device, list, scene, camera.getRecord(), {0.0f, 0.0f}); !drawn)
+        return drawn;
+    auto pipeline = pipelines->get(*device, *Shaders::solidPreview[0]);
+    if (!pipeline)
+        return std::unexpected(std::move(pipeline.error()));
+    const Shaders::RasterRecord raster = solidVisibility.getRecord(scene, {0.0f, 0.0f}, true);
+    const Shaders::SolidPreviewArguments arguments{
+        .scene = scene.getRecord(),
+        .camera = solidVisibility.getCamera(),
+        .draws = raster.draws,
+        .visibility = raster.visibility,
+        .drawCount = raster.drawCount,
+        .width = getWidth(),
+        .height = getHeight(),
+        .destination = sharedOutput->getStorageHandle(),
+    };
+    list.dispatch(**pipeline, {getWidth(), getHeight(), 1}, arguments);
+    sharedWritten = true;
+    return {};
+}
+
 std::string Renderer::getCompileNotice() const {
+    if (compilingKernels)
+        return "Compiling the kernels; the view is a solid preview until they are ready";
     switch (pathTracer.getCompilingReuse()) {
     case Reuse::Off:
         return {};
@@ -144,7 +182,8 @@ std::string Renderer::getCompileNotice() const {
 }
 
 bool Renderer::isComplete() const {
-    return !restartPending && !sceneBaking && settings.maxSamples != 0 && (getSampleCount() >= settings.maxSamples || pathTracer.isConverged());
+    return !restartPending && !compilingKernels && !sceneBaking && settings.maxSamples != 0
+           && (getSampleCount() >= settings.maxSamples || pathTracer.isConverged());
 }
 
 void Renderer::setProfiler(GpuProfiler* timing) {
@@ -243,18 +282,23 @@ std::expected<void, Core::Error> Renderer::recordLightingClear(NoorRHI::CommandL
 
 std::expected<void, Core::Error> Renderer::recordFilmReconstruct(NoorRHI::CommandList& list, const NoorRHI::Ptr<Shaders::WavefrontFrameData> frame) {
     const Shaders::CameraRecord& record = camera.getRecord();
-    list.upload(previousCamera, std::span<const Shaders::CameraRecord>(&record, 1));
     list.pushLabel("Reconstruct film");
     auto denoised = recordDenoise(list, frame, frameSettings, DenoisePass::Prepare);
     if (denoised)
         denoised = recordDenoise(list, frame, frameSettings, DenoisePass::Composite);
-    //! One frame on the whole film beats frames of parts of it, whose noisier input DLSS-RR darkens more; repeating the same input only blurs it.
+    //! DLSS-RR denoises the whole film once; the next animation frame is new input, so it keeps the history of the last film.
+    const bool continues = filmContinues && filmHistory;
+    filmHistory = false;
     if (denoised) {
-        const DlssRrFrame reconstruct{.view = DlssRrView::fromCamera(record), .reset = true};
+        const DlssRrFrame reconstruct{.view = DlssRrView::fromCamera(record), .reset = !continues};
         const GpuScope scope(profiler, list, "dlssRr");
         denoised = dlssRr.record(*device, list, reconstruct);
         if (!denoised)
             dlssRrFailed = true;
+    }
+    if (denoised) {
+        filmHistory = true;
+        filmCamera = record;
     }
     if (denoised) {
         stillFrames = 0;
@@ -287,6 +331,8 @@ std::expected<void, Core::Error> Renderer::recordPost(NoorRHI::CommandList& list
                                 ? 16.6f
                                 : std::clamp(std::chrono::duration<float, std::milli>(now - lastFrame).count(), 1.0f, 1000.0f);
     lastFrame = now;
+    //! A frame of the realtime view replaces the history of the last film.
+    filmHistory = false;
     const DlssRrFrame reconstruct{
         .jitter = jitter,
         .view = DlssRrView::fromCamera(record),
@@ -298,6 +344,19 @@ std::expected<void, Core::Error> Renderer::recordPost(NoorRHI::CommandList& list
     if (!recorded)
         dlssRrFailed = true;
     return recorded;
+}
+
+bool Renderer::waitsInBackground(const Scene::Camera& sceneCamera) const {
+    return traced && settings.validated(sceneCamera.hasDepthOfField() || !sceneCamera.isRasterizable()).getWavefrontSettings().compilesInBackground;
+}
+
+std::expected<bool, Core::Error> Renderer::prepareNext(const Gpu::NextKernels& next, const Scene::Camera& sceneCamera) {
+    if (!device)
+        return Core::fail(Core::ErrorCode::InvalidState, "the renderer is not open");
+    const RendererSettings frame = settings.validated(sceneCamera.hasDepthOfField() || !sceneCamera.isRasterizable());
+    if (auto staged = pipelines->stageGraphCodes(*device, next.graphCodes, next.alphaGraphCodes, next.volumeCode); !staged)
+        return std::unexpected(std::move(staged.error()));
+    return pathTracer.isNextReady(next.content, frame.getWavefrontSettings());
 }
 
 std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gpu::GpuScene& scene, const Scene::Camera& sceneCamera) {
@@ -335,6 +394,17 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
     if (pendingDisplay)
         if (auto opened = openDisplay(); !opened)
             return opened;
+    //! A frame in the background does not wait for the compiler, which would hold Blender's interface; it shows the solid preview meanwhile.
+    compilingKernels = false;
+    if (frame.getWavefrontSettings().compilesInBackground) {
+        std::expected<CompileProgress, Core::Error> compiled = pathTracer.countCompiled();
+        if (!compiled)
+            return std::unexpected(std::move(compiled.error()));
+        compilingKernels = !compiled->isDone();
+    }
+    if (compilingKernels)
+        return recordSolidPreview(list, scene, sceneCamera);
+    traced = true;
     if (auto resized = resizeFilm(frame, frame.getWavefrontSettings().splatsGaussians && scene.getGaussianCount() != 0); !resized)
         return resized;
     if (changed)
@@ -363,7 +433,8 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
         splatted = wavefront.splatsGaussians && scene.getGaussianCount() != 0;
         //! DLSS-RR needs one known sample position per frame: its own sequence, else the raster sequence.
         const NoorRHI::float2 jitter = frame.denoiser == Denoiser::OpenDlssRr ? dlssRr.getJitter(frameIndex) : rasterJitter(frame.accumulate, frameIndex);
-        if (frame.primaryVisibility == PrimaryVisibility::Raster) {
+        //! The raster draws the scene at its synced transforms, so the path tracer traces the primary rays of a scene that moves at their own times.
+        if (frame.primaryVisibility == PrimaryVisibility::Raster && (frame.shading == Shading::Raster || !scene.moves())) {
             if (auto drawn = visibility.record(*device, list, scene, camera.getRecord(), jitter); !drawn)
                 return drawn;
             raster = visibility.getRecord(scene, jitter, rgb);
@@ -382,6 +453,9 @@ std::expected<void, Core::Error> Renderer::record(NoorRHI::CommandList& list, Gp
                 if (auto cleared = recordLightingClear(list); !cleared)
                     return cleared;
                 stillFrames = 0;
+                //! The first frame keeps the motion to the last denoised film, which the DLSS-RR history of an animation holds.
+                const Shaders::CameraRecord& before = filmHistory ? filmCamera : camera.getRecord();
+                list.upload(previousCamera, std::span<const Shaders::CameraRecord>(&before, 1));
             }
             hooks.before = [&](NoorRHI::CommandList& hooked, const NoorRHI::Ptr<Shaders::WavefrontFrameData> traced) {
                 return recordDenoise(hooked, traced, frame, DenoisePass::Gather);

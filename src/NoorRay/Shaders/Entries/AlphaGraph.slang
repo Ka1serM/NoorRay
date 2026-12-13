@@ -9,7 +9,7 @@ MaterialGraphOutput evaluateAlphaGraph(ShadingContext context, uint4 material) {
 //! The pipeline cache copies this function, once for each alpha graph, into the kernels that call runAlphaGraph.
 [noinline]
 MaterialGraphCall alphaGraphCall(MaterialGraphCall call) {
-    setGraphTrace(call.scene, call.instance, call.primitive, call.seed);
+    setGraphTrace(call.scene, call.instance, call.primitive, call.seed, call.context.objectInfo.w);
     call.output = evaluateAlphaGraph(call.context, call.material);
     return call;
 }

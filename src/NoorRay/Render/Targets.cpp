@@ -20,6 +20,7 @@ std::expected<void, Core::Error> Targets::open(NoorRHI::Device& device, const st
         return opened;
     lighting = {};
     demodulation = {};
+    shutter = {};
     filmSums = {};
     width = filmWidth;
     height = filmHeight;
@@ -32,7 +33,9 @@ std::expected<void, Core::Error> Targets::openLightingSplit(NoorRHI::Device& dev
     const std::size_t count = std::size_t{width} * height;
     if (auto opened = Gpu::openZeroed(device, lighting, count * Shaders::lightingStride); !opened)
         return opened;
-    return Gpu::openZeroed(device, demodulation, count * 2);
+    if (auto opened = Gpu::openZeroed(device, demodulation, count * 2); !opened)
+        return opened;
+    return Gpu::openZeroed(device, shutter, count);
 }
 
 std::expected<void, Core::Error> Targets::openFilmSums(NoorRHI::Device& device) {
@@ -63,6 +66,7 @@ Shaders::FilmRecord Targets::getRecord(const bool accumulate, const bool splitsL
         .shared = shared,
         .approximatesSpecular = approximatesSpecular ? 1u : 0u,
         .exposure = exposure,
+        .shutter = splits ? shutter.getPtr() : NoorRHI::Ptr<NoorRHI::float4>{},
     };
 }
 }

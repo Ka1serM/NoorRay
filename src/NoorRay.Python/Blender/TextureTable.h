@@ -57,11 +57,14 @@ public:
     [[nodiscard]] std::expected<Scene::TextureHandle, Core::Error> ies(Scene::Scene& scene, const std::string& name, std::string_view profile);
     //! The table of a Sky Texture, one per setting.
     Scene::TextureHandle sky(Scene::Scene& scene, const std::string& name, const SkySettings& settings);
+    //! The texture of an image file outside Blender's data, such as a studio light, as Blender decodes it; needsTexels keeps its texels for the CPU, as in get.
+    Scene::TextureHandle file(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, const std::string& path, bool needsTexels);
     void clear() {
         textures.clear();
         pending.clear();
         iesTables.clear();
         skyTables.clear();
+        files.clear();
     }
 
 private:
@@ -109,6 +112,8 @@ private:
     float resolution = 1.0f;
     std::map<std::size_t, Scene::TextureHandle> iesTables;
     std::map<SkySettings, Scene::TextureHandle> skyTables;
+    //! The textures of image files by their path and whether the CPU reads their texels.
+    std::map<std::pair<std::string, bool>, Scene::TextureHandle> files;
 };
 
 }

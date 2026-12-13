@@ -212,6 +212,7 @@ std::expected<const NoorRHI::ComputePipeline*, Core::Error> MeshDisplacement::ge
     auto kernel = std::make_unique<Kernel>();
     if (auto spliced = Materials::spliceGraphShader(*Shaders::displaceGraph[0], *code, kernel->code, kernel->shader); !spliced)
         return std::unexpected(std::move(spliced.error()));
+    kernel->shader.keepsPipeline = false;
     if (auto result = Core::check(kernel->pipeline.open(device, kernel->shader)); !result)
         return std::unexpected(std::move(result.error()));
     return &kernels.emplace(code->key, std::move(kernel)).first->second->pipeline;

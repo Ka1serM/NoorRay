@@ -18,11 +18,11 @@ float3 emitterSide(WavefrontFrame frame, LightRecord record, uint index, float3 
     float3 sum = float3(0.0, 0.0, 0.0);
     [unroll]
     for (uint sample = 0; sample < 4; ++sample) {
-        const Surface surface = loadSurface(scene, record.meta.y, record.meta.z, emitterSamples[sample], direction, 0.0, makeRayCone(0.0, 0.0));
+        const Surface surface = loadSurface(scene, record.meta.y, record.meta.z, emitterSamples[sample], direction, 0.0, makeRayCone(0.0, 0.0), 0.5);
         ShadingContext context = surface.context;
         setCamera(context, view);
         context.rayType = float4(0.0, 0.0, 0.0, 0.0);
-        setGraphTrace(frame.scene, record.meta.y, record.meta.z, hashCombine(index, sample));
+        setGraphTrace(frame.scene, record.meta.y, record.meta.z, hashCombine(index, sample), 0.5);
         const MaterialRecord material = scene.materials[surface.material];
         const MaterialGraphOutput output = evaluateMaterialGraph(context, graphMaterial(scene.graphParameters + material.graph.y, material.textures));
         sum += max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0);
@@ -55,12 +55,13 @@ void evaluateEmissionLight(WavefrontFrame frame, uint bin, uint index) {
     const uint slot = binnedSlot(frame, bin, index);
     const SceneRecord scene = SceneRecord(frame.scene);
     const PathHit hit = loadHit(frame.pool, slot);
+    const float time = slotTime(frame, slot);
     const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.shadowDirection[slot].xyz, hit.t,
-                                        makeRayCone(0.0, 0.0));
+                                        makeRayCone(0.0, 0.0), time);
     ShadingContext context = surface.context;
     setCamera(context, frame.camera[0]);
     context.rayType = float4(0.0, 0.0, 0.0, 0.0);
-    setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(slot, frame.settings.z));
+    setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(slot, frame.settings.z), time);
     const MaterialRecord material = scene.materials[surface.material];
     const MaterialGraphOutput output = evaluateMaterialGraph(context, graphMaterial(scene.graphParameters + material.graph.y, material.textures));
     const float3 emission = max(output.emission.xyz, 0.0) * max(output.emission.w, 0.0);
@@ -88,7 +89,8 @@ void evaluateMaterials(uint3 id : SV_DispatchThreadID) {
     const SceneRecord scene = SceneRecord(frame.scene);
     const PathHit hit = loadHit(frame.pool, slot);
     const RayCone cone = propagate(unpackRayCone(asuint(frame.pool.origin[slot].w)), hit.t);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.direction[slot].xyz, hit.t, cone);
+    const float time = slotTime(frame, slot);
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, frame.pool.direction[slot].xyz, hit.t, cone, time);
     ShadingContext context = surface.context;
     const CameraRecord view = frame.camera[0];
     setCamera(context, view);
@@ -107,6 +109,6 @@ void evaluateMaterials(uint3 id : SV_DispatchThreadID) {
     context.rayDepth = float4(float(depth), float(lightPathCount(lightPath, lightPathDiffuseShift)), float(lightPathCount(lightPath, lightPathGlossyShift)),
                               float(lightPathCount(lightPath, lightPathTransmissionShift)));
     context.objectInfo.y = float(lightPathCount(lightPath, lightPathTransparentShift));
-    setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(hashCombine(slot, frame.settings.z), flags));
+    setGraphTrace(frame.scene, hit.instance, hit.primitive, hashCombine(hashCombine(slot, frame.settings.z), flags), time);
     frame.pool.closures[slot] = graphClosure(scene, context, surface.material);
 }

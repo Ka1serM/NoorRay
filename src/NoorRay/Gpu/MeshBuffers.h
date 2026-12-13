@@ -27,6 +27,11 @@ struct MeshGpu {
     NoorRHI::AccelerationStructure blas;
     NoorRHI::Ptr<float> restPositions;
     NoorRHI::Ptr<float> restNormals;
+    //! The keyed positions and normals of a deforming mesh, which its BLAS and the shaders interpolate at the time of each ray.
+    NoorRHI::Buffer<NoorRHI::float3> motionPositions;
+    NoorRHI::Buffer<std::uint32_t> motionNormals;
+    std::uint32_t motionKeys = 0;
+    std::uint64_t motionVersion = 0;
     bool blasStale = true;
     bool blasRefit = false;
     //! A mesh whose positions changed after its build refits from then on; the others take the BLAS that traces fastest.
@@ -40,7 +45,7 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene, const Scene::SceneChange& change,
                                                           std::span<const std::uint32_t> materialFlags);
 
-    //! Runs after MeshDisplacement::update, which sets the rest streams.
+    //! Runs after MeshDisplacement::update, which sets the rest streams; it uploads the motion keys of the meshes too.
     [[nodiscard]] std::expected<void, Core::Error> uploadRecords(NoorRHI::Device& device, const Scene::Scene& scene);
 
     NoorRHI::Ptr<Shaders::MeshRecord> getRecords() const { return records.getPtr(); }
@@ -51,6 +56,7 @@ public:
 
 private:
     [[nodiscard]] static std::expected<void, Core::Error> upload(NoorRHI::Device& device, const Scene::Mesh& mesh, MeshGpu& gpu);
+    [[nodiscard]] static std::expected<void, Core::Error> uploadMotion(NoorRHI::Device& device, const Scene::Mesh& mesh, MeshGpu& gpu);
     [[nodiscard]] static std::expected<void, Core::Error> uploadVertices(const Scene::Mesh& mesh, MeshGpu& gpu);
     [[nodiscard]] static std::expected<void, Core::Error> uploadMaterials(NoorRHI::Device& device, const Scene::Scene& scene, const Scene::Mesh& mesh,
                                                                           std::span<const std::uint32_t> materialFlags, bool alphaTestedOverride, MeshGpu& gpu);

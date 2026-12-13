@@ -67,6 +67,8 @@ static const uint directRequestBackfacing = 1u << 27;
 static const uint directRequestOwnReceiver = 1u << 26;
 //! The vertex waits for ShadeSubsurface, which keeps the light of the entry or moves it to the exit.
 static const uint directRequestSubsurface = 1u << 25;
+//! The low bits of a direct request keep the terminator lift of the vertex, as packTerminatorLift.
+static const uint directRequestLiftMask = (1u << 24) - 1u;
 //! The threads of one dispatch row of the emitter bake.
 static const uint emitterRowThreads = 4096u * 64u;
 
@@ -194,7 +196,9 @@ struct FilmRecord {
     uint approximatesSpecular;
     //! The factor of the output.
     float exposure;
-    uint3 padding;
+    uint padding;
+    //! Per pixel of a realtime frame of a moving scene: the change over the shutter, and the depth and motion of the nearest hit; written with lighting.
+    Ptr<float4> shutter;
 };
 
 //! The primary hits of the raster pass.
@@ -274,7 +278,7 @@ struct WavefrontFrameData {
     uint4 settings;
     //! Indirect clamp (0 off), path budget, then the fixed sub-pixel position of every primary ray in [0, 1)^2, or negative for a random one.
     float4 limits;
-    //! The frame index of the resampling decisions, the slice of the blue-noise mask of the sampler, alpha shadow layers, regeneration on.
+    //! Resampling frame index, blue-noise mask slice, 1 on the first frame of an accumulation, regeneration on.
     uint4 options;
     RasterRecord raster;
     //! x: the pixel filter width in pixels (Cycles' filter width, 0 the pixel box); y: the direct clamp; z: 1 over Cycles' Filter Glossy; 0 is off.

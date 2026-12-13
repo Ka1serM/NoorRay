@@ -334,13 +334,27 @@ std::expected<void, Core::Error> Engine::sync(const Object& depsgraph, const boo
 }
 
 std::expected<void, Core::Error> Engine::syncMotion(const Object& depsgraph, const std::uint32_t key, const std::uint32_t keys) {
-    return blender.syncMotion(session.getScene(), depsgraph, key, keys);
+    std::expected<void, Core::Error> read = blender.syncMotion(session.getScene(), depsgraph, key, keys);
+    if (!read || key + 1 != keys)
+        return read;
+    applyCameraMotion();
+    session.getRenderer().restartAccumulation();
+    changed = true;
+    return {};
 }
 
 void Engine::setShutter(std::vector<float> quantiles) {
     if (quantiles.empty())
         blender.clearMotion(session.getScene());
     session.setShutter(std::move(quantiles));
+    session.getRenderer().restartAccumulation();
+    changed = true;
+}
+
+void Engine::applyCameraMotion() {
+    Scene::Scene& scene = session.getScene();
+    if (scene.findActiveCamera())
+        scene.setCameraMotion(scene.getActiveCamera(), !view || view->throughCamera ? blender.getCameraMotion() : std::vector<Core::Transform>{});
 }
 
 std::expected<void, Core::Error> Engine::resize(const std::uint32_t width, const std::uint32_t height) {
@@ -374,6 +388,7 @@ std::expected<void, Core::Error> Engine::setCamera(const CameraView& view) {
     scene.setCamera(scene.getActiveCamera(), camera);
     blender.keepCamera();
     this->view = view;
+    applyCameraMotion();
     changed = true;
     return {};
 }
@@ -457,9 +472,9 @@ std::expected<bool, Core::Error> Engine::render() {
         frames = 0;
     if (auto recorded = session.record(list); !recorded)
         return std::unexpected(std::move(recorded.error()));
-    if (changed)
+    if (changed && !session.isHolding())
         session.getScene().releaseTextureData();
-    changed = false;
+    changed = session.isHolding();
     ++frames;
     const bool wrote = shares && renderer.wroteSharedOutput();
     if (wrote && copies) {
@@ -488,6 +503,20 @@ std::expected<bool, Core::Error> Engine::render() {
 void Engine::retireFinished() {
     for (; !inFlight.empty() && kept.device.isFinished(inFlight.front()); inFlight.pop_front(), submitted.pop_front())
         slow = std::chrono::steady_clock::now() - submitted.front() > syncLimit;
+}
+
+std::expected<bool, Core::Error> Engine::renderFilm(const std::function<bool()>& poll, const std::chrono::nanoseconds interval) {
+    auto polled = std::chrono::steady_clock::now();
+    do {
+        if (auto rendered = render(); !rendered)
+            return std::unexpected(std::move(rendered.error()));
+        if (const auto now = std::chrono::steady_clock::now(); now - polled >= interval) {
+            polled = now;
+            if (!poll())
+                return false;
+        }
+    } while (!isComplete());
+    return true;
 }
 
 std::expected<void, Core::Error> Engine::denoise() {
@@ -533,10 +562,13 @@ std::expected<void, Core::Error> Engine::readPass(const FilmPass pass, const std
     const Render::Targets& targets = session.getRenderer().getTargets();
     const std::size_t width = targets.getWidth();
     const std::size_t count = targets.getPixelCount();
-    const std::size_t channels = pass == FilmPass::Depth ? 1 : 3;
+    const std::size_t channels = pass == FilmPass::Depth ? 1 : pass == FilmPass::NoisyImage ? 4 : 3;
     if (values.size() != count * channels)
         return Core::fail(Core::ErrorCode::InvalidArgument, "the pass buffer does not have the size of the film");
-    const NoorRHI::Buffer<NoorRHI::float4>& source = pass == FilmPass::DiffuseColor ? targets.getAlbedo() : targets.getNormalDepth();
+    //! The denoise of a film writes to its own image, so the output of the targets keeps the film mean.
+    const NoorRHI::Buffer<NoorRHI::float4>& source = pass == FilmPass::DiffuseColor ? targets.getAlbedo()
+                                                     : pass == FilmPass::NoisyImage ? targets.getOutput()
+                                                                                    : targets.getNormalDepth();
     if (!film || film.getSize() != count)
         if (auto opened = Core::check(film.open(kept.device, count)); !opened)
             return opened;
@@ -563,6 +595,8 @@ std::expected<void, Core::Error> Engine::readPass(const FilmPass pass, const std
             values[index * 3] = hit ? value.x : 0.0f;
             values[index * 3 + 1] = hit ? -value.z : 0.0f;
             values[index * 3 + 2] = hit ? value.y : 0.0f;
+        } else if (pass == FilmPass::NoisyImage) {
+            std::memcpy(&values[index * 4], &value, sizeof(value));
         } else {
             values[index * 3] = value.x;
             values[index * 3 + 1] = value.y;

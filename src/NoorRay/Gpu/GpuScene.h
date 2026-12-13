@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -33,7 +35,17 @@ struct SceneContent {
     bool hasAlphaTest = false;
     bool hasSubsurface = false;
     bool hasEmissiveMeshes = false;
+    //! An instance with motion keys or a mesh with deformation keys, which only the timed traversal finds.
+    bool hasGeometryMotion = false;
     bool operator==(const SceneContent&) const = default;
+};
+
+//! The kernels that an update needs: the graph codes, the volume graph and the content that selects the variants.
+struct NextKernels {
+    std::vector<std::shared_ptr<const Materials::GraphCode>> graphCodes;
+    std::vector<std::shared_ptr<const Materials::GraphCode>> alphaGraphCodes;
+    std::shared_ptr<const Materials::GraphCode> volumeCode;
+    SceneContent content;
 };
 
 struct RasterDraw {
@@ -56,14 +68,20 @@ struct GpuSceneStats {
 class GpuScene {
 public:
     //! The kept images give the textures the images that a closed session left for the same bytes.
-    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<KeptImages> keptImages = nullptr);
+    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, const std::shared_ptr<KeptImages>& keptImages = nullptr);
     [[nodiscard]] std::expected<void, Core::Error> update(Scene::Scene& scene);
+    //! The kernels that the next update needs for the changes of the scene, without an upload; none when it keeps the kernels of the last update.
+    [[nodiscard]] std::expected<std::optional<NextKernels>, Core::Error> predictKernels(const Scene::Scene& scene);
+    //! Keeps the state of the last update for one more frame instead of an update; the scene keeps its changes for a later one.
+    void hold(bool cameraMoved) { lastChange = cameraMoved ? Scene::Change::Camera : Scene::Change::None; }
     //! tracesGaussians false builds no Gaussian TLAS and releases the one there is.
     [[nodiscard]] std::expected<void, Core::Error> buildAccelerationStructures(const Scene::Scene& scene, bool tracesGaussians);
     //! The medium kernels run the density graphs at each point instead of their sparse grids; takes effect at the next update.
     void setExactVolumeDensity(bool exact);
-    //! Moves the objects with motion keys to time in [0, 1] of the shutter; the light trees keep the synced bounds, which only steer the sampling.
-    [[nodiscard]] std::expected<void, Core::Error> setMotionTime(const Scene::Scene& scene, float time);
+    //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve for motion blur; empty opens the shutter evenly. The next update uploads it.
+    void setShutter(std::vector<float> quantiles);
+    //! Whether an instance, a light, a mesh or the active camera has motion keys, so that each ray takes a time of the shutter.
+    bool moves() const { return hostRecord.motion.z != 0; }
     //! False picks the lights by their power alone instead of by the light tree; a change uploads the record at once.
     [[nodiscard]] std::expected<void, Core::Error> setLightTree(bool enabled);
 
@@ -72,7 +90,7 @@ public:
     //! The changes that the last update applied, so that the renderer can restart accumulation or validate reservoirs.
     Scene::Change getLastChange() const { return lastChange; }
     //! True while the environment maps or a volume grid still bake on the device.
-    bool isBaking() const { return environment.isBaking() || volumes.isBaking() || lights.awaitsEmission(); }
+    bool isBaking() const { return volumes.isBaking() || lights.awaitsEmission(); }
     std::uint64_t getLightLayout() const { return lights.getLayout(); }
     std::uint64_t getLightTrees() const { return lights.getTrees(); }
     //! Each graph with varying emission and the number of its triangle lights, which its material kernel bakes each frame.
@@ -96,6 +114,8 @@ private:
     void updateInstanceFlags(const Scene::Scene& scene);
     [[nodiscard]] std::expected<void, Core::Error> uploadRasterDraws(const Scene::Scene& scene);
     [[nodiscard]] std::expected<void, Core::Error> uploadRecord();
+    //! The motion keys of the instances, the lights and the active camera, and the light motion records.
+    [[nodiscard]] std::expected<void, Core::Error> uploadMotion(const Scene::Scene& scene);
     void fillFlags();
 
     NoorRHI::Device* device = nullptr;
@@ -116,9 +136,13 @@ private:
     EnergyTables energy;
     NoorRHI::Buffer<Shaders::InstanceData> instances;
     std::vector<Shaders::InstanceData> instanceValues;
-    //! The transform of each instance on the device while motion blur moves them, else empty.
-    std::vector<Core::Transform> motionTransforms;
-    bool lightsMoved = false;
+    NoorRHI::Buffer<NoorRHI::MotionKey> motionKeys;
+    NoorRHI::Buffer<Shaders::LightMotion> lightMotion;
+    NoorRHI::Buffer<float> shutter;
+    std::vector<float> shutterValues;
+    bool shutterChanged = false;
+    //! The first key and the key count of each instance in dense order.
+    std::vector<NoorRHI::uint2> instanceMotion;
     NoorRHI::Buffer<Core::float4> instanceAttributes;
     std::vector<RasterDraw> rasterDraws;
     NoorRHI::Buffer<NoorRHI::uint2> rasterDrawRecords;

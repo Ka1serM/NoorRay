@@ -95,12 +95,3 @@ float powerHeuristic(float a, float b) {
     return a2 + b2 > 0.0 ? a2 / (a2 + b2) : 0.0;
 }
 
-//! Returns the chosen entry; pdf is its discrete probability.
-uint sampleAlias(Ptr<AliasEntry> table, uint count, float u, out float pdf) {
-    const float scaled = u * float(count);
-    const uint index = min(uint(scaled), count - 1);
-    const AliasEntry entry = table[index];
-    const uint chosen = scaled - float(index) < entry.threshold ? index : entry.alias;
-    pdf = chosen == index ? entry.pdf : table[chosen].pdf;
-    return chosen;
-}

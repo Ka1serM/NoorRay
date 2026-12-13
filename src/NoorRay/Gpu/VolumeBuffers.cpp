@@ -155,21 +155,34 @@ void VolumeBuffers::setExactDensity(const bool exact) {
     exactDensity = exact;
 }
 
-std::expected<void, Core::Error> VolumeBuffers::updateGraphCode(const std::span<const Scene::Volume> volumes) {
+std::expected<std::shared_ptr<const Materials::GraphCode>, Core::Error> VolumeBuffers::predictGraphCode(const std::span<const Scene::Volume> volumes) {
     const auto graphVolume =
         std::ranges::find_if(volumes, [](const Scene::Volume& volume) { return volume.kind == Scene::VolumeKind::Grid && volume.densityGraph; });
-    if (!exactDensity || graphVolume == volumes.end()) {
-        codeGraph.reset();
-        graphCode.reset();
-        return {};
-    }
+    if (!exactDensity || graphVolume == volumes.end())
+        return nullptr;
     if (codeGraph && codeGraph->hasSameProgram(*graphVolume->densityGraph))
-        return {};
+        return graphCode;
+    if (predictedGraph && predictedGraph->hasSameProgram(*graphVolume->densityGraph))
+        return predictedCode;
     std::expected<Materials::GraphCode, Core::Error> code = Materials::writeGraphCode(*graphVolume->densityGraph);
     if (!code)
         return std::unexpected(std::move(code.error()));
-    codeGraph = graphVolume->densityGraph;
-    graphCode = std::make_shared<const Materials::GraphCode>(std::move(*code));
+    predictedGraph = graphVolume->densityGraph;
+    predictedCode = std::make_shared<const Materials::GraphCode>(std::move(*code));
+    return predictedCode;
+}
+
+std::expected<void, Core::Error> VolumeBuffers::updateGraphCode(const std::span<const Scene::Volume> volumes) {
+    std::expected<std::shared_ptr<const Materials::GraphCode>, Core::Error> code = predictGraphCode(volumes);
+    if (!code)
+        return std::unexpected(std::move(code.error()));
+    if (!*code)
+        codeGraph.reset();
+    else if (*code == predictedCode)
+        codeGraph = predictedGraph;
+    graphCode = std::move(*code);
+    predictedGraph.reset();
+    predictedCode.reset();
     return {};
 }
 
@@ -179,13 +192,18 @@ namespace {
 bool isEmptyVolume(const Scene::Volume& volume) {
     if (volume.kind == Scene::VolumeKind::Sparse && volume.grids.empty())
         return true;
-    const bool emits = volume.emission.x > 0.0f || volume.emission.y > 0.0f || volume.emission.z > 0.0f || !volume.emissionGrid.empty()
-                       || (volume.kind == Scene::VolumeKind::Sparse && !volume.emissionFields.empty());
+    const Core::float3 rate = volume.emissionRate;
+    const bool emits = volume.emission.x > 0.0f || volume.emission.y > 0.0f || volume.emission.z > 0.0f || rate.x > 0.0f || rate.y > 0.0f || rate.z > 0.0f
+                       || !volume.emissionGrid.empty() || (volume.kind == Scene::VolumeKind::Sparse && !volume.emissionFields.empty());
     const bool extinct =
         volume.absorption.x + volume.absorption.y + volume.absorption.z + volume.scattering.x + volume.scattering.y + volume.scattering.z > 0.0f;
     return !emits && (volume.densityScale <= 0.0f || !extinct);
 }
 
+}
+
+bool VolumeBuffers::showsAny(const std::span<const Scene::Volume> volumes) {
+    return std::ranges::any_of(volumes, [](const Scene::Volume& volume) { return !isEmptyVolume(volume); });
 }
 
 std::expected<void, Core::Error> VolumeBuffers::update(NoorRHI::Device& device, const Scene::Scene& scene, GraphBakes& bakes, const TextureTable& textures) {

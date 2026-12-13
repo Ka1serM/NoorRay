@@ -37,6 +37,8 @@ struct MeshLayout {
     //! The first triangle corner of each face, and the Blender corner of each triangle corner.
     std::vector<std::uint32_t> faceTriangles;
     std::vector<std::uint32_t> triangleCorners;
+    //! Blender's triangle corners of a mesh with a face of more than four corners, whose triangulation follows the positions; empty for the others.
+    std::vector<std::uint32_t> blenderTriangles;
     std::array<std::vector<Core::float2>, Scene::maxUvSets> uvs;
     std::uint32_t uvAliases = 0;
     std::vector<std::uint32_t> colors;

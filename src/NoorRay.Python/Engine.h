@@ -8,6 +8,7 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -45,8 +46,8 @@ struct CameraView {
     std::optional<Core::float4> window;
 };
 
-//! A geometry pass of the first camera sample of each pixel.
-enum class FilmPass : std::uint8_t { Depth, Normal, DiffuseColor };
+//! A geometry pass of the first camera sample of each pixel, or the film before its denoise.
+enum class FilmPass : std::uint8_t { Depth, Normal, DiffuseColor, NoisyImage };
 
 struct FrameRange {
     int first = 0;
@@ -90,10 +91,24 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> open(std::uint32_t width, std::uint32_t height);
     //! Brings the scene to the Blender depsgraph; it reads the depsgraph through bpy, so the caller holds the GIL.
     [[nodiscard]] std::expected<void, Core::Error> sync(const Object& depsgraph, bool approximate);
-    //! Reads the transforms at the time of the depsgraph as motion key key of keys, after a sync at the frame.
+    //! Reads the transforms and the deformed vertices at the time of the depsgraph as motion key key of keys, after a sync at the frame.
     [[nodiscard]] std::expected<void, Core::Error> syncMotion(const Object& depsgraph, std::uint32_t key, std::uint32_t keys);
+    //! The lighting of a rendered viewport, which the next sync applies.
+    void setLighting(ViewportLighting lighting) { blender.setLighting(std::move(lighting)); }
     //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve; none turns motion blur off and removes the motion keys.
     void setShutter(std::vector<float> quantiles);
+    //! A frame of an animation render job; the frame right after the last one of the job continues its denoiser history (Renderer::setFilmContinues).
+    struct AnimationFrame {
+        std::uint64_t job = 0;
+        std::int64_t frame = 0;
+        bool operator==(const AnimationFrame&) const = default;
+    };
+    //! Whether the frame goes on from the last frame of the session.
+    bool continuesAnimation(const AnimationFrame& frame) const { return lastAnimationFrame == AnimationFrame{frame.job, frame.frame - 1}; }
+    void setAnimationFrame(const std::optional<AnimationFrame>& frame) {
+        session.getRenderer().setFilmContinues(frame && continuesAnimation(*frame));
+        lastAnimationFrame = frame;
+    }
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void configure(const EngineSettings& settings);
     //! A call with a new view restarts the accumulation; later syncs keep the view.
@@ -104,11 +119,13 @@ public:
     [[nodiscard]] std::expected<void, Core::Error> setEye(const Core::Transform& transform, float offsetX);
     //! Renders one frame; a viewport with shared images waits up to a limit for the GPU and OpenGL, and returns false without a frame past it.
     [[nodiscard]] std::expected<bool, Core::Error> render();
+    //! Renders frames until the film is complete, polling at most every interval; returns false when poll stopped the film.
+    [[nodiscard]] std::expected<bool, Core::Error> renderFilm(const std::function<bool()>& poll, std::chrono::nanoseconds interval);
     //! Denoises a final render that stopped before its samples; a complete one is denoised already.
     [[nodiscard]] std::expected<void, Core::Error> denoise();
     //! Writes the linear RGBA film, top row first.
     [[nodiscard]] std::expected<void, Core::Error> read(std::span<float> pixels);
-    //! Writes a geometry pass in Blender's space, top row first: one float per pixel for depth, else three.
+    //! Writes a pass in Blender's space, top row first: one float per pixel for depth, four for the noisy image, else three.
     [[nodiscard]] std::expected<void, Core::Error> readPass(FilmPass pass, std::span<float> values);
     //! Shares two film images with the current OpenGL context, which render and presentGl then need; the target is the last drawn RGBA16F texture.
     [[nodiscard]] std::expected<void, Core::Error> openGl();
@@ -129,6 +146,7 @@ public:
     bool isComplete() const { return !changed && session.getRenderer().isComplete(); }
     std::uint32_t getSampleCount() const { return session.getRenderer().getSampleCount(); }
     std::string getCompileNotice() const { return session.getRenderer().getCompileNotice(); }
+    Render::CompileProgress getCompileProgress() const { return session.getRenderer().getCompileProgress(); }
     //! The size of the last resize, also before the next render opens it.
     std::uint32_t getWidth() const { return session.getRenderer().getRequestedWidth(); }
     std::uint32_t getHeight() const { return session.getRenderer().getRequestedHeight(); }
@@ -137,6 +155,8 @@ public:
 
 private:
     void setProjection(Scene::Camera& camera, const CameraView& view) const;
+    //! The view keeps its own place; only a view through the scene camera, or a final render, takes the motion keys of the camera.
+    void applyCameraMotion();
     [[nodiscard]] std::expected<void, Core::Error> submit(NoorRHI::CommandList&& list);
     //! Drops the finished frames from inFlight, and notes whether the last of them was slow.
     void retireFinished();
@@ -174,6 +194,7 @@ private:
     std::optional<CameraView> view;
     std::optional<Core::float4> window;
     bool changed = true;
+    std::optional<AnimationFrame> lastAnimationFrame;
     //! The frames since the last change, for DLSS-RR.
     std::uint32_t frames = 0;
 };

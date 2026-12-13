@@ -395,7 +395,8 @@ const float* Graph::constantOf(const std::uint32_t value) const {
     return instruction.op == GraphOp::Constant ? &source.constants[instruction.index] : nullptr;
 }
 
-std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, const std::span<const Core::float4> parameters) const {
+std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, const std::span<const Core::float4> parameters,
+                                                   const std::span<const GraphInputValue> knownInputs) const {
     std::vector<std::optional<Values>> values(value + 1);
     for (std::uint32_t index = 0; index <= value; ++index) {
         const GraphInstruction& instruction = source.instructions[index];
@@ -433,6 +434,10 @@ std::optional<Core::float4> Graph::evaluateUniform(const std::uint32_t value, co
                 values[index] = blackbody(component(0, 0));
             break;
         case GraphOp::Input:
+            for (const GraphInputValue& known : knownInputs)
+                if (static_cast<GraphInput>(instruction.index) == known.input)
+                    values[index] = Values{known.value.x, known.value.y, known.value.z, known.value.w};
+            break;
         case GraphOp::Texture:
         case GraphOp::Reflect:
         case GraphOp::Refract:
@@ -745,6 +750,51 @@ bool Graph::reads(const GraphOutput output, const GraphInput input) const {
             used[operand] = true;
     }
     return false;
+}
+
+std::expected<Graph, Core::Error> makeTransparencyGraph(const Graph& graph) {
+    const Graph::Source& from = graph.getSource();
+    std::vector<bool> used(from.instructions.size());
+    used[graph.getOutput(GraphOutput::Transparency)] = true;
+    for (std::size_t index = from.instructions.size(); index-- > 0;)
+        if (used[index])
+            for (const std::uint32_t operand : graph.operands(from.instructions[index]))
+                used[operand] = true;
+    Graph::Source slice;
+    slice.parameters = from.parameters;
+    std::vector<std::uint32_t> moved(from.instructions.size());
+    for (std::size_t index = 0; index < from.instructions.size(); ++index) {
+        if (!used[index])
+            continue;
+        GraphInstruction instruction = from.instructions[index];
+        const std::span<const std::uint32_t> operands = graph.operands(instruction);
+        instruction.first = static_cast<std::uint32_t>(slice.operands.size());
+        for (const std::uint32_t operand : operands)
+            slice.operands.push_back(moved[operand]);
+        //! The slots and textures that the slice reads alone count, so that materials whose transparency is the same program share it.
+        if (instruction.op == GraphOp::Constant) {
+            const std::span<const float> values = graph.getConstants().subspan(instruction.index, instruction.width);
+            instruction.index = static_cast<std::uint16_t>(slice.constants.size());
+            slice.constants.insert(slice.constants.end(), values.begin(), values.end());
+        } else if (instruction.op == GraphOp::Parameter) {
+            slice.parameterSlots = std::max<std::uint32_t>(slice.parameterSlots, instruction.index + 1u);
+        } else if (instruction.op == GraphOp::Texture) {
+            slice.textureCount = std::max<std::uint32_t>(slice.textureCount, instruction.index + 1u);
+        }
+        moved[index] = static_cast<std::uint32_t>(slice.instructions.size());
+        slice.instructions.push_back(instruction);
+    }
+    //! The other outputs read one zero, which the graph code writes and the alpha test never reads.
+    const auto zero = static_cast<std::uint32_t>(slice.instructions.size());
+    slice.instructions.push_back({GraphOp::Constant, 4, static_cast<std::uint16_t>(slice.constants.size()), 0, 0});
+    slice.constants.insert(slice.constants.end(), 4, 0.0f);
+    slice.outputs.fill(zero);
+    slice.outputs[static_cast<std::size_t>(GraphOutput::Transparency)] = moved[graph.getOutput(GraphOutput::Transparency)];
+    std::erase_if(slice.parameters, [&](const GraphParameter& parameter) { return parameter.slot >= slice.parameterSlots; });
+    Graph result;
+    if (auto opened = result.open(std::move(slice), "the transparency of a graph"); !opened)
+        return std::unexpected(std::move(opened.error()));
+    return result;
 }
 
 bool Graph::hasSameProgram(const Graph& other) const {

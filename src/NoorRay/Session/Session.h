@@ -26,8 +26,8 @@ class Session {
 public:
     //! Shares another session's pipelines on the device, as the material previews do, and takes the texture images a closed session kept.
     [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::uint32_t width, std::uint32_t height,
-                                                        std::shared_ptr<Render::PipelineCache> pipelines = nullptr,
-                                                        std::shared_ptr<Gpu::KeptImages> keptImages = nullptr);
+                                                        const std::shared_ptr<Render::PipelineCache>& pipelines = nullptr,
+                                                        const std::shared_ptr<Gpu::KeptImages>& keptImages = nullptr);
     //! A session holds the animation of one file; importing a second animated file fails.
     [[nodiscard]] std::expected<void, Core::Error> importFile(const std::filesystem::path& path);
     //! The render settings of the last .nrs file that keeps them, which saveFile writes again.
@@ -43,8 +43,10 @@ public:
     //! Empties the slot and removes the texture from the scene when nothing else uses it.
     void clearMaterialTexture(Scene::MaterialHandle material, Scene::TextureSlot slot);
 
-    //! Uploads the scene changes; called before the frame's list opens, it frees the upload's temporary resources as it goes.
+    //! Uploads the scene changes before the frame's list opens; after a traced frame, changes that need new kernels wait while those compile.
     [[nodiscard]] std::expected<void, Core::Error> update();
+    //! True while the last update kept the scene changes for later, so that the scene must keep the data that they upload.
+    bool isHolding() const { return holding; }
     //! Applies the scene changes that update has not, and records one frame into the renderer's display image.
     [[nodiscard]] std::expected<void, Core::Error> record(NoorRHI::CommandList& list);
 
@@ -53,7 +55,7 @@ public:
     std::optional<PickResult> takePick();
 
     //! The shutter times in [0, 1] at evenly spaced quantiles of the shutter curve for motion blur; empty opens the shutter evenly.
-    void setShutter(std::vector<float> quantiles) { shutter = std::move(quantiles); }
+    void setShutter(std::vector<float> quantiles) { gpuScene.setShutter(std::move(quantiles)); }
 
     Scene::Scene& getScene() { return scene; }
     const Scene::Scene& getScene() const { return scene; }
@@ -66,8 +68,8 @@ public:
 
 private:
     [[nodiscard]] std::expected<void, Core::Error> ensureCamera();
-    //! The shutter time of the next sample: a van der Corput sequence over the samples, so that each power of two of them covers the shutter evenly.
-    float motionTime() const;
+    //! True when the kernels of the scene changes are ready, or the frames do not wait for them.
+    [[nodiscard]] std::expected<bool, Core::Error> isNextReady();
 
     NoorRHI::Device* device = nullptr;
     Scene::Scene scene;
@@ -75,11 +77,11 @@ private:
     std::optional<Render::RenderOptions> sceneOptions;
     Gpu::GpuScene gpuScene;
     Render::Renderer renderer;
-    std::vector<float> shutter;
-    //! The camera transform of the last sample while the camera has motion keys.
-    std::optional<Core::Transform> motionCamera;
     //! True from update to the record of the same frame.
     bool updated = false;
+    bool holding = false;
+    //! The camera of the last held frame, so that a camera move restarts the film while the scene waits.
+    std::optional<Scene::Camera> heldCamera;
     NoorRHI::Readback<std::uint32_t> pickReadback;
     bool pickPending = false;
 };

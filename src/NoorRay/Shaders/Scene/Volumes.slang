@@ -290,27 +290,6 @@ float filledDensity(VolumeRecord volume, uint kind, float3 worldPoint, float3 lo
     return max(output.emission.x, 0.0);
 }
 
-//! Density at a world point times the density scale and the share that the volume fills.
-float volumeDensity(VolumeRecord volume, float3 worldPoint) {
-    const float scale = volume.boundsMin.w;
-    const float3 p = transformPoint(volume.worldToObject, worldPoint);
-    if (any(p < volume.boundsMin.xyz) || any(p > volume.boundsMax.xyz))
-        return 0.0;
-    const uint kind = volumeKind(volume);
-    if (kind == volumeKindHomogeneous)
-        return scale;
-    if (kind == volumeKindBricks) {
-        float3 emission;
-        float3 albedo;
-        return brickSample(volume, p, emission, albedo) * scale;
-    }
-    const float3 uvw = volumePosition(volume, p);
-    const float filled = volumeFilled(volume, uvw);
-    if (filled <= 0.0)
-        return 0.0;
-    return filled * filledDensity(volume, kind, worldPoint, p, uvw) * scale;
-}
-
 float3 gridEmission(VolumeRecord volume, float3 uvw) {
     if (volume.volumeTextures.w != 0u)
         return volumeTexture(volume, volume.volumeTextures.w, uvw).xyz;
@@ -329,23 +308,6 @@ float3 gridEmission(VolumeRecord volume, float3 uvw) {
     return sum;
 }
 
-//! The emission per metre at a world point that does not depend on the density.
-float3 volumeEmissionRate(VolumeRecord volume, float3 worldPoint) {
-    const float3 rate = float3(volume.absorption.w, volume.scattering.w, volume.emission.w);
-    const float3 p = transformPoint(volume.worldToObject, worldPoint);
-    if (volume.maskResolution.w == 0 || any(p < volume.boundsMin.xyz) || any(p > volume.boundsMax.xyz))
-        return float3(0.0, 0.0, 0.0);
-    if (volumeKind(volume) == volumeKindBricks) {
-        float3 emission;
-        float3 albedo;
-        brickSample(volume, p, emission, albedo);
-        return emission;
-    }
-    const float3 uvw = volumePosition(volume, p);
-    const float filled = volumeFilled(volume, uvw);
-    return filled * (rate + (volume.flags.x != 0 ? gridEmission(volume, uvw) : float3(0.0, 0.0, 0.0)));
-}
-
 //! An upper bound of the extinction (any wavelength) inside the volume: spectra from the RGB basis never exceed the largest RGB component.
 float volumeMajorant(VolumeRecord volume) {
     const uint kind = volumeKind(volume);
@@ -354,19 +316,29 @@ float volumeMajorant(VolumeRecord volume) {
     return max(volume.extinctionBound * density * volume.boundsMin.w, asfloat(volume.maskResolution.w));
 }
 
-//! The density times the density scale, the emission per metre and the colour at a world point, with one lookup for a brick volume.
+//! The density times the density scale, the emission per metre and the colour at a world point; each kind looks up its point once.
 float volumeSample(VolumeRecord volume, float3 worldPoint, out float3 emission, out float3 albedo) {
     emission = float3(0.0, 0.0, 0.0);
     albedo = float3(1.0, 1.0, 1.0);
-    if (volumeKind(volume) != volumeKindBricks) {
-        if (volume.maskResolution.w != 0)
-            emission = volumeEmissionRate(volume, worldPoint);
-        return volumeDensity(volume, worldPoint);
-    }
     const float3 p = transformPoint(volume.worldToObject, worldPoint);
     if (any(p < volume.boundsMin.xyz) || any(p > volume.boundsMax.xyz))
         return 0.0;
-    return brickSample(volume, p, emission, albedo) * volume.boundsMin.w;
+    const float scale = volume.boundsMin.w;
+    const uint kind = volumeKind(volume);
+    if (kind == volumeKindBricks)
+        return brickSample(volume, p, emission, albedo) * scale;
+    const float3 uvw = volumePosition(volume, p);
+    const bool emits = volume.maskResolution.w != 0;
+    //! The emission that does not depend on the density fills the volume as the density does; a homogeneous density fills the bounds.
+    const float filled = kind != volumeKindHomogeneous || emits ? volumeFilled(volume, uvw) : 1.0;
+    if (emits)
+        emission = filled * (float3(volume.absorption.w, volume.scattering.w, volume.emission.w)
+                             + (volume.flags.x != 0 ? gridEmission(volume, uvw) : float3(0.0, 0.0, 0.0)));
+    if (kind == volumeKindHomogeneous)
+        return scale;
+    if (filled <= 0.0)
+        return 0.0;
+    return filled * filledDensity(volume, kind, worldPoint, p, uvw) * scale;
 }
 
 //! The RGB absorption and scattering per metre of a volume at a density and colour: with a colour atlas, scattering at colour 1 times the colour and

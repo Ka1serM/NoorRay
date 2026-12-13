@@ -50,25 +50,34 @@ void PipelineCache::markReady(NoorRHI::Device& device, bool& ready, const std::c
     NoorRHI::Interop::savePipelineCacheInBackground(device);
 }
 
-std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& device, const std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
-                                                              const std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes) {
-    if (!recentSets.empty() && std::ranges::equal(codes, graphCodes) && std::ranges::equal(alphaCodes, alphaGraphCodes))
-        return {};
-    graphCodes.assign(codes.begin(), codes.end());
-    alphaGraphCodes.assign(alphaCodes.begin(), alphaCodes.end());
-    if (auto spliced = spliceMaterials(graphCodes); !spliced)
-        return spliced;
+PipelineCache::GraphSet PipelineCache::makeSet(const std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
+                                               const std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes) {
     GraphSet set{Core::hashSeed, {}, Core::hashSeed};
-    for (const std::shared_ptr<const Materials::GraphCode>& code : graphCodes) {
+    for (const std::shared_ptr<const Materials::GraphCode>& code : codes) {
         set.key = Core::combineHash(set.key, code->key);
         set.graphs.push_back(code->key);
-        if (auto opened = openMaterial(device, *code); !opened)
-            return std::unexpected(std::move(opened.error()));
     }
-    for (const std::shared_ptr<const Materials::GraphCode>& code : alphaGraphCodes)
+    for (const std::shared_ptr<const Materials::GraphCode>& code : alphaCodes)
         set.alphaKey = Core::combineHash(set.alphaKey, code->key);
     set.key = Core::combineHash(set.key, set.alphaKey);
-    if (auto opened = openAlphaDonors(); !opened)
+    return set;
+}
+
+std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& device, const std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
+                                                              const std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes) {
+    if (current.key != 0 && std::ranges::equal(codes, current.codes) && std::ranges::equal(alphaCodes, current.alphaCodes))
+        return {};
+    current.codes.assign(codes.begin(), codes.end());
+    current.alphaCodes.assign(alphaCodes.begin(), alphaCodes.end());
+    if (auto spliced = spliceMaterials(current.codes); !spliced)
+        return spliced;
+    for (const std::shared_ptr<const Materials::GraphCode>& code : current.codes)
+        if (auto opened = openMaterial(device, *code); !opened)
+            return std::unexpected(std::move(opened.error()));
+    GraphSet set = makeSet(current.codes, current.alphaCodes);
+    current.key = set.key;
+    current.alphaKey = set.alphaKey;
+    if (auto opened = openAlphaDonors(current.alphaCodes); !opened)
         return opened;
     std::erase_if(recentSets, [&](const GraphSet& other) { return other.key == set.key; });
     recentSets.push_back(std::move(set));
@@ -76,24 +85,69 @@ std::expected<void, Core::Error> PipelineCache::setGraphCodes(NoorRHI::Device& d
     return {};
 }
 
-std::expected<void, Core::Error> PipelineCache::openAlphaDonors() {
-    for (const std::shared_ptr<const Materials::GraphCode>& code : alphaGraphCodes) {
+std::expected<void, Core::Error> PipelineCache::stageGraphCodes(NoorRHI::Device& device,
+                                                                const std::span<const std::shared_ptr<const Materials::GraphCode>> codes,
+                                                                const std::span<const std::shared_ptr<const Materials::GraphCode>> alphaCodes,
+                                                                const std::shared_ptr<const Materials::GraphCode>& volume) {
+    if (staged && std::ranges::equal(codes, staged->codes) && std::ranges::equal(alphaCodes, staged->alphaCodes) && staged->volume == volume)
+        return {};
+    Graphs next{{codes.begin(), codes.end()}, {alphaCodes.begin(), alphaCodes.end()}, volume};
+    if (auto spliced = spliceMaterials(next.codes); !spliced)
+        return spliced;
+    for (const std::shared_ptr<const Materials::GraphCode>& code : next.codes)
+        if (auto opened = openMaterial(device, *code); !opened)
+            return std::unexpected(std::move(opened.error()));
+    GraphSet set = makeSet(next.codes, next.alphaCodes);
+    next.key = set.key;
+    next.alphaKey = set.alphaKey;
+    if (auto opened = openAlphaDonors(next.alphaCodes); !opened)
+        return opened;
+    staged = std::move(next);
+    std::erase_if(recentSets, [&](const GraphSet& other) { return other.key == set.key; });
+    recentSets.push_back(std::move(set));
+    if (staged->volume)
+        keepVolumeCode(staged->volume->key);
+    dropUnusedSets();
+    return {};
+}
+
+std::expected<void, Core::Error> PipelineCache::openAlphaDonors(const std::span<const std::shared_ptr<const Materials::GraphCode>> codes) {
+    std::vector<std::pair<const Materials::GraphCode*, AlphaDonor*>> pending;
+    for (const std::shared_ptr<const Materials::GraphCode>& code : codes) {
         std::unique_ptr<AlphaDonor>& donor = alphaDonors[code->key];
         if (donor)
             continue;
         donor = std::make_unique<AlphaDonor>();
-        if (auto spliced = Materials::spliceGraphShader(*Shaders::alphaGraph[0], *code, donor->code, donor->shader, Materials::alphaGraphFunctionName);
-            !spliced) {
-            alphaDonors.erase(code->key);
-            return spliced;
-        }
+        pending.emplace_back(code.get(), donor.get());
     }
+    std::vector<std::expected<void, Core::Error>> results(pending.size());
+    std::atomic<std::size_t> next = 0;
+    {
+        std::vector<std::jthread> workers(std::min<std::size_t>(std::max(std::thread::hardware_concurrency(), 1u), pending.size()));
+        for (std::jthread& worker : workers)
+            worker = std::jthread([&] {
+                for (std::size_t index = next++; index < pending.size(); index = next++)
+                    results[index] = Materials::spliceGraphShader(*Shaders::alphaGraph[0], *pending[index].first, pending[index].second->code,
+                                                                  pending[index].second->shader, Materials::alphaGraphFunctionName);
+            });
+    }
+    for (std::size_t index = 0; index < pending.size(); ++index)
+        if (!results[index]) {
+            for (const auto& [code, donor] : pending)
+                alphaDonors.erase(code->key);
+            return results[index];
+        }
     return {};
 }
 
 void PipelineCache::dropUnusedSets() {
-    while (recentSets.size() > keptSets)
-        recentSets.erase(recentSets.begin());
+    const auto kept = [&](const GraphSet& set) { return set.key == current.key || (staged && set.key == staged->key); };
+    while (recentSets.size() > keptSets) {
+        const auto oldest = std::ranges::find_if(recentSets, [&](const GraphSet& set) { return !kept(set); });
+        if (oldest == recentSets.end())
+            break;
+        recentSets.erase(oldest);
+    }
     const auto unused = [&](const auto& item) {
         return std::ranges::none_of(recentSets, [&](const GraphSet& set) { return std::ranges::contains(set.graphs, item.first); });
     };
@@ -102,21 +156,36 @@ void PipelineCache::dropUnusedSets() {
         const std::uint64_t key = item.second->alphaKey;
         return key != 0 && std::ranges::none_of(recentSets, [&](const GraphSet& set) { return set.alphaKey == key; });
     });
+    const auto donates = [&](const std::span<const std::shared_ptr<const Materials::GraphCode>> codes, const std::uint64_t key) {
+        return std::ranges::contains(codes, key, [](const auto& code) { return code->key; });
+    };
     std::erase_if(alphaDonors,
-                  [&](const auto& item) { return !std::ranges::contains(alphaGraphCodes, item.first, [](const auto& code) { return code->key; }); });
+                  [&](const auto& item) { return !donates(current.alphaCodes, item.first) && !(staged && donates(staged->alphaCodes, item.first)); });
 }
 
-void PipelineCache::setVolumeGraphCode(std::shared_ptr<const Materials::GraphCode> code) {
-    volumeCode = std::move(code);
-    if (!volumeCode || (!recentVolumeCodes.empty() && recentVolumeCodes.back() == volumeCode->key))
+void PipelineCache::setVolumeGraphCode(const std::shared_ptr<const Materials::GraphCode>& code) {
+    current.volume = code;
+    if (current.volume)
+        keepVolumeCode(current.volume->key);
+}
+
+void PipelineCache::keepVolumeCode(const std::uint64_t key) {
+    if (!recentVolumeCodes.empty() && recentVolumeCodes.back() == key)
         return;
-    std::erase(recentVolumeCodes, volumeCode->key);
-    recentVolumeCodes.push_back(volumeCode->key);
-    while (recentVolumeCodes.size() > keptSets)
-        recentVolumeCodes.erase(recentVolumeCodes.begin());
+    std::erase(recentVolumeCodes, key);
+    recentVolumeCodes.push_back(key);
+    const auto kept = [&](const std::uint64_t other) {
+        return (current.volume && other == current.volume->key) || (staged && staged->volume && other == staged->volume->key);
+    };
+    while (recentVolumeCodes.size() > keptSets) {
+        const auto oldest = std::ranges::find_if(recentVolumeCodes, [&](const std::uint64_t other) { return !kept(other); });
+        if (oldest == recentVolumeCodes.end())
+            break;
+        recentVolumeCodes.erase(oldest);
+    }
     std::erase_if(graphKernels, [&](const auto& item) {
-        const std::uint64_t key = item.second->volumeKey;
-        return key != 0 && key != emptyVolumeCode.key && !std::ranges::contains(recentVolumeCodes, key);
+        const std::uint64_t volumeKey = item.second->volumeKey;
+        return volumeKey != 0 && volumeKey != emptyVolumeCode.key && !std::ranges::contains(recentVolumeCodes, volumeKey);
     });
 }
 
@@ -135,18 +204,18 @@ std::expected<PipelineCache::GraphCalls, Core::Error> PipelineCache::getGraphCal
 }
 
 std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openGraphs(NoorRHI::Device& device, const NoorRHI::Shader& shader, const GraphCalls calls,
-                                                                              const bool async) {
+                                                                              const bool async, const Graphs& graphs) {
     if (emptyVolumeCode.code.empty()) {
         std::expected<Materials::GraphCode, Core::Error> empty = writeEmptyGraphCode();
         if (!empty)
             return std::unexpected(std::move(empty.error()));
         emptyVolumeCode = std::move(*empty);
     }
-    if (recentSets.empty())
+    if (graphs.key == 0)
         return Core::fail(Core::ErrorCode::InvalidState, std::format("{} runs graphs, but the pipeline cache has no graph codes", shader.entryPoint));
-    const Materials::GraphCode& volume = volumeCode ? *volumeCode : emptyVolumeCode;
+    const Materials::GraphCode& volume = graphs.volume ? *graphs.volume : emptyVolumeCode;
     const std::uint64_t volumeKey = calls.volume ? volume.key : 0;
-    const std::uint64_t alphaKey = calls.alpha ? recentSets.back().alphaKey : 0;
+    const std::uint64_t alphaKey = calls.alpha ? graphs.alphaKey : 0;
     const std::uint64_t key =
         Core::combineHash(Core::combineHash(Core::hashValue(reinterpret_cast<std::uintptr_t>(&shader), Core::hashSeed), volumeKey), alphaKey);
     std::unique_ptr<Compute>& entry = graphKernels[key];
@@ -169,8 +238,8 @@ std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openGraphs(No
         entry->shader = base;
     }
     std::vector<const NoorRHI::Shader*> donors;
-    donors.reserve(alphaGraphCodes.size());
-    for (const std::shared_ptr<const Materials::GraphCode>& code : alphaGraphCodes)
+    donors.reserve(graphs.alphaCodes.size());
+    for (const std::shared_ptr<const Materials::GraphCode>& code : graphs.alphaCodes)
         donors.push_back(&alphaDonors.at(code->key)->shader);
     //! The volume graph goes in first: the link copies a graph function of each alpha graph, which the splice would take for the volume graph.
     if (calls.alpha) {
@@ -179,6 +248,8 @@ std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openGraphs(No
             return std::unexpected(std::move(done.error()));
         }
     }
+    //! Only the kernel without scene graphs stays on disk for good; the code of a scene's graphs shares the bounded space of the material kernels.
+    entry->shader.keepsPipeline = !(calls.volume && graphs.volume) && donors.empty();
     Core::Log::info("compiling {} with the volume graph {:016x} and {} alpha graphs {:016x}{}", shader.entryPoint, volumeKey, donors.size(), alphaKey,
                     async ? " in the background" : "");
     if (auto opened = async ? entry->pipeline.openAsync(device, entry->shader) : entry->pipeline.open(device, entry->shader); !opened) {
@@ -190,12 +261,13 @@ std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openGraphs(No
     return entry.get();
 }
 
-std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openCompute(NoorRHI::Device& device, const NoorRHI::Shader& shader, const bool async) {
+std::expected<PipelineCache::Compute*, Core::Error> PipelineCache::openCompute(NoorRHI::Device& device, const NoorRHI::Shader& shader, const bool async,
+                                                                               const bool next) {
     std::expected<GraphCalls, Core::Error> calls = getGraphCalls(shader);
     if (!calls)
         return std::unexpected(std::move(calls.error()));
     if (calls->volume || calls->alpha)
-        return openGraphs(device, shader, *calls, async);
+        return openGraphs(device, shader, *calls, async, next && staged ? *staged : current);
     std::unique_ptr<Compute>& entry = computes[&shader];
     if (entry)
         return entry.get();
@@ -252,6 +324,7 @@ std::expected<PipelineCache::Material*, Core::Error> PipelineCache::openMaterial
             return std::unexpected(std::move(spliced.error()));
         }
     }
+    entry->shader.keepsPipeline = false;
     Core::Log::info("compiling the material kernel of the graph {:016x} in the background", code.key);
     if (auto opened = entry->pipeline.openAsync(device, entry->shader); !opened) {
         materials.erase(code.key);
@@ -265,9 +338,9 @@ std::expected<PipelineCache::Material*, Core::Error> PipelineCache::openMaterial
 std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::getMaterial(NoorRHI::Device& device, const std::uint32_t program) {
     if (program == 0)
         return get(device, *Shaders::evaluateFixedMaterials[0]);
-    if (program > graphCodes.size())
+    if (program > current.codes.size())
         return Core::fail(Core::ErrorCode::InvalidArgument, std::format("the material program {} has no graph", program));
-    const Materials::GraphCode& code = *graphCodes[program - 1];
+    const Materials::GraphCode& code = *current.codes[program - 1];
     std::expected<Material*, Core::Error> entry = openMaterial(device, code);
     if (!entry)
         return std::unexpected(std::move(entry.error()));
@@ -280,7 +353,7 @@ std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::getMa
 }
 
 std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::get(NoorRHI::Device& device, const NoorRHI::Shader& shader) {
-    std::expected<Compute*, Core::Error> entry = openCompute(device, shader, false);
+    std::expected<Compute*, Core::Error> entry = openCompute(device, shader, false, false);
     if (!entry)
         return std::unexpected(std::move(entry.error()));
     if (auto waited = (*entry)->pipeline.wait(); !waited) {
@@ -291,13 +364,32 @@ std::expected<const NoorRHI::ComputePipeline*, Core::Error> PipelineCache::get(N
     return &(*entry)->pipeline;
 }
 
-std::expected<bool, Core::Error> PipelineCache::isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader) {
-    std::expected<Compute*, Core::Error> entry = openCompute(device, shader, true);
+std::expected<bool, Core::Error> PipelineCache::isReady(NoorRHI::Device& device, const NoorRHI::Shader& shader, const bool next) {
+    std::expected<Compute*, Core::Error> entry = openCompute(device, shader, true, next);
     if (!entry)
         return std::unexpected(std::move(entry.error()));
     if (!(*entry)->pipeline.isReady())
         return false;
-    return get(device, shader).transform([](const auto*) { return true; });
+    if (auto waited = (*entry)->pipeline.wait(); !waited) {
+        Core::Log::error("compiling {} failed: {}", shader.entryPoint, waited.error().message);
+        return Core::fail(std::move(waited.error()));
+    }
+    markReady(device, (*entry)->ready, (*entry)->start, shader.entryPoint);
+    return true;
+}
+
+void PipelineCache::countMaterials(NoorRHI::Device& device, CompileProgress& progress, const bool next) {
+    for (const std::shared_ptr<const Materials::GraphCode>& code : next&& staged ? staged->codes : current.codes) {
+        const auto found = materials.find(code->key);
+        if (found == materials.end() || !found->second->submitted)
+            continue;
+        ++progress.total;
+        Material& material = *found->second;
+        if (!material.pipeline.isReady())
+            continue;
+        ++progress.ready;
+        markReady(device, material.ready, material.start, std::format("the material kernel of the graph {:016x}", code->key));
+    }
 }
 
 }

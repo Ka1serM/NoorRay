@@ -473,7 +473,8 @@ void TextureTable::settle(Reader& reader, Diagnostics& diagnostics, Scene::Scene
         const std::optional<NoorRHI::ImageFormat> unorm = unormOf(texture.format);
         if (unorm)
             texture.format = *unorm;
-        texture.srgb = isSrgb(entry.space) && (unorm || NoorRHI::getFormatInfo(texture.format).blockExtent == 1);
+        //! BC6H keeps its blocks too: as Cycles converts an sRGB float image, a lookup decodes its filtered texels.
+        texture.srgb = isSrgb(entry.space);
         //! A non-linear curve holds only in [0, 1], so float texels convert here instead of on the GPU.
         if (const std::vector<float>* conversion = isDirect(entry.space) ? nullptr : gpuConversion(reader, entry.space)) {
             if (isFloat(texture.format) && !isLinear(*conversion)) {
@@ -530,6 +531,7 @@ void TextureTable::removeUnused(Scene::Scene& scene, const std::set<std::pair<st
     std::erase_if(textures, [&](const auto& entry) { return unused(entry.second.texture); });
     std::erase_if(iesTables, [&](const auto& entry) { return unused(entry.second); });
     std::erase_if(skyTables, [&](const auto& entry) { return unused(entry.second); });
+    std::erase_if(files, [&](const auto& entry) { return unused(entry.second); });
     std::vector<Scene::TextureHandle> removed;
     for (std::uint32_t dense = 0; dense < scene.getTextures().size(); ++dense)
         if (unused(scene.getTextures().keyAt(dense)))
@@ -540,7 +542,7 @@ void TextureTable::removeUnused(Scene::Scene& scene, const std::set<std::pair<st
 
 void TextureTable::start(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, const Object& image) {
     const std::string space = reader.text(reader.get(image, "colorspace_settings"), "name");
-    if (reader.text(image, "source") != "FILE" || (!isDirect(space) && !gpuConversion(reader, space)))
+    if (reader.text(image, "source") != "FILE" || reader.flag(image, "is_dirty") || (!isDirect(space) && !gpuConversion(reader, space)))
         return;
     Core::MappedFile mapped;
     if (!reader.find(image, "packed_file") && !mapped.open(absolutePath(reader, image, reader.text(image, "filepath"))))
@@ -579,6 +581,10 @@ ImageTexture TextureTable::get(Reader& reader, Diagnostics& diagnostics, Scene::
     if (source == "TILED") {
         texture = readTiles(reader, image, name, space, limit, !needsTexels, change, result);
         problem = "no tile of it has a readable file";
+    } else if (reader.flag(image, "is_dirty")) {
+        //! A painted image that is not saved yet differs from its file, so its texels come from Blender.
+        texture = readPixels(reader, image, name, space, change);
+        problem = "it has no pixels";
     } else {
         std::span<const std::byte> encoded;
         Core::MappedFile mapped;
@@ -693,6 +699,35 @@ std::expected<Scene::TextureHandle, Core::Error> TextureTable::ies(Scene::Scene&
     const Scene::TextureHandle texture = scene.addTexture(Materials::makeIesTexture(*parsed, name));
     iesTables.emplace(key, texture);
     return texture;
+}
+
+Scene::TextureHandle TextureTable::file(Reader& reader, Diagnostics& diagnostics, Scene::Scene& scene, const std::string& path, const bool needsTexels) {
+    const auto key = std::make_pair(path, needsTexels);
+    if (const auto found = files.find(key); found != files.end() && scene.find(found->second))
+        return found->second;
+    const std::string name = std::filesystem::path(path).filename().string();
+    const Object decoded = reader.helper("file_texels", std::array{reader.string(path)});
+    if (reader.failed())
+        return {};
+    std::optional<Scene::Texture> texture;
+    if (decoded) {
+        const Values size = reader.values(reader.at(decoded, 0));
+        const std::span<const std::byte> bytes = reader.bytes(reader.at(decoded, 1));
+        const auto width = static_cast<std::uint32_t>(size.values[0]);
+        const auto height = static_cast<std::uint32_t>(size.values[1]);
+        if (reader.failed())
+            return {};
+        texture =
+            Materials::TextureCache::fromRgbaFloat(name, width, height, std::span(reinterpret_cast<const float*>(bytes.data()), bytes.size() / sizeof(float)));
+        Materials::TextureCache::toHalfFloats(*texture);
+    } else {
+        diagnostics.warn(std::format("image '{}' is magenta, because this Blender cannot give its texels", name));
+        texture = Materials::TextureCache::fromRgba8(name, 1, 1, missingTexel, false);
+    }
+    resize(*texture, limit, resolution, !needsTexels);
+    const Scene::TextureHandle handle = scene.addTexture(std::move(*texture));
+    files.insert_or_assign(key, handle);
+    return handle;
 }
 
 Scene::TextureHandle TextureTable::sky(Scene::Scene& scene, const std::string& name, const SkySettings& settings) {

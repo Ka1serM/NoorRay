@@ -35,6 +35,7 @@ public:
     void closeLightingSplit() {
         lighting = {};
         demodulation = {};
+        shutter = {};
         filmSums = {};
     }
     const NoorRHI::Buffer<NoorRHI::Atomic<float>>& getLighting() const { return lighting; }
@@ -49,6 +50,7 @@ private:
     NoorRHI::Buffer<NoorRHI::uint4> pixels;
     NoorRHI::Buffer<NoorRHI::Atomic<float>> lighting;
     NoorRHI::Buffer<NoorRHI::float4> demodulation;
+    NoorRHI::Buffer<NoorRHI::float4> shutter;
     NoorRHI::Buffer<float> filmSums;
     NoorRHI::StorageTextureHandle shared;
     std::uint32_t width = 0;

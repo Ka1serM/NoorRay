@@ -1,9 +1,9 @@
 #pragma once
 
 #include <array>
-#include <initializer_list>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <string_view>
@@ -98,6 +98,10 @@ inline bool flag(const NodeRef node, const std::string_view name) {
 }
 inline std::span<const float> numbers(const NodeRef node, const std::string_view name) {
     return numbers(node->properties, name);
+}
+//! The NoorRay Mipmaps setting of an image or environment texture node; a tree without it, as one that Blender made without the add-on, keeps mipmaps.
+inline bool usesMipmaps(const NodeRef node) {
+    return !findProperty(node->properties, "noorray_mipmaps") || flag(node, "noorray_mipmaps");
 }
 
 //! The links of the trees that a compile reads, indexed once per tree.

@@ -179,7 +179,7 @@ bool channelsExpress(const Scene::Instance&, const Scene::Instance& a, const Sce
     constexpr auto others = ~std::to_underlying(Scene::InstanceFlags::Hidden);
     return a.mesh == b.mesh && (std::to_underlying(a.flags) & others) == (std::to_underlying(b.flags) & others) && a.material == b.material
            && a.lightSet == b.lightSet && a.lightMask == b.lightMask && a.color == b.color && a.passIndex == b.passIndex && a.random == b.random
-           && a.attributes == b.attributes;
+           && a.attributes == b.attributes && a.terminatorOffset == b.terminatorOffset;
 }
 
 bool channelsExpress(const Scene::Camera&, const Scene::Camera& a, const Scene::Camera& b) {

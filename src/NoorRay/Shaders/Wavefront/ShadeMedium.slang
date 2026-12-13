@@ -49,7 +49,7 @@ void scatterInMedium(WavefrontFrame frame, uint parity, uint slot, SceneRecord s
         stopRadianceCacheUpdate(frame.cache, slot);
         path.setFlag(pathFlagCacheUpdate, false);
     }
-    if (frame.restir.enabled != 0)
+    if (streamsRestir(frame))
         reachRestirMedium(frame, path);
     PathState lit = path;
     lit.throughput *= directWeight;
@@ -57,7 +57,8 @@ void scatterInMedium(WavefrontFrame frame, uint parity, uint slot, SceneRecord s
     const bool limit = volume && volumeBounces >= (frame.settings.x >> 8);
     const bool ends = limit && frame.bounces.w == 0;
     if (directWeight > 0.0)
-        queueDirectLight<PhaseScatter, FilmEvents>(frame, parity, slot, scene, lit, wavelengths, phase, position, bouncePattern(frame, path, 0), ends);
+        queueDirectLight<PhaseScatter, FilmEvents>(frame, parity, slot, scene, lit, wavelengths, phase, position, noTerminatorLift(),
+                                                   bouncePattern(frame, path, 0), ends);
     if (ends) {
         finishPath(frame.film, path);
         storePath(frame.pool, slot, path);

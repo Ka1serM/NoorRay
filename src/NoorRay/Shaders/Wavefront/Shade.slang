@@ -7,6 +7,7 @@ import Wavefront.Direct;
 import Wavefront.Media;
 import Wavefront.SurfaceShading;
 import Wavefront.Subsurface;
+import Materials.GraphTrace;
 import Wavefront.RadianceCache;
 import Common.Math;
 import Common.LinkConstants;
@@ -37,6 +38,7 @@ struct VertexScatter : IScatterFunction {
 
 //! Keeps the NEE of a vertex for DirectLight in the shadow fields of its slot, which DirectLight fills with the shadow ray: the light code then
 //! takes no registers of Shade. direction is the view, or the shading normal of a subsurface exit.
+//! flags may carry a packTerminatorLift in their low bits.
 void requestDirectLight(WavefrontFrame frame, uint slot, PathState lit, float3 origin, float3 direction, float3 normal, uint flags) {
     frame.pool.shadowOrigin[slot] = float4(origin, frame.pool.minRayPdf[slot]);
     frame.pool.shadowDirection[slot] = float4(direction, asfloat(packOctahedral(normal)));
@@ -77,7 +79,10 @@ void directLightPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint sl
             lit.setReceiver(depthReceiver(frame, lit, lighting.surface.bsdf.lightReceiver(surface.xyz)));
         }
     }
-    queueDirectLight<VertexScatter, E>(frame, parity, slot, scene, lit, wavelengths, lighting, origin.xyz, bouncePattern(frame, lit, 0));
+    //! A subsurface exit has no lift; a surface vertex lifts by its smooth normal, as Cycles' sd->N.
+    const TerminatorLift lift = lighting.exit ? noTerminatorLift()
+                                              : unpackTerminatorLift(request & directRequestLiftMask, lighting.surface.bsdf.smoothNormal, normal);
+    queueDirectLight<VertexScatter, E>(frame, parity, slot, scene, lit, wavelengths, lighting, origin.xyz, lift, bouncePattern(frame, lit, 0));
 }
 
 //! The subsurface walk of a vertex that Shade sent on: it finds the exit, picks the vertex that DirectLight lights and scatters the path from the exit.
@@ -139,7 +144,10 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     //! A scene without dispersion traces RGB paths only, so its variant drops the spectral code.
     Wavelengths wavelengths = hasDispersion ? E.wavelengths(scene, path) : rgbWavelengths();
     const RayCone cone = propagate(path.cone, hit.t);
-    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, cone);
+    const float time = pathTime(frame, path);
+    lightTime = time;
+    graphTraceTime = time;
+    const Surface surface = loadSurface(scene, hit.instance, hit.primitive, hit.barycentrics, path.direction, hit.t, cone, time);
     const ShadingContext context = surface.context;
     const float3 position = context.position.xyz;
     const PackedClosure closure = frame.pool.closures[slot];
@@ -234,8 +242,9 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
 
     path.setLightSet(surface.instanceFlags >> lightSetShift);
     const float4 bsdfU = E.bsdfPattern(frame, path);
-    //! Events without a film sample the lights from the hit itself.
-    const float3 shadowOrigin = E.film() ? spawnOrigin(surface, view) : position;
+    //! Events without a film sample the lights from the hit itself; with a film from the viewer side, which DirectLight lifts towards each light.
+    const float3 shadowOrigin = E.film() ? offsetRayOrigin(position, context.geometricNormal.xyz) : position;
+    const uint shadowLift = E.film() ? packTerminatorLift(surfaceTerminatorLift(surface)) : 0u;
     //! As Cycles' Christensen-Burley, subsurface scattering after a diffuse bounce stays diffuse.
     float subsurfaceProbability = 0.0;
     float4 subsurfaceWeights = float4(0.0, 0.0, 0.0, 0.0);
@@ -259,7 +268,7 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     //! A subsurface vertex asks for the light of its entry, which ShadeSubsurface may move to the exit by a coin flip.
     if (E.lights(frame, path))
         requestDirectLight(frame, slot, lit, shadowOrigin, view, context.geometricNormal.xyz,
-                           (backfacing ? directRequestBackfacing : 0u) | (subsurface ? directRequestSubsurface : 0u));
+                           (backfacing ? directRequestBackfacing : 0u) | (subsurface ? directRequestSubsurface : 0u) | shadowLift);
     //! ShadeSubsurface walks to the exit, so the ray queries of the walk take no registers of Shade; the hit field keeps the radius.
     if (subsurface) {
         path.throughput *= subsurfaceWeights / subsurfaceProbability;

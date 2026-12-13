@@ -1,4 +1,5 @@
 import NoorRHI;
+import Common.LinkConstants;
 import SceneRecords;
 import Wavefront.Direct;
 import Common.Math;
@@ -115,7 +116,7 @@ SubsurfaceExit probeSubsurface(SceneRecord scene, uint instance, float3 position
     ray.TMin = 0.0;
     ray.TMax = 2.0 * height;
     RayHit ignored;
-    traceRayInline(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, ray, filter, ignored);
+    traceGeometry(scene.tlas, RAY_FLAG_FORCE_NON_OPAQUE | meshRayFlags, 0xffu, ray, graphTraceTime, filter, ignored);
     const uint hits = min(filter.count, localHitLimit);
     const float flip = backfacing ? -1.0 : 1.0;
     float total = 0.0;

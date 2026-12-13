@@ -25,7 +25,7 @@ public:
     static constexpr std::size_t defaultCapacity = 256;
 
     //! Sharing the pipelines of the main session means the previews compile no kernels of their own when the variants match.
-    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<Render::PipelineCache> pipelines,
+    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, const std::shared_ptr<Render::PipelineCache>& pipelines,
                                                         std::uint32_t size = defaultSize, std::uint32_t samples = defaultSamples);
 
     //! The finished preview of a material of the source scene, or null while it waits; a missing preview joins the queue.

@@ -45,6 +45,8 @@ struct Instance {
     Core::float4 color{1.0f, 1.0f, 1.0f, 1.0f};
     std::uint32_t passIndex = 0;
     float random = 0.0f;
+    //! Cycles' Shadow Terminator Geometry Offset: near-grazing rays start from the hit lifted onto the smooth surface; 0 never lifts them.
+    float terminatorOffset = 0.1f;
     //! The values that the materials read by slot; the device pads the instances to one length.
     std::vector<Core::float4> attributes;
     //! The world transforms at evenly spaced times over the shutter for motion blur, or none for an instance that keeps transform.

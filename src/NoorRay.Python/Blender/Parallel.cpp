@@ -12,7 +12,7 @@ namespace {
 class Pool {
 public:
     Pool() {
-        const std::size_t threads = std::max(1u, std::thread::hardware_concurrency()) - 1;
+        const std::size_t threads = hardwareThreads - 1;
         for (std::size_t index = 0; index < threads; ++index)
             workers.emplace_back([this](const std::stop_token stop) { work(stop); });
     }

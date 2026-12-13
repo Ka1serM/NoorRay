@@ -135,6 +135,7 @@ SocketRef find(const NodeRef node, const bool output, const std::string_view val
 std::vector<SocketRef> all(const NodeRef node, const bool output) {
     std::vector<SocketRef> result;
     const std::size_t count = output ? node->outputs.size() : node->inputs.size();
+    result.reserve(count);
     for (std::size_t index = 0; index < count; ++index)
         result.push_back({node.tree, node.index, static_cast<std::uint32_t>(index), output});
     return result;

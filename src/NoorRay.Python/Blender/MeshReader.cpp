@@ -435,14 +435,15 @@ Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std:
         return result;
 
     //! Tangents and attributes do not follow new positions here, so a mesh with them reads in full.
-    const bool reusable = ownTriangles && !tangents && !request.attributes;
+    const bool reusable = !tangents && !request.attributes;
     const bool sameUvs =
         layout.uvAliases == uvAliases && std::ranges::equal(cornerUvs, layout.uvs, [](const auto& a, const auto& b) { return sameBytes<Core::float2>(a, b); });
     if (reusable && !layout.triangleCorners.empty() && layout.normalSource == normalSource && layout.vertexCount == vertexCount && sameUvs
         && layout.pointColors == pointColors && sameBytes<std::int32_t>(cornerVertices.span(), layout.cornerVertices)
         && sameBytes<std::uint32_t>(faceStarts, layout.faceStarts) && sameBytes<std::int32_t>(faceSlots, layout.faceSlots)
-        && sameBytes<std::uint32_t>(packedColors, layout.colors)) {
-        for (std::size_t face = 0; face < faceCount; ++face) {
+        && sameBytes<std::uint32_t>(packedColors, layout.colors)
+        && sameBytes<std::uint32_t>(ownTriangles ? std::span<const std::uint32_t>() : triangleCorners.span(), layout.blenderTriangles)) {
+        for (std::size_t face = 0; face < quadFlips.size(); ++face) {
             if (quadFlips[face] == layout.quadFlips[face])
                 continue;
             const std::uint32_t c = faceStarts[face];
@@ -542,7 +543,10 @@ Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std:
         for (const Core::float4 tangent : values)
             result.tangents.push_back(Core::packTangent({tangent.x, tangent.y, tangent.z}, tangent.w));
     }
+    layout.triangleCorners = std::move(sourceCorners);
     if (reusable) {
+        if (!ownTriangles)
+            layout.blenderTriangles.assign(triangleCorners.begin(), triangleCorners.end());
         layout.normalSource = normalSource;
         layout.vertexCount = vertexCount;
         layout.cornerVertices.assign(cornerVertices.begin(), cornerVertices.end());
@@ -550,7 +554,6 @@ Scene::Mesh MeshReader::read(const Object& mesh, const Object& owner, const std:
         layout.faceSlots = faceSlots;
         layout.quadFlips = std::move(quadFlips);
         layout.faceTriangles = std::move(faceTriangles);
-        layout.triangleCorners = std::move(sourceCorners);
         layout.uvs = std::move(cornerUvs);
         layout.uvAliases = uvAliases;
         layout.colors = std::move(packedColors);

@@ -139,6 +139,13 @@ MaterialNodes::Image& MaterialNodes::image(const Scene::MaterialTexture& texture
     const std::uint32_t node = add("ShaderNodeTexImage", 4.0f);
     setText(node, "extension", toExtension(texture.wrap));
     setText(node, "interpolation", toInterpolation(texture.filter));
+    if (!texture.mipmaps) {
+        NodeProperty mipmaps;
+        mipmaps.name = "noorray_mipmaps";
+        mipmaps.kind = NodePropertyKind::Boolean;
+        mipmaps.integer = 0;
+        static_cast<void>(NodeCatalog::setProperty(tree, node, std::move(mipmaps)));
+    }
     setNodeImage(tree, node, std::string(name), texture.texture);
     coordinates(texture, node);
     return images.emplace_back(texture, node);

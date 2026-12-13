@@ -34,12 +34,14 @@ public:
     //! Leaves the images to the kept images of the device.
     ~TextureTable();
     //! The kept images, when there are any, give their images to the textures with the same bytes and take this table's images when it closes.
-    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, std::shared_ptr<KeptImages> keptImages = nullptr);
+    [[nodiscard]] std::expected<void, Core::Error> open(NoorRHI::Device& device, const std::shared_ptr<KeptImages>& keptImages = nullptr);
     [[nodiscard]] std::expected<void, Core::Error> update(NoorRHI::Device& device, const Scene::Scene& scene);
 
     NoorRHI::TextureHandle getTexture(Scene::TextureHandle handle) const;
     //! True when every texel of the texture has alpha 1.
     bool isOpaque(const Scene::TextureHandle handle) const { return opaque.contains(getKey(handle)); }
+    //! isOpaque after the next update: a texture without an image yet is opaque as its upload will find it.
+    bool willBeOpaque(Scene::TextureHandle handle, const Scene::Texture& texture) const;
     //! True when a lookup of the texture decodes sRGB-encoded texels after the filter.
     bool isSrgb(const Scene::TextureHandle handle) const { return srgb.contains(getKey(handle)); }
     //! The textureChannel bits that fill the channels a one- or two-channel format lacks, as Blender loads it.

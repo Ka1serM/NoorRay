@@ -7,10 +7,8 @@ function(add_external_subdirectory source)
     set_directory_properties(PROPERTIES COMPILE_OPTIONS "${options}")
 endfunction()
 
-set(submodules NoorRHI stb tinyexr tinygltf tinyobjloader tinyvdbio wuffs xatlas)
-if(NOORRAY_BUILD_APP)
-    list(APPEND submodules RmlKit)
-endif()
+#! NoorRHI is RmlKit's, so that the app and the builds without it compile one copy.
+set(submodules RmlKit RmlKit/external/NoorRHI stb tinyexr tinygltf tinyobjloader tinyvdbio wuffs xatlas)
 if(NOORRAY_BUILD_RECONSTRUCTION AND PLATFORM_WINDOWS)
     list(APPEND submodules zlib)
 endif()
@@ -20,9 +18,9 @@ foreach(submodule ${submodules})
     endif()
 endforeach()
 
-#! The app shares the NoorRHI of RmlKit.
+#! The app shares the NoorRHI of RmlKit; a build without the app adds it alone.
 if(NOT TARGET NoorRHI::NoorRHI)
-    add_subdirectory(NoorRHI EXCLUDE_FROM_ALL)
+    add_subdirectory(RmlKit/external/NoorRHI NoorRHI EXCLUDE_FROM_ALL)
 endif()
 
 #! OpenDLSS-RR is a plain Vulkan library: it borrows the device of NoorRHI and records into its command buffers.

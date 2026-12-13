@@ -27,7 +27,7 @@ endif()
 if(NOORRAY_BUILD_PYTHON)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
-#! RmlKit installs the Emscripten of a web build before project(), and project() adds RmlKit with its NoorRHI.
+#! RmlKit installs the Emscripten of a web build before project(), and project() adds RmlKit with its NoorRHI, the one NoorRHI of every build.
 if(NOORRAY_BUILD_APP)
     include(external/RmlKit/cmake/RmlKit.cmake)
 endif()
@@ -54,8 +54,8 @@ if(PLATFORM_WEB)
 endif()
 
 if(NOT NOORRAY_BUILD_APP)
-    include(external/NoorRHI/cmake/CompilerOptions.cmake)
-    include(external/NoorRHI/cmake/NoorRHIShaders.cmake)
+    include(external/RmlKit/external/NoorRHI/cmake/CompilerOptions.cmake)
+    include(external/RmlKit/external/NoorRHI/cmake/NoorRHIShaders.cmake)
 endif()
 include(cmake/NoorRayShaders.cmake)
 

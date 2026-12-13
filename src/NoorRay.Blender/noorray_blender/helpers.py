@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 
 import bpy
+import imbuf
 import mathutils
 import numpy as np
 
@@ -75,6 +76,22 @@ def color_conversion(space, values):
         target[0] = np.nan
     else:
         target[:] = conversion
+
+
+#! The studio lights are EXR files with DWAB compression, which only Blender's decoder reads here; ImBuf.with_buffer came in Blender 5.
+def file_texels(path):
+    image = imbuf.load(path)
+    if not hasattr(image, "with_buffer"):
+        return None
+    image.convert_buffer_type("FLOAT")
+    with image.with_buffer() as buffer:
+        texels = np.array(buffer, np.float32)
+    height, width, channels = texels.shape
+    rgba = np.ones((height, width, 4), np.float32)
+    rgba[..., :3] = texels[::-1, :, :3] if channels >= 3 else texels[::-1, :, :1]
+    if channels == 4:
+        rgba[..., 3] = texels[::-1, :, 3]
+    return (width, height), rgba.tobytes()
 
 
 #! The file of a sequence at the frame of an image user.

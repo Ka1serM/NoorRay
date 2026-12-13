@@ -23,6 +23,10 @@ READY_POLL_INTERVAL = 0.002
 FRAME_RATE_WINDOW = 1.0
 #! The seconds that the view must keep one size before the film takes it; until then the view stretches the film of the old size.
 RESIZE_SETTLE = 0.25
+#! The seconds without a change after which the viewport reads the motion keys again; each read evaluates the scene once per key.
+MOTION_SETTLE = 0.15
+#! Updates of these data-blocks keep the transforms and the vertices that the motion keys hold.
+MOTION_KEEPING_UPDATES = (bpy.types.Material, bpy.types.World, bpy.types.Image, bpy.types.NodeTree, bpy.types.Texture, bpy.types.Light, bpy.types.Camera)
 #! The samples of a material preview; the denoiser cleans the rest.
 PREVIEW_SAMPLES = 32
 #! Blender is Z-up and NoorRay is Y-up.
@@ -80,6 +84,88 @@ def view_camera(region_data, scene, projection):
     return view
 
 
+#! The settings of the shading popover that light a rendered viewport, as Cycles reads them.
+LIGHTING_PROPERTIES = ("use_scene_world_render", "use_scene_lights_render", "studio_light", "studiolight_rotate_z", "studiolight_intensity",
+                       "studiolight_background_alpha")
+#! Counts the changes of those settings; the popover changes no data-block, so a viewport learns of a change only through this count.
+LIGHTING_CHANGES = [0]
+
+
+def count_lighting_change():
+    LIGHTING_CHANGES[0] += 1
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+#! Blender drops the subscriptions of the message bus when it loads a file.
+@bpy.app.handlers.persistent
+def subscribe_lighting(*arguments):
+    bpy.msgbus.clear_by_owner(LIGHTING_CHANGES)
+    for name in LIGHTING_PROPERTIES:
+        bpy.msgbus.subscribe_rna(key=(bpy.types.View3DShading, name), owner=LIGHTING_CHANGES, args=(), notify=count_lighting_change)
+
+
+def register_lighting():
+    subscribe_lighting()
+    bpy.app.handlers.load_post.append(subscribe_lighting)
+
+
+def unregister_lighting():
+    bpy.app.handlers.load_post.remove(subscribe_lighting)
+    bpy.msgbus.clear_by_owner(LIGHTING_CHANGES)
+
+
+#! Final renders keep their engine between frames like Persistent Data, so animations denoise as one stream and sync only changes.
+RENDER_JOBS = [0]
+PERSISTENT_DATA = {}
+
+
+@bpy.app.handlers.persistent
+def keep_render_engine(scene, *arguments):
+    RENDER_JOBS[0] += 1
+    if scene.render.engine != "NOORRAY" or scene.render.use_persistent_data:
+        return
+    PERSISTENT_DATA[scene.name] = False
+    scene.render.use_persistent_data = True
+
+
+@bpy.app.handlers.persistent
+def restore_render_engine(scene, *arguments):
+    if PERSISTENT_DATA.pop(scene.name, None) is not None:
+        scene.render.use_persistent_data = False
+
+
+def register_render_jobs():
+    bpy.app.handlers.render_init.append(keep_render_engine)
+    bpy.app.handlers.render_complete.append(restore_render_engine)
+    bpy.app.handlers.render_cancel.append(restore_render_engine)
+
+
+def unregister_render_jobs():
+    bpy.app.handlers.render_cancel.remove(restore_render_engine)
+    bpy.app.handlers.render_complete.remove(restore_render_engine)
+    bpy.app.handlers.render_init.remove(keep_render_engine)
+
+
+#! Cycles' lighting of a rendered viewport from the shading popover: the scene world and lights, or a studio light in place of the world.
+def viewport_lighting(space):
+    shading = space.shading
+    lighting = {"scene_world": shading.use_scene_world_render, "scene_lights": shading.use_scene_lights_render}
+    if not shading.use_scene_world_render:
+        lighting.update(studio_light=shading.selected_studio_light.path, rotation=shading.studiolight_rotate_z, intensity=shading.studiolight_intensity,
+                        background_alpha=shading.studiolight_background_alpha)
+    return lighting
+
+
+#! What the film placement reads from the view each frame; the scene part of it changes only with a view update. RNA matrices read live, so they are copied.
+def placement_key(context):
+    region, data, space = context.region, context.region_data, context.space_data
+    return (data.window_matrix.copy(), data.view_matrix.copy(), data.view_perspective, region.width, region.height, space.use_render_border,
+            space.render_border_min_x, space.render_border_max_x, space.render_border_min_y, space.render_border_max_y)
+
+
 #! A selection change updates objects without a change of their transform, geometry or shading.
 def changes_scene(update):
     if isinstance(update.id, IGNORED_UPDATES):
@@ -87,6 +173,43 @@ def changes_scene(update):
     if not isinstance(update.id, bpy.types.Object):
         return True
     return update.is_updated_transform or update.is_updated_geometry or update.is_updated_shading
+
+
+#! An update that can move an object or a vertex at another time of the shutter; the frame and the shutter of a scene are in the motion signature.
+def changes_motion(update):
+    if isinstance(update.id, IGNORED_UPDATES + MOTION_KEEPING_UPDATES + (bpy.types.Scene,)):
+        return False
+    if not isinstance(update.id, bpy.types.Object):
+        return True
+    return update.is_updated_transform or update.is_updated_geometry
+
+
+#! The viewports with motion blur; each reads new keys once its changes settle, and at once on a frame change, before it draws the frame.
+MOTION_VIEWPORTS = []
+
+
+#! Blender calls the frame change handlers before the view updates of the new frame, once for the depsgraph of each view layer; a final render calls them for its own.
+@bpy.app.handlers.persistent
+def read_frame_motion(scene, depsgraph):
+    if NoorRayRenderEngine.sampling_motion or depsgraph is None or depsgraph.mode != "VIEWPORT":
+        return
+    for engine in list(MOTION_VIEWPORTS):
+        try:
+            if engine.motion_source == (scene.name, depsgraph.view_layer.name):
+                engine.read_frame_motion(scene, depsgraph)
+        except ReferenceError:
+            MOTION_VIEWPORTS.remove(engine)
+
+
+def register_motion():
+    if read_frame_motion not in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(read_frame_motion)
+
+
+def unregister_motion():
+    if read_frame_motion in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(read_frame_motion)
+    MOTION_VIEWPORTS.clear()
 
 
 #! The film rows run top down and Blender's bottom up; foreach_set copies in milliseconds where an assignment of rect takes seconds.
@@ -106,9 +229,9 @@ def mist(scene, depth):
 
 def write_passes(scene, session, passes, view):
     shape = (session.height, session.width)
-    for name in ("Normal", "Diffuse Color"):
+    for name, channels in (("Normal", 3), ("Diffuse Color", 3), ("Noisy Image", 4)):
         if (target := passes.find_by_name(name, view)) is not None:
-            values = np.empty((*shape, 3), np.float32)
+            values = np.empty((*shape, channels), np.float32)
             session.read_pass(name, values)
             show(target, values)
     depth_pass, mist_pass = passes.find_by_name("Depth", view), passes.find_by_name("Mist", view)
@@ -232,6 +355,8 @@ def report_warnings(engine, session):
 
 
 class NoorRayRenderEngine(bpy.types.RenderEngine):
+    #! True while a viewport moves the scene through the shutter; every viewport ignores the updates of those frame changes, which end at the frame of before.
+    sampling_motion = False
     bl_idname = "NOORRAY"
     bl_label = "NoorRay"
     bl_use_preview = True
@@ -261,6 +386,14 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         self.error = None
         #! False until a sync succeeds; a failed sync clears the scene, so the next update syncs all of it again.
         self.synced = False
+        #! The lighting of the shading popover that the session holds, and the count of LIGHTING_CHANGES that it reflects.
+        self.lighting = None
+        self.lighting_changes = -1
+        #! The frame of the settings that the session holds.
+        self.settings_frame = None
+        #! The inputs of the film placement and the placement they give, read again only when an input or the scene changes.
+        self.placement_key = None
+        self.placement = None
         #! The times at which the viewport rendered a frame, over the last FRAME_RATE_WINDOW seconds.
         self.frame_times = collections.deque()
         #! True while a timer waits for the session to have work for a redraw.
@@ -268,6 +401,18 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         #! Whether the viewport was paused at the last update, and the last drawn texture with its place, which a paused viewport keeps showing.
         self.paused = False
         self.drawn = None
+        #! The frame and the shutter of the motion keys that the viewport session holds, or None without keys.
+        self.motion = None
+        #! The time from which the viewport may read stale motion keys, the scene and the view layer to read, and whether a timer waits for that time.
+        self.motion_due = None
+        self.motion_source = None
+        self.motion_waiting = False
+        #! Whether the keys come from the frame change that the next view update syncs; that update moves the objects to the frame of the keys.
+        self.motion_fresh = False
+        #! Whether read_motion sets the frame of the view again; the view update of that frame syncs the scene, since no later update lists its changes.
+        self.motion_restoring = False
+        #! The time of the last frame change; a frame change soon after it scrubs or plays, and its keys wait until the frame stays.
+        self.frame_changed = -math.inf
 
     def update_render_passes(self, scene, render_layer):
         self.register_pass(scene, render_layer, "Combined", 4, "RGBA", "COLOR")
@@ -279,6 +424,9 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             self.register_pass(scene, render_layer, "Normal", 3, "XYZ", "VECTOR")
         if render_layer.use_pass_diffuse_color:
             self.register_pass(scene, render_layer, "Diffuse Color", 3, "RGB", "COLOR")
+        #! As in Cycles, a denoised render also has its noisy image, which the compositor can mix back.
+        if scene.noorray.denoiser != "OFF":
+            self.register_pass(scene, render_layer, "Noisy Image", 4, "RGBA", "COLOR")
 
     def render(self, depsgraph):
         scene = depsgraph.scene
@@ -335,11 +483,53 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
 
     def render_view(self, depsgraph, session, settings, times, frame, border, view, result, pixels):
         scene = depsgraph.scene
-        width, height = scene_size(scene)
         if view:
             self.active_view_set(view)
+        #! Animation films keep the denoiser history of the frame before; stereo eyes and sessions Blender does not keep denoise alone.
+        history = self.is_animation and not view and scene.render.use_persistent_data and scene.noorray.animation_history
+        animation = (RENDER_JOBS[0], scene.frame_current // max(scene.frame_step, 1)) if history else None
+        if animation and not session.continues_animation(animation):
+            self.preroll(depsgraph, session, settings, times, frame, border, animation)
+        self.sync_frame(depsgraph, session, times, frame, border, view)
+        session.set_animation_frame(animation)
+        limit = cycles_settings(scene).time_limit
+        started = time.monotonic()
+        deadline = started + limit if limit > 0.0 else math.inf
+        self.accumulate(session, settings["samples"], settings["samples"], deadline, result, pixels, view)
+        #! Like Cycles, a final render denoises once at the end, also when the time limit stopped it.
+        if not self.test_break():
+            session.denoise()
+        session.read(pixels)
+        show(result.layers[0].passes.find_by_name("Combined", view), pixels)
+
+    #! The first film of an animation warms the denoiser history by rendering the frames before it unseen, unless it continues the last frame.
+    def preroll(self, depsgraph, session, settings, times, frame, border, animation):
+        job, sequence = animation
+        count = depsgraph.scene.noorray.animation_preroll
+        step = max(depsgraph.scene.frame_step, 1)
+        for index in range(count, 0, -1):
+            if self.test_break():
+                break
+            moment = frame - index * step
+            self.set_time(moment)
+            self.sync_frame(depsgraph, session, times, moment, border, "")
+            session.set_animation_frame((job, sequence - index))
+            label = f"Pre-roll {count - index + 1}/{count}"
+
+            def poll():
+                self.update_stats("", f"{label}, sample {session.samples}/{settings['samples']}")
+                return not self.test_break()
+
+            if self.test_break() or not session.render_film(poll):
+                break
+            session.denoise()
+        self.set_time(frame)
+
+    def sync_frame(self, depsgraph, session, times, frame, border, view):
+        scene = depsgraph.scene
+        width, height = scene_size(scene)
         session.sync(depsgraph, approximate=True)
-        #! Motion blur reads the transforms at each key once; each sample then moves the objects on the device to its own time in the shutter.
+        #! Motion blur reads the transforms at each key once; each ray then sees the objects at the time of its sample in the shutter.
         keys, quantiles = times
         if keys:
             for key, offset in enumerate(keys):
@@ -352,15 +542,6 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             left, bottom, right, top = border
             session.crop(left / width, 1.0 - top / height, right / width, 1.0 - bottom / height)
         report_warnings(self, session)
-        limit = cycles_settings(scene).time_limit
-        started = time.monotonic()
-        deadline = started + limit if limit > 0.0 else math.inf
-        self.accumulate(session, settings["samples"], settings["samples"], deadline, result, pixels, view)
-        #! Like Cycles, a final render denoises once at the end, also when the time limit stopped it.
-        if not self.test_break():
-            session.denoise()
-        session.read(pixels)
-        show(result.layers[0].passes.find_by_name("Combined", view), pixels)
 
     #! Blender gives the camera of each eye of a stereo view, with the shift that converges it.
     def set_eye(self, session, scene, view):
@@ -401,21 +582,27 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
     #! Cycles' Time Limit is in seconds, and 0 has none.
     def accumulate(self, session, samples, target, deadline, result, pixels, view=""):
         combined = result.layers[0].passes.find_by_name("Combined", view)
-        shown = time.monotonic()
-        first = True
-        while not self.test_break() and (first or (session.samples < target and not session.complete and time.monotonic() < deadline)):
-            first = False
-            session.render()
+        shown = [time.monotonic()]
+
+        #! The frames render in NoorRay without the GIL; between them it asks here, a few times a second, for the progress and the stop.
+        def poll():
             self.update_stats("", f"Sample {session.samples}/{samples}")
             self.update_progress(session.samples / samples)
-            if time.monotonic() - shown < FINAL_UPDATE_INTERVAL:
-                continue
-            session.read(pixels)
-            show(combined, pixels)
-            self.update_result(result)
-            shown = time.monotonic()
+            if time.monotonic() - shown[0] >= FINAL_UPDATE_INTERVAL:
+                session.read(pixels)
+                show(combined, pixels)
+                self.update_result(result)
+                shown[0] = time.monotonic()
+            return not self.test_break() and session.samples < target and time.monotonic() < deadline
+
+        if not self.test_break():
+            session.render_film(poll)
+            self.update_stats("", f"Sample {session.samples}/{samples}")
+            self.update_progress(session.samples / samples)
 
     def view_update(self, context, depsgraph):
+        if NoorRayRenderEngine.sampling_motion and not self.motion_restoring:
+            return
         try:
             paused = depsgraph.scene.noorray.preview_pause
             #! The pause button tags the scene, which must not restart the film; a paused viewport keeps its changes for later.
@@ -427,21 +614,139 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
             if paused:
                 self.synced = self.synced and not changed
                 return
-            settings = depsgraph.scene.noorray.engine_settings(final=False)
-            if settings != self.settings:
-                self.session.configure(**settings)
-                self.settings = settings
-            if self.synced and not changed:
+            #! The settings are properties of the scene and the animated seed follows the frame; a frame change does not list the scene as updated.
+            frame = depsgraph.scene.frame_current
+            if self.settings is None or frame != self.settings_frame or any(isinstance(update.id, bpy.types.Scene) for update in depsgraph.updates):
+                self.settings_frame = frame
+                settings = depsgraph.scene.noorray.engine_settings(final=False)
+                if settings != self.settings:
+                    self.session.configure(**settings)
+                    self.settings = settings
+            relit = False
+            if self.lighting_changes != LIGHTING_CHANGES[0]:
+                self.lighting_changes = LIGHTING_CHANGES[0]
+                lighting = viewport_lighting(context.space_data)
+                relit = lighting != self.lighting
+                if relit:
+                    self.session.set_lighting(**lighting)
+                    self.lighting = lighting
+            if self.synced and not changed and not relit:
                 return
+            self.placement_key = None
+            moved = not self.synced or any(changes_motion(update) for update in depsgraph.updates)
             self.synced = False
             self.session.sync(depsgraph, approximate=True)
             self.synced = True
             self.error = None
             report_warnings(self, self.session)
+            if not self.motion_restoring:
+                self.update_motion(depsgraph, moved)
         except RuntimeError as error:
             self.error = f"NoorRay: {error}"
 
+    #! Like a final render, the viewport reads motion keys over the shutter; stale keys go at once, and new keys come once the changes settle.
+    def update_motion(self, depsgraph, moved):
+        scene = depsgraph.scene
+        keys, quantiles = shutter(scene)
+        signature = (scene.frame_current_final, tuple(keys), tuple(quantiles)) if keys else None
+        fresh, self.motion_fresh = self.motion_fresh, False
+        if signature == self.motion and (fresh or not moved):
+            return
+        if self.motion is not None:
+            self.session.set_shutter([])
+            self.motion = None
+        if signature is None:
+            self.motion_due = None
+            if self in MOTION_VIEWPORTS:
+                MOTION_VIEWPORTS.remove(self)
+            return
+        self.motion_due = time.monotonic() + MOTION_SETTLE
+        self.motion_source = (scene.name, depsgraph.view_layer.name)
+        if self not in MOTION_VIEWPORTS:
+            MOTION_VIEWPORTS.append(self)
+        if not self.motion_waiting:
+            self.motion_waiting = True
+            bpy.app.timers.register(self.wait_for_motion, first_interval=MOTION_SETTLE)
+
+    #! The frame changes in a timer, outside the depsgraph evaluation that calls view_update.
+    def wait_for_motion(self):
+        try:
+            if self.session is None or self.motion_due is None:
+                self.motion_waiting = False
+                return None
+            wait = self.motion_due - time.monotonic()
+            if wait > 0.0:
+                return wait
+            scene = bpy.data.scenes.get(self.motion_source[0])
+            view_layer = scene.view_layers.get(self.motion_source[1]) if scene is not None else None
+            depsgraph = view_layer.depsgraph if view_layer is not None else None
+            self.motion_waiting = False
+            if depsgraph is None:
+                return None
+            if scene.noorray.preview_pause:
+                self.motion_waiting = True
+                return MOTION_SETTLE
+            self.read_stale_motion(scene, depsgraph)
+        except ReferenceError:
+            if self in MOTION_VIEWPORTS:
+                MOTION_VIEWPORTS.remove(self)
+        return None
+
+    def read_stale_motion(self, scene, depsgraph):
+        if self.session is None or self.motion_due is None or scene.noorray.preview_pause:
+            return
+        self.motion_due = None
+        self.read_motion(scene, depsgraph)
+        self.tag_redraw()
+
+    #! A frame change reads the keys of the new frame before the view update and the draws of that frame, so that no draw is without keys.
+    def read_frame_motion(self, scene, depsgraph):
+        changed, self.frame_changed = self.frame_changed, time.monotonic()
+        if self.session is None or scene.noorray.preview_pause or self.frame_changed - changed < MOTION_SETTLE:
+            return
+        keys, quantiles = shutter(scene)
+        if not keys or (self.motion_due is None and self.motion == (scene.frame_current_final, tuple(keys), tuple(quantiles))):
+            return
+        self.motion_due = None
+        self.read_motion(scene, depsgraph)
+        self.motion_fresh = self.motion is not None
+        self.tag_redraw()
+
+    def read_motion(self, scene, depsgraph):
+        keys, quantiles = shutter(scene)
+        if not keys:
+            return
+        frame, subframe = scene.frame_current, scene.frame_subframe
+        NoorRayRenderEngine.sampling_motion = True
+        try:
+            for key, offset in enumerate(keys):
+                self.set_scene_time(scene, frame + subframe + offset)
+                self.session.sync_motion(depsgraph, key, len(keys))
+            failed = None
+        except RuntimeError as error:
+            failed = error
+        finally:
+            self.motion_restoring = True
+            scene.frame_set(frame, subframe=subframe)
+            self.motion_restoring = False
+            NoorRayRenderEngine.sampling_motion = False
+        if failed is not None:
+            self.session.set_shutter([])
+            self.report({"WARNING"}, f"NoorRay: the viewport has no motion blur: {failed}")
+            return
+        self.session.set_shutter(quantiles)
+        self.motion = (scene.frame_current_final, tuple(keys), tuple(quantiles))
+        report_warnings(self, self.session)
+
+    @staticmethod
+    def set_scene_time(scene, moment):
+        frame = math.floor(moment)
+        scene.frame_set(frame, subframe=moment - frame)
+
     def view_draw(self, context, depsgraph):
+        self.motion_fresh = False
+        if self.lighting_changes != LIGHTING_CHANGES[0]:
+            self.tag_update()
         if self.error is not None or self.session is None:
             self.update_stats("", self.error or "")
             return
@@ -450,20 +755,14 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
                 self.draw_film(depsgraph.scene, *self.drawn)
             self.update_stats("", f"Sample {self.session.samples}\nPaused")
             return
-        region = context.region
-        projection = np.array(context.region_data.window_matrix, dtype=np.float64)
-        left, bottom, right, top = self.view_border(context, depsgraph.scene, projection)
-        width, height = right - left, top - bottom
-        #! A film of a part of the view has the part of the projection.
-        scale = np.array((region.width / width, region.height / height))
-        centre = np.array(((left + right) / region.width - 1.0, (bottom + top) / region.height - 1.0))
-        crop = np.diag((scale[0], scale[1], 1.0, 1.0))
-        crop[:2, 3] = -centre * scale
-        projection = crop @ projection
+        key = placement_key(context)
+        if key != self.placement_key:
+            self.placement_key = key
+            self.placement = self.place_film(context, depsgraph.scene)
+        left, top, width, height, camera = self.placement
         film_width, film_height = self.film_size((width, height))
         try:
             self.session.resize(film_width, film_height)
-            camera = view_camera(context.region_data, depsgraph.scene, projection)
             if (camera, film_width, film_height) != self.view:
                 self.session.set_camera(**camera)
                 self.view = (camera, film_width, film_height)
@@ -504,6 +803,19 @@ class NoorRayRenderEngine(bpy.types.RenderEngine):
         if self.session.compiling:
             stats += f"\n{self.session.compiling}"
         self.update_stats("", stats)
+
+    #! The part of the view that the film covers and the camera of that part.
+    def place_film(self, context, scene):
+        region = context.region
+        projection = np.array(context.region_data.window_matrix, dtype=np.float64)
+        left, bottom, right, top = self.view_border(context, scene, projection)
+        width, height = right - left, top - bottom
+        #! A film of a part of the view has the part of the projection.
+        scale = np.array((region.width / width, region.height / height))
+        centre = np.array(((left + right) / region.width - 1.0, (bottom + top) / region.height - 1.0))
+        crop = np.diag((scale[0], scale[1], 1.0, 1.0))
+        crop[:2, 3] = -centre * scale
+        return left, top, width, height, view_camera(context.region_data, scene, crop @ projection)
 
     def draw_film(self, scene, texture, left, top, width, height):
         gpu.state.blend_set("ALPHA_PREMULT")

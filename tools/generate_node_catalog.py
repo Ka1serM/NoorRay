@@ -300,7 +300,7 @@ def read_type(tree, group, idname, categories, kinds, base):
     node = tree.nodes.new(idname)
     properties = []
     for description in node.bl_rna.properties:
-        if description.identifier in base:
+        if description.identifier in base or description.identifier.startswith("noorray_"):
             continue
         if description.identifier == "color_ramp":
             properties += ramp_properties(node.color_ramp)
@@ -308,6 +308,9 @@ def read_type(tree, group, idname, categories, kinds, base):
             properties += curve_properties(node.mapping)
         elif (item := describe_property(node, description)) is not None:
             properties.append(item)
+    #! NoorRay's own setting, which the add-on registers on these nodes.
+    if idname in ("ShaderNodeTexImage", "ShaderNodeTexEnvironment"):
+        properties.append(plain_property("noorray_mipmaps", "Mipmaps", "Boolean", integer=1))
     if idname == "ShaderNodeAmbientOcclusion":
         world = bpy.data.worlds.new("distance")
         properties.append(plain_property("world_distance", "", "Number", number=float(world.light_settings.distance)))

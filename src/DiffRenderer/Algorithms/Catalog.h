@@ -9,8 +9,11 @@
 #include "DiffRenderer/Algorithms/GaussianTracing/GaussianTracing.h"
 #endif
 #include "DiffRenderer/Algorithms/PathTracing/PathTracing.h"
+#include "DiffRenderer/Algorithms/RadiantFoam/RadiantFoam.h"
 #include "DiffRenderer/Algorithms/Rasterization/Rasterization.h"
+#include "DiffRenderer/Algorithms/Rasterization/SoftRasterization.h"
 #include "DiffRenderer/Algorithms/SdfTracing/SdfTracing.h"
+#include "DiffRenderer/Algorithms/SurfelSplatting/SurfelSplatting.h"
 #include "DiffRenderer/Algorithms/VolumeRendering/VolumeRendering.h"
 #include "DiffRenderer/Algorithms/XrayProjection/XrayProjection.h"
 
@@ -28,16 +31,21 @@ public:
 
 private:
     GaussianSplatting gaussianSplatting;
+    SurfelSplatting surfelSplatting;
     Rasterization rasterization;
+    SoftRasterization softRasterization;
     VolumeRendering volumeRendering;
     XrayProjection xrayProjection;
     PathTracing pathTracing;
     SdfTracing sdfTracing;
+    RadiantFoam radiantFoam;
 #ifdef NOORRAY_GAUSSIAN_TRACING
     GaussianTracing gaussianTracing;
-    std::array<Algorithm*, 7> all{&gaussianSplatting, &rasterization, &volumeRendering, &xrayProjection, &pathTracing, &sdfTracing, &gaussianTracing};
+    std::array<Algorithm*, 10> all{&gaussianSplatting, &surfelSplatting, &rasterization, &softRasterization, &volumeRendering,
+                                   &xrayProjection,    &pathTracing,     &sdfTracing,    &radiantFoam,       &gaussianTracing};
 #else
-    std::array<Algorithm*, 6> all{&gaussianSplatting, &rasterization, &volumeRendering, &xrayProjection, &pathTracing, &sdfTracing};
+    std::array<Algorithm*, 9> all{&gaussianSplatting, &surfelSplatting, &rasterization, &softRasterization, &volumeRendering,
+                                  &xrayProjection,    &pathTracing,     &sdfTracing,    &radiantFoam};
 #endif
 };
 

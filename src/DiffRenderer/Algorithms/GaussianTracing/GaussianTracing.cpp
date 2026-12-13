@@ -22,7 +22,7 @@ const Description description{
     .parameters = "positions, rotations, scales, opacities, colours",
     .discontinuities = "no boundary terms: changes of the order along a ray, the cutoff at the alpha 1/255, a Gaussian that reaches a path vertex, and mesh "
                        "edges seen from a moving path vertex",
-    .reference = "3D Gaussian Ray Tracing, path replay backpropagation",
+    .reference = "3D Gaussian Ray Tracing, with stored paths for the backward pass",
 };
 
 double getMeanError(const std::vector<float>& values, const std::vector<float>& expected) {

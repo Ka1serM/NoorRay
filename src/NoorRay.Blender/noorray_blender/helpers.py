@@ -1,10 +1,12 @@
 import math
+import re
 import os
 from functools import lru_cache
 
 import bpy
 import imbuf
 import mathutils
+from bpy_extras import anim_utils
 import numpy as np
 
 
@@ -207,8 +209,27 @@ def lookup(owner, name):
         return None
 
 
-def object_attribute(object, name):
-    return lookup(object, name) or lookup(object.data, name) or (0.0,) * 4
+#! The exact flag is true when all values are custom properties or missing, which change only with an update of the object or its data.
+def object_attributes(object, names):
+    values = np.zeros((len(names), 4), dtype=np.float32)
+    exact = True
+    owners = [(owner, owner.keys()) for owner in (object, object.data) if owner is not None]
+    for index, name in enumerate(names):
+        if name is None:
+            continue
+        for owner, keys in owners:
+            if name in keys:
+                value = rgba(owner[name])
+            else:
+                try:
+                    value = rgba(owner.path_resolve(name))
+                    exact = False
+                except ValueError:
+                    value = None
+            if value is not None:
+                values[index] = value
+                break
+    return values.tobytes(), exact
 
 
 def view_layer_attribute(depsgraph, name):
@@ -223,27 +244,108 @@ INSTANCE_FIELDS = {"FLOAT": ("value", 1), "INT": ("value", 1), "INT8": ("value",
 GEOMETRY_TYPES = {"MESH", "CURVES", "POINTCLOUD", "VOLUME", "GREASEPENCIL", "CURVE", "SURFACE", "FONT"}
 
 
-#! The values of an attribute of each instance that geometry nodes make, or None.
-def instance_attribute(parent, name):
+#! The float32 RGBA values of each named attribute of each instance that geometry nodes make, None for a name without one, or None.
+def instance_attributes(parent, names):
     if parent.type not in GEOMETRY_TYPES or not hasattr(parent, "evaluated_geometry"):
         return None
     try:
         #! The geometry set owns the point cloud, so it must live until the values are read.
         geometry = parent.evaluated_geometry()
         points = geometry.instances_pointcloud() if geometry else None
-        attribute = points.attributes.get(name) if points else None
-        field, width = INSTANCE_FIELDS.get(attribute.data_type, (None, 0)) if attribute else (None, 0)
-        if not field:
+        if not points:
             return None
-        values = np.empty(len(attribute.data) * width, dtype=np.float32)
-        attribute.data.foreach_get(field, values)
+        result = []
+        for name in names:
+            attribute = points.attributes.get(name) if name is not None else None
+            field, width = INSTANCE_FIELDS.get(attribute.data_type, (None, 0)) if attribute else (None, 0)
+            if not field:
+                result.append(None)
+                continue
+            values = np.empty(len(attribute.data) * width, dtype=np.float32)
+            attribute.data.foreach_get(field, values)
+            values = values.reshape(-1, width)
+            padded = np.ones((len(values), 4), dtype=np.float32)
+            padded[:, :3] = 0.0
+            padded[:, :width] = values
+            if width == 1:
+                padded[:, 1:3] = values
+            result.append(padded.tobytes())
+        return result
     except (TypeError, ReferenceError, RuntimeError):
         return None
-    values = values.reshape(-1, width)
-    if width == 1:
-        return np.concatenate((np.repeat(values, 3, axis=1), np.ones_like(values)), axis=1).tolist()
-    padded = np.zeros((len(values), 4), dtype=np.float32)
-    padded[:, :width] = values
-    if width < 4:
-        padded[:, 3] = 1.0
-    return padded.tolist()
+
+
+DRIVEN_SOCKET = re.compile(r'nodes\["((?:[^"\\]|\\.)*)"\]\.(inputs|outputs)\[(\d+)\]\.default_value')
+#! A simple expression runs without Python, so it reads only its variables and the frame.
+FRAME = re.compile(r"\bframe\b")
+
+
+#! The prefixes of an RNA path that end at a step: "a.b[0]" gives "a" and "a.b".
+def path_steps(path):
+    depth, quoted = 0, False
+    for index, char in enumerate(path):
+        if char == '"' and (index == 0 or path[index - 1] != "\\"):
+            quoted = not quoted
+        elif not quoted and char == "[":
+            if depth == 0 and index > 0:
+                yield path[:index]
+            depth += 1
+        elif not quoted and char == "]":
+            depth -= 1
+        elif not quoted and depth == 0 and char == ".":
+            yield path[:index]
+
+
+#! The node name, output flag and index of a socket from an RNA path of its value, None for another path.
+def socket_path(path):
+    match = DRIVEN_SOCKET.fullmatch(path)
+    if match is None:
+        return None
+    return re.sub(r"\\(.)", r"\1", match.group(1)), match.group(2) == "outputs", int(match.group(3))
+
+
+#! The sockets that the drivers and keyframes set, the originals that they read and whether they follow the frame; None if they can set or read anything else.
+def tree_animation(tree):
+    data = tree.animation_data
+    sockets, sources, timed = {}, set(), False
+    if len(data.nla_tracks) > 0:
+        return None
+    if data.action is not None:
+        channels = anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
+        for curve in channels.fcurves if channels is not None else ():
+            socket = socket_path(curve.data_path)
+            if socket is None:
+                return None
+            sockets[socket] = None
+        sources.add(data.action.original.as_pointer())
+        timed = True
+    for curve in data.drivers:
+        socket = socket_path(curve.data_path)
+        driver = curve.driver
+        if socket is None or driver.use_self:
+            return None
+        if driver.type == "SCRIPTED" and not driver.is_simple_expression:
+            return None
+        timed = timed or (driver.type == "SCRIPTED" and FRAME.search(driver.expression) is not None)
+        sockets[socket] = None
+        for variable in driver.variables:
+            if variable.type not in {"SINGLE_PROP", "TRANSFORMS", "ROTATION_DIFF", "LOC_DIFF"}:
+                return None
+            for target in variable.targets:
+                owner = target.id
+                if owner is None:
+                    continue
+                found = [owner]
+                if variable.type == "SINGLE_PROP":
+                    for step in path_steps(target.data_path):
+                        try:
+                            value = owner.path_resolve(step)
+                        except ValueError:
+                            break
+                        if isinstance(value, bpy.types.ID):
+                            found.append(value)
+                for block in found:
+                    if isinstance(block, (bpy.types.NodeTree, bpy.types.Material)):
+                        return None
+                    sources.add(block.original.as_pointer())
+    return list(sockets), sorted(sources), timed

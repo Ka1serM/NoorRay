@@ -2,6 +2,7 @@ import bpy
 from bpy_extras.io_utils import ExportHelper
 
 from . import noorray
+from .engine import motion_blur_options
 
 
 class NOORRAY_OT_export_scene(bpy.types.Operator, ExportHelper):
@@ -25,7 +26,8 @@ class NOORRAY_OT_export_scene(bpy.types.Operator, ExportHelper):
         frames = (scene.frame_start, scene.frame_end) if self.frames == "SCENE" else None
         try:
             warnings = noorray.export_scene(context.evaluated_depsgraph_get(), self.filepath, approximate=not self.strict, frames=frames,
-                                            options=scene.noorray.engine_settings(final=True))
+                                            options={**scene.noorray.engine_settings(final=True), "motion_blur": scene.render.use_motion_blur,
+                                                     **motion_blur_options(scene)})
         except RuntimeError as error:
             self.report({"ERROR"}, f"NoorRay: {error}")
             return {"CANCELLED"}

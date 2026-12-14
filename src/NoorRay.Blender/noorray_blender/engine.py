@@ -315,22 +315,21 @@ def film_copy_shader():
     return FILM_COPY_SHADER
 
 
-#! The frame offsets of the motion keys, evenly over the shutter interval, and the times in [0, 1] of it at evenly spaced quantiles of the shutter curve.
-def shutter(scene):
+#! The keywords of noorray.motion_blur and of the options of export_scene for Cycles' Motion Blur; the curve is sampled at the middle of evenly spaced spans.
+def motion_blur_options(scene):
     render = scene.render
-    if not render.use_motion_blur or render.motion_blur_shutter <= 0.0:
-        return [], []
     mapping = render.motion_blur_shutter_curve
     mapping.initialize()
-    positions = (np.arange(SHUTTER_CURVE_SAMPLES) + 0.5) / SHUTTER_CURVE_SAMPLES
-    weights = np.array([max(mapping.evaluate(mapping.curves[0], position), 0.0) for position in positions])
-    if weights.sum() <= 0.0:
+    curve = [mapping.evaluate(mapping.curves[0], (index + 0.5) / SHUTTER_CURVE_SAMPLES) for index in range(SHUTTER_CURVE_SAMPLES)]
+    return {"shutter": render.motion_blur_shutter, "shutter_position": render.motion_blur_position.lower(),
+            "motion_steps": scene.noorray.motion_steps, "shutter_curve": curve}
+
+
+#! The frame offsets of the motion keys, evenly over the shutter interval, and the times in [0, 1] of it at evenly spaced quantiles of the shutter curve.
+def shutter(scene):
+    if not scene.render.use_motion_blur or scene.render.motion_blur_shutter <= 0.0:
         return [], []
-    area = np.concatenate(((0.0,), np.cumsum(weights) / weights.sum()))
-    quantiles = np.interp(np.linspace(0.0, 1.0, SHUTTER_CURVE_SAMPLES + 1), area, np.linspace(0.0, 1.0, SHUTTER_CURVE_SAMPLES + 1))
-    start = {"START": 0.0, "CENTER": -0.5, "END": -1.0}[render.motion_blur_position]
-    keys = (np.linspace(0.0, 1.0, scene.noorray.motion_steps) + start) * render.motion_blur_shutter
-    return list(keys), list(quantiles)
+    return noorray.motion_blur(**motion_blur_options(scene))
 
 
 #! Blender renders the previews on a job thread, one after another or at the same time; one session renders them in turn.

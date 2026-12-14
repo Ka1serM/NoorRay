@@ -22,8 +22,6 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         BuildSamples
         Generate
         Regenerate
-        MarkActive
-        OrderActive
         BinEmission
         Finish
         Accumulate
@@ -55,6 +53,8 @@ noorray_add_shaders(NoorRayShaders RAY_QUERIES
         RestirSpatial
         RestirTemporal
         DirectLight:hasDispersion,hasSubsurface
+        SelectDirectLight
+        SelectEmission
         ShadeSubsurface:hasAlphaTest,staticGeometry
         ShadeRaster:hasAlphaTest
         EvaluateMaterials

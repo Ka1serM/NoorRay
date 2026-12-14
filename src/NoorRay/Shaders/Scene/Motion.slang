@@ -60,6 +60,14 @@ float3 loadPosition(MeshRecord mesh, uint vertex) {
     return float3(positions[0], positions[1], positions[2]);
 }
 
+//! The position of a vertex in the frame before, which differs only in the update after a position upload.
+float3 loadPreviousPosition(MeshRecord mesh, uint vertex) {
+    if (isNull(mesh.previousPositions))
+        return loadPosition(mesh, vertex);
+    const Ptr<float> positions = mesh.previousPositions + vertex * 3;
+    return float3(positions[0], positions[1], positions[2]);
+}
+
 float3 loadPosition(MeshRecord mesh, uint vertex, float time) {
     if (mesh.motionKeys < 2)
         return loadPosition(mesh, vertex);

@@ -13,6 +13,7 @@
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Format/Animation.h"
 #include "NoorRay/Gpu/GpuScene.h"
+#include "NoorRay/Render/MotionBlur.h"
 #include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Render/Renderer.h"
 #include "NoorRay/Scene/Scene.h"
@@ -30,9 +31,13 @@ public:
                                                         const std::shared_ptr<Gpu::KeptImages>& keptImages = nullptr);
     //! A session holds the animation of one file; importing a second animated file fails.
     [[nodiscard]] std::expected<void, Core::Error> importFile(const std::filesystem::path& path);
-    //! The render settings of the last .nrs file that keeps them, which saveFile writes again.
+    //! The render settings that saveFile writes: those of the last .nrs file that keeps them, or those that setSceneOptions gave since.
     const std::optional<Render::RenderOptions>& getSceneOptions() const { return sceneOptions; }
+    void setSceneOptions(const Render::RenderOptions& options) { sceneOptions = options; }
     [[nodiscard]] std::expected<void, Core::Error> setFrame(int frame);
+    //! Blurs the keyed motion of the animation over the shutter about each of its frames; the current frame takes it at once.
+    [[nodiscard]] std::expected<void, Core::Error> setMotionBlur(const Render::MotionBlur& blur);
+    const Render::MotionBlur& getMotionBlur() const { return motionBlur; }
     [[nodiscard]] std::expected<void, Core::Error> saveFile(const std::filesystem::path& path) const;
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void clear();
@@ -75,6 +80,9 @@ private:
     Scene::Scene scene;
     Format::Animation animation;
     std::optional<Render::RenderOptions> sceneOptions;
+    Render::MotionBlur motionBlur;
+    //! The frame of the animation that the scene shows.
+    int frame = 0;
     Gpu::GpuScene gpuScene;
     Render::Renderer renderer;
     //! True from update to the record of the same frame.

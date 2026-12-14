@@ -190,7 +190,7 @@ MissLights addRayLightCandidates(WavefrontFrame frame, PathState path, uint ligh
     const float4 early = frame.restir.early[path.pixel];
     float start = 0.0;
     for (uint step = 0; step < rayLightEnd;) {
-        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, step, start);
+        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, true, step, start);
         if (!found.visible)
             continue;
         if (found.step >= rayLightSteps) {

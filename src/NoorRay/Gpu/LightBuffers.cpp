@@ -16,9 +16,20 @@ namespace {
 
 constexpr std::size_t triangleChunk = 1 << 16;
 
-//! The sphere that holds the shape intersectLights tests for a light, so a ray that misses it skips the light record.
+//! Whether a ray takes light from a light it hits: not without radiance, and past the camera not when hidden from all rays or without MIS.
+bool isHitLight(const Shaders::LightRecord& record) {
+    if (Core::maxComponent(Core::float3{record.radiance.x, record.radiance.y, record.radiance.z}) <= 0.0f)
+        return false;
+    const std::uint32_t flags = record.linking.z;
+    const bool hidden = (flags >> Shaders::lightHiddenShift & Shaders::lightHiddenMask) == Shaders::lightHiddenMask;
+    return (flags & Shaders::lightFlagCamera) != 0 || ((flags & Shaders::lightFlagNoMis) == 0 && !hidden);
+}
+
+//! The sphere around the shape that intersectLights tests; radius -1 keeps a light that no ray takes light from out of the tree.
 Core::float4 getSphere(const Shaders::LightRecord& record) {
     const Core::float3 centre{record.position.x, record.position.y, record.position.z};
+    if (!isHitLight(record))
+        return Core::float4{centre.x, centre.y, centre.z, -1.0f};
     const Core::float3 tangent{record.tangent.x, record.tangent.y, record.tangent.z};
     const Core::float3 bitangent{record.bitangent.x, record.bitangent.y, record.bitangent.z};
     const auto sphere = [&](const float radius) { return Core::float4{centre.x, centre.y, centre.z, radius}; };

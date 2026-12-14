@@ -10,6 +10,7 @@
 NR_NAMESPACE_BEGIN
 
 static const uint wavefrontGroupSize = 64u;
+static const uint maxBinPartitions = 32u;
 
 static const uint counterActive = 0u;
 static const uint counterNextActive = 1u;
@@ -18,11 +19,9 @@ static const uint counterNextShadow = 3u;
 static const uint counterSamples = 4u;
 static const uint counterSampleCursor = 5u;
 static const uint counterFree = 6u;
-//! The cursor of OrderActive, which rebuilds the active queue in slot order.
-static const uint counterOrder = 7u;
 //! The extra samples of the pixels that the last frame did not see.
-static const uint counterExtra = 8u;
-static const uint counterCount = 9u;
+static const uint counterExtra = 7u;
+static const uint counterCount = 8u;
 
 //! The indirect dispatches of the grid stages, which the advance phases size to the work counts; an empty stage launches no group.
 static const uint gridActive = 0u;
@@ -45,6 +44,8 @@ static const uint advanceGenerate = 5u;
 static const uint advanceThenSwap = 1u << 9;
 //! With bit 10 the bins phase reads the shadow rays to lights whose shader next event estimation evaluates.
 static const uint advanceSourceEmission = 1u << 10;
+//! Bit 11 sizes the regenerate stage after the phase; the free slots are known once the shade kernels ran.
+static const uint advanceThenRegenerate = 1u << 11;
 
 //! Bin 0 holds the Gaussian and volume hits; the surface hits follow in one bin per material program: the materials without a graph, then each graph.
 static const uint mediumBin = 0u;
@@ -63,8 +64,6 @@ static const uint pathBinDirectRequest = 1u << 29;
 //! The vertex is a subsurface exit, which a Lambert lobe lights.
 static const uint directRequestExit = 1u << 28;
 static const uint directRequestBackfacing = 1u << 27;
-//! The light receiver of the vertex is not the one that the path keeps, so DirectLight builds it again.
-static const uint directRequestOwnReceiver = 1u << 26;
 //! The vertex waits for ShadeSubsurface, which keeps the light of the entry or moves it to the exit.
 static const uint directRequestSubsurface = 1u << 25;
 //! The low bits of a direct request keep the terminator lift of the vertex, as packTerminatorLift.
@@ -84,6 +83,10 @@ static const uint pathFlagDelta = 1u << 8;
 static const uint pathFlagSecondaryTerminated = 1u << 9;
 static const uint pathFlagAlphaCandidate = 1u << 10;
 static const uint pathFlagPrimarySample = 1u << 11;
+//! The ray continues the camera ray behind smooth glass, so its hit is still the primary vertex whose guides the denoiser takes.
+static const uint pathFlagGuideThrough = 1u << 12;
+//! The most smooth glass surfaces that the guides pass through: the two sides of a pane, of a lens and of a glass case.
+static const uint guideGlassLayers = 6u;
 static const uint pathFlagNoMis = 1u << 13;
 static const uint pathFlagRgb = 1u << 14;
 static const uint pathFlagRasterPrimary = 1u << 15;
@@ -95,6 +98,8 @@ static const uint pathLightSetShift = 20u;
 static const uint pathLightSetMask = 0x3fu << pathLightSetShift;
 //! A path of a cache update pixel, which feeds the SHaRC radiance cache at its vertices.
 static const uint pathFlagCacheUpdate = 1u << 28;
+//! The ray leaves the primary vertex, so its hit distance is the specular hit distance of the denoiser.
+static const uint pathFlagGuideBounce = 1u << 26;
 //! The modes of the radiance cache kernel.
 static const uint radianceCacheModeResolve = 0u;
 static const uint radianceCacheModeClear = 1u;
@@ -136,15 +141,17 @@ struct PathPoolRecord {
     Ptr<uint4> receiver;
     uint capacity;
     //! Aligns directFlags and keeps the record at 144 bytes, so the uint4 fields after it in the frame stay 16-byte aligned.
-    uint padding[3];
+    uint padding;
     //! The path flags of a vertex whose NEE Shade asked DirectLight for.
     Ptr<uint> directFlags;
+    //! The light that SelectDirectLight picked for the NEE of the slot and its chance as float bits, or before Shade those of the light that the ray hit.
+    Ptr<uint2> directLight;
 };
 
 //! The active and shadow queues alternate; the host passes the parity.
 struct QueueRecord {
     AtomicPtr<uint> counters;
-    //! binCounts and binCursors: the paths of each shade bin and, after the scatter, the end of its range in shade.
+    //! binCounts and binCursors: the paths of each shade bin and the end of its range in shade, which the bins phase writes.
     AtomicPtr<uint> binCounts;
     AtomicPtr<uint> binCursors;
     Ptr<uint> active0;
@@ -162,12 +169,17 @@ struct QueueRecord {
     uint sampleCapacity;
     //! The threads of the fixed grid that every stage dispatches; each thread strides over the stage's count by this.
     uint gridThreads;
-    uint unused0;
+    //! A bin key is a bin and the partition of the slot, slot >> binPartitionShift; the host picks the shift so a bin has at most maxBinPartitions.
+    uint binPartitionShift;
     //! The thread groups of each grid stage, three uints per slot.
     Ptr<uint> gridDispatch;
-    //! One flag per path slot: MarkActive sets the slots of the active queue, OrderActive clears them.
-    Ptr<uint> activeFlags;
-    uint2 unused1;
+    //! The paths of each bin key, bin-major, and its start in shade: a bin keeps its paths in partition order, so a material kernel reads nearby slots.
+    AtomicPtr<uint> binKeyCounts;
+    Ptr<uint> binKeyStarts;
+    //! The rank of the slot among the paths of its bin key, from pushBin; BinPaths scatters with it and needs no atomics.
+    Ptr<uint> binRanks;
+    uint binPartitions;
+    uint unused0;
 };
 
 //! The film of the wavefront path tracer. output is the displayed linear RGB.
@@ -199,6 +211,9 @@ struct FilmRecord {
     uint padding;
     //! Per pixel of a realtime frame of a moving scene: the change over the shutter, and the depth and motion of the nearest hit; written with lighting.
     Ptr<float4> shutter;
+    //! Per pixel of a denoised frame: the world offset of the primary hit to the frame before as three halves, then 1 when the hit set it.
+    Ptr<uint2> motion;
+    uint2 tailPadding;
 };
 
 //! The primary hits of the raster pass.
@@ -402,8 +417,8 @@ NR_NAMESPACE_END
 #if !defined(__SLANG__)
 #include <cstddef>
 static_assert(sizeof(NoorRay::Shaders::PathPoolRecord) == 144);
-static_assert(sizeof(NoorRay::Shaders::QueueRecord) == 128);
-static_assert(sizeof(NoorRay::Shaders::FilmRecord) == 112);
+static_assert(sizeof(NoorRay::Shaders::QueueRecord) == 144);
+static_assert(sizeof(NoorRay::Shaders::FilmRecord) == 128);
 static_assert(sizeof(NoorRay::Shaders::AdaptiveRecord) == 40);
 static_assert(sizeof(NoorRay::Shaders::RasterRecord) == 32);
 static_assert(offsetof(NoorRay::Shaders::RasterRecord, draws) == 16);

@@ -40,14 +40,6 @@ void writeGridDispatch(QueueRecord queues, uint slot, uint count) {
     queues.gridDispatch[slot * 3 + 2] = 1u;
 }
 
-void advanceShadowQueue(WavefrontFrame frame) {
-    const QueueRecord queues = frame.queues;
-    for (uint bin = 0; bin < queues.binCount; ++bin)
-        atomicStore(queues.binCounts + bin, 0u);
-    atomicStore(queues.counters + counterNextShadow, 0u);
-    writeGridDispatch(queues, gridShadow, shadowCount(frame));
-}
-
 void swapActiveQueue(WavefrontFrame frame) {
     const QueueRecord queues = frame.queues;
     const AtomicPtr<uint> counters = queues.counters;
@@ -55,32 +47,76 @@ void swapActiveQueue(WavefrontFrame frame) {
     atomicStore(counters + counterActive, active);
     atomicStore(counters + counterNextActive, 0u);
     atomicStore(counters + counterFree, 0u);
-    atomicStore(counters + counterOrder, 0u);
     writeGridDispatch(queues, gridActive, active);
 }
 
-//! Shade queues the paths in the order of their material bins; Extend traces them in slot order, where neighbouring threads share BVH nodes.
-void markActive(WavefrontFrame frame, uint parity, uint index) { frame.queues.activeFlags[activeQueue(frame.queues, parity)[index]] = 1u; }
+uint binKey(QueueRecord queues, uint bin, uint slot) { return bin * queues.binPartitions + (slot >> queues.binPartitionShift); }
 
-void orderActive(WavefrontFrame frame, uint parity, uint slot) {
+//! Sizes the bins: a thread takes and clears the counts of the partitions of one bin, a scan over the group gives the bin starts in chunks of the
+//! group, and the thread writes the start of each key. The unrolled loop issues every atomic before it waits for one.
+void sizeBins(WavefrontFrame frame, uint thread, uint chunks, uint source) {
     const QueueRecord queues = frame.queues;
-    if (queues.activeFlags[slot] == 0u)
+    uint offset = 0;
+    for (uint chunk = 0; chunk < chunks; ++chunk) {
+        const uint bin = chunk * wavefrontGroupSize + thread;
+        const bool owns = bin < queues.binCount;
+        const uint first = owns ? bin * queues.binPartitions : 0u;
+        const uint partitions = owns ? queues.binPartitions : 0u;
+        uint counts[maxBinPartitions];
+        [ForceUnroll]
+        for (uint partition = 0; partition < maxBinPartitions; ++partition)
+            counts[partition] = partition < partitions ? atomicExchange(queues.binKeyCounts + (first + partition), 0u) : 0u;
+        uint count = 0;
+        [ForceUnroll]
+        for (uint partition = 0; partition < maxBinPartitions; ++partition)
+            count += counts[partition];
+        const uint end = offset + scanGroup(thread, count);
+        if (owns) {
+            uint start = end - count;
+            [ForceUnroll]
+            for (uint partition = 0; partition < maxBinPartitions; ++partition) {
+                if (partition < partitions)
+                    queues.binKeyStarts[first + partition] = start;
+                start += counts[partition];
+            }
+            atomicStore(queues.binCounts + bin, count);
+            atomicStore(queues.binCursors + bin, end);
+            queues.binDispatch[bin * 3] = (count + wavefrontGroupSize - 1) / wavefrontGroupSize;
+            queues.binDispatch[bin * 3 + 1] = 1u;
+            queues.binDispatch[bin * 3 + 2] = 1u;
+        }
+        if (bin == fixedMaterialBin)
+            groupValues[0] = end - count;
+        if (bin == mediumBin)
+            groupValues[1] = count;
+        offset += groupScan[wavefrontGroupSize - 1];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (thread != 0)
         return;
-    queues.activeFlags[slot] = 0u;
-    activeQueue(queues, parity)[appendIndex(queues.counters + counterOrder)] = slot;
+    writeGridDispatch(queues, gridSurface, offset - groupValues[0]);
+    writeGridDispatch(queues, gridMedium, groupValues[1]);
+    writeGridDispatch(queues, gridBinned, offset);
+    writeGridDispatch(queues, gridBinSource, binSourceCount(frame, source));
 }
 
-//! One thread: the bookkeeping between two wavefront stages, see advance*.
-void advanceQueues(WavefrontFrame frame, uint parity, uint phaseAndSource) {
+//! One group: the bookkeeping between two wavefront stages, see advance*. The bins phase scans with the whole group, the other phases run on the first thread.
+void advanceQueues(WavefrontFrame frame, uint parity, uint phaseAndSource, uint thread) {
     const QueueRecord queues = frame.queues;
     const AtomicPtr<uint> counters = queues.counters;
-    const uint phase = phaseAndSource & 0xffu;
+    const uint shared = shareGroupUniform(thread, (phaseAndSource & 0xffu) | ((queues.binCount + wavefrontGroupSize - 1) / wavefrontGroupSize) << 8);
+    const uint phase = shared & 0xffu;
+    if (phase == advanceBins)
+        sizeBins(frame, thread, shared >> 8, phaseAndSource);
+    else if (phase == advanceReset)
+        for (uint key = thread; key < queues.binCount * queues.binPartitions; key += wavefrontGroupSize)
+            atomicStore(queues.binKeyCounts + key, 0u);
+    if (thread != 0)
+        return;
     switch (phase) {
     case advanceReset:
         for (uint index = 0; index < counterCount; ++index)
             atomicStore(counters + index, 0u);
-        for (uint bin = 0; bin < queues.binCount; ++bin)
-            atomicStore(queues.binCounts + bin, 0u);
         break;
     case advanceGenerate: {
         const uint count = min(atomicLoad(counters + counterSamples), frame.pool.capacity);
@@ -89,53 +125,66 @@ void advanceQueues(WavefrontFrame frame, uint parity, uint phaseAndSource) {
         writeGridDispatch(queues, gridActive, count);
         break;
     }
-    case advanceBins: {
-        uint offset = 0;
-        for (uint bin = 0; bin < queues.binCount; ++bin) {
-            const uint count = atomicLoad(queues.binCounts + bin);
-            atomicStore(queues.binCursors + bin, offset);
-            offset += count;
-            queues.binDispatch[bin * 3] = (count + wavefrontGroupSize - 1) / wavefrontGroupSize;
-            queues.binDispatch[bin * 3 + 1] = 1u;
-            queues.binDispatch[bin * 3 + 2] = 1u;
-        }
-        const uint surfaceStart = atomicLoad(queues.binCursors + fixedMaterialBin);
-        writeGridDispatch(queues, gridSurface, offset - surfaceStart);
-        writeGridDispatch(queues, gridMedium, atomicLoad(queues.binCounts + mediumBin));
-        writeGridDispatch(queues, gridBinned, offset);
-        writeGridDispatch(queues, gridBinSource, binSourceCount(frame, phaseAndSource));
-        break;
-    }
     case advanceShadow:
-        advanceShadowQueue(frame);
+        atomicStore(queues.counters + counterNextShadow, 0u);
+        writeGridDispatch(queues, gridShadow, shadowCount(frame));
         break;
     case advanceRegenerate:
         atomicStore(counters + counterShadow, 0u);
         writeGridDispatch(queues, gridFree, regenerateCount(frame));
         break;
-    default:
+    case advanceSwap:
         swapActiveQueue(frame);
         break;
+    default:
+        break;
     }
+    if ((phaseAndSource & advanceThenRegenerate) != 0)
+        writeGridDispatch(queues, gridFree, regenerateCount(frame));
     if ((phaseAndSource & advanceThenSwap) != 0)
         swapActiveQueue(frame);
 }
 
-//! Copies each binned path into the range of its bin, so that one shade kernel reads one contiguous range.
+groupshared uint groupScan[wavefrontGroupSize];
+groupshared uint groupValues[2];
+groupshared uint groupUniform;
+
+//! WGSL accepts a barrier only in uniform control flow, and values from read-write buffers and groupshared memory are not uniform there.
+uint shareGroupUniform(uint thread, uint value) {
+    if (thread == 0)
+        groupUniform = value;
+    GroupMemoryBarrierWithGroupSync();
+    return workgroupUniformLoad(groupUniform);
+}
+
+//! The inclusive sum of value over the threads up to thread, in groupScan; the last entry holds the group total until the next barrier. Every lane
+//! of the group must call it in uniform control flow.
+uint scanGroup(uint thread, uint value) {
+    groupScan[thread] = value;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint step = 1; step < wavefrontGroupSize; step <<= 1) {
+        const uint sum = groupScan[thread] + (thread >= step ? groupScan[thread - step] : 0u);
+        GroupMemoryBarrierWithGroupSync();
+        groupScan[thread] = sum;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return groupScan[thread];
+}
+
+//! Copies each binned path into the range of its bin key at the rank that pushBin took, so that one shade kernel reads one contiguous range.
 void sortIntoBin(WavefrontFrame frame, uint parity, uint source, uint index) {
     const QueueRecord queues = frame.queues;
     const uint slot = (source & advanceSourceEmission) != 0 ? shadowQueue(queues, parity)[index] : activeQueue(queues, parity)[index];
     const uint bin = frame.pool.pathBin[slot];
     if (bin >= queues.binCount)
         return;
-    const uint position = appendKeyed(queues.binCursors, bin);
-    queues.shade[position] = slot;
+    queues.shade[queues.binKeyStarts[binKey(queues, bin, slot)] + queues.binRanks[slot]] = slot;
 }
 
 void pushBin(WavefrontFrame frame, uint slot, uint bin) {
     frame.pool.pathBin[slot] = bin;
     if (bin < frame.queues.binCount)
-        appendKeyed(frame.queues.binCounts, bin);
+        frame.queues.binRanks[slot] = appendKeyed(frame.queues.binKeyCounts, binKey(frame.queues, bin, slot));
 }
 
 void pushFree(WavefrontFrame frame, uint slot) {

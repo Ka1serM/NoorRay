@@ -105,10 +105,9 @@ public:
     };
     //! Whether the frame goes on from the last frame of the session.
     bool continuesAnimation(const AnimationFrame& frame) const { return lastAnimationFrame == AnimationFrame{frame.job, frame.frame - 1}; }
-    void setAnimationFrame(const std::optional<AnimationFrame>& frame) {
-        session.getRenderer().setFilmContinues(frame && continuesAnimation(*frame));
-        lastAnimationFrame = frame;
-    }
+    void setAnimationFrame(const std::optional<AnimationFrame>& frame);
+    //! A frame that would repeat the samples of the last film keeps that film, as a second denoiser pass over the same samples changes it.
+    bool holdsFrame() const { return held; }
     [[nodiscard]] std::expected<void, Core::Error> resize(std::uint32_t width, std::uint32_t height);
     void configure(const EngineSettings& settings);
     //! A call with a new view restarts the accumulation; later syncs keep the view.
@@ -195,6 +194,9 @@ private:
     std::optional<Core::float4> window;
     bool changed = true;
     std::optional<AnimationFrame> lastAnimationFrame;
+    std::optional<Render::RendererSettings> filmSettings;
+    std::optional<std::vector<float>> shutterQuantiles;
+    bool held = false;
     //! The frames since the last change, for DLSS-RR.
     std::uint32_t frames = 0;
 };

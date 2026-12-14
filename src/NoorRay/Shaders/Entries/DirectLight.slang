@@ -5,7 +5,7 @@ import Wavefront.Queues;
 import Wavefront.Shade;
 import Wavefront.FilmEvents;
 
-//! Runs in the slot order of the active queue, not in the order of the bins, so that neighbouring threads read neighbouring slots of the pool.
+//! Runs in the order of the active queue, not in the order of the bins: paths continue in about the order of their slots, so neighbouring threads read nearby slots of the pool.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void directLight(uint3 id : SV_DispatchThreadID) {

@@ -33,7 +33,7 @@ body.window-maximized .title-bar { border-radius: 0; }
 
 .title-right { position: relative; flex: 0 0 auto; display: flex; align-items: center; padding-right: 24dp; }
 
-.title-row .window-buttons.start { margin: 0 18dp 0 -28dp; }
+.title-row .window-buttons.start { margin-left: -40dp; }
 
 .title-right .window-buttons.end { margin: 0 -24dp 0 24dp; }
 
@@ -349,13 +349,9 @@ body.tool-window-body.window-maximized { border-width: 0; }
 
 .float-header .window-buttons { position: relative; }
 
-.float-header .window-buttons.start { margin-left: -8dp; }
+.float-header .window-buttons.start { margin-left: -20dp; }
 
-.float-header .window-buttons.end { margin: 0 -8dp 0 auto; }
-
-.float-handle { display: flex; align-items: center; height: 28dp; pointer-events: none; }
-
-.grip { flex: 0 0 auto; width: 10dp; height: 14dp; decorator: svg(/UI/Icons/grip.svg); image-color: #a1a1a1; }
+.float-header .window-buttons.end { margin: 0 -16dp 0 auto; }
 
 .float-title { flex: 0 0 auto; max-width: 220dp; font-weight: 500; pointer-events: none; }
 
@@ -675,7 +671,6 @@ body.tool-window-body.window-maximized { border-width: 0; }
 
 @media (theme: light) {
     .more-dot { background-color: #525252; }
-    .grip { image-color: #525252; }
     .timeline-field-label, .timeline-tick-label, .num-unit, .node-text, .node-num-label, .node-frame-label { color: #525252; }
     .timeline-strip { background-color: #f5f5f5; }
     .timeline-tick-mark { background-color: #0a0a0a2e; }

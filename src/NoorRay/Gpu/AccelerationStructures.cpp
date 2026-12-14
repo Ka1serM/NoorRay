@@ -58,20 +58,20 @@ std::expected<void, Core::Error> AccelerationStructures::build(NoorRHI::Device& 
             mesh.deforms = true;
             mesh.blasStale = true;
         }
+        NoorRHI::TriangleGeometry geometry{mesh.positions.getPtr(), mesh.indices.getPtr(), source.getTriangleCount(), 3 * sizeof(float), mesh.opaque};
+        //! A deforming mesh traces its keys, which a timed query interpolates at the time of the ray.
+        if (mesh.motionKeys >= 2) {
+            geometry.positions = mesh.motionPositions.getPtr();
+            geometry.keyCount = mesh.motionKeys;
+            geometry.keyStride = source.getVertexCount() * 3 * sizeof(float);
+        }
         if (mesh.blasStale || !mesh.blas) {
-            NoorRHI::TriangleGeometry geometry{mesh.positions.getPtr(), mesh.indices.getPtr(), source.getTriangleCount(), 3 * sizeof(float), mesh.opaque};
-            //! A deforming mesh traces its keys, which a timed query interpolates at the time of the ray.
-            if (mesh.motionKeys >= 2) {
-                geometry.positions = mesh.motionPositions.getPtr();
-                geometry.keyCount = mesh.motionKeys;
-                geometry.keyStride = source.getVertexCount() * 3 * sizeof(float);
-            }
             const NoorRHI::BuildMode mode = mesh.deforms ? NoorRHI::BuildMode::Dynamic : NoorRHI::BuildMode::Static;
             if (auto result = mesh.blas.build(device, std::span(&geometry, 1), mode); !result)
                 return Core::fail(Core::ErrorCode::Gpu, "BLAS of mesh '" + source.name + "': " + result.error().message);
             blasRebuilt = true;
         } else if (mesh.blasRefit) {
-            if (auto result = mesh.blas.update(); !result)
+            if (auto result = mesh.blas.update(std::span(&geometry, 1)); !result)
                 return Core::fail(std::move(result.error()));
             blasRefit = true;
         }

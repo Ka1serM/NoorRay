@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -92,7 +93,8 @@ private:
     void processMouse(Rml::Event& event);
     void requestDraw();
     void flyStep();
-    void resizeTarget();
+    //! False while the size settles, when the viewport keeps its last image and records no frame.
+    bool resizeTarget();
     bool isCameraMoving();
     void showDisplay(Rml::RenderManager& renderManager);
     const NoorRHI::Image& getDisplay();
@@ -106,7 +108,9 @@ private:
     Rml::Geometry geometry;
     bool geometryDirty = true;
     std::uint64_t drawnGeneration = 0;
-    std::optional<std::chrono::steady_clock::time_point> lastResize;
+    //! The size the element is changing to and when it last changed; the render targets follow once it holds still.
+    std::array<std::uint32_t, 2> settlingSize{};
+    std::chrono::steady_clock::time_point settlingSince;
     //! When the active camera last moved, and where it was, so the viewport drops to the motion resolution while it moves.
     std::chrono::steady_clock::time_point lastCameraMove;
     std::optional<Core::Transform> lastCameraTransform;

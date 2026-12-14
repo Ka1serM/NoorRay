@@ -132,6 +132,56 @@ void NodeTreeReader::readTree(const Object& source, Materials::NodeTree& tree) {
             continue;
         tree.links.push_back({from->second, fromSocket, to->second, toSocket, reader.flag(link, "is_muted")});
     }
+    readDrivers(source, tree, names);
+}
+
+void NodeTreeReader::readDrivers(const Object& source, const Materials::NodeTree& tree, const std::map<std::string, std::uint32_t>& names) {
+    TreeDrivers& drivers = treeDrivers[&tree];
+    drivers.original = reader.pointer(reader.get(source, "original"));
+    const Object data = reader.find(source, "animation_data");
+    if (!data)
+        return;
+    const Object read = reader.helper("tree_animation", std::array{source});
+    if (!read) {
+        drivers.followed = false;
+        return;
+    }
+    for (const Object& driven : reader.items(reader.at(read, 0))) {
+        const auto node = names.find(reader.text(reader.at(driven, 0)));
+        const Object output = reader.at(driven, 1);
+        const Object index = reader.at(driven, 2);
+        if (reader.failed())
+            return;
+        const long socket = PyLong_AsLong(index.get());
+        if (socket < 0)
+            PyErr_Clear();
+        if (node == names.end() || socket < 0) {
+            drivers.followed = false;
+            return;
+        }
+        const bool outputs = output.get() == Py_True;
+        const Materials::Node& target = tree.nodes[node->second];
+        if (static_cast<std::size_t>(socket) >= (outputs ? target.outputs : target.inputs).size()) {
+            drivers.followed = false;
+            return;
+        }
+        drivers.sockets.push_back({node->second, outputs, static_cast<std::uint32_t>(socket)});
+    }
+    for (const Object& pointer : reader.items(reader.at(read, 1))) {
+        const unsigned long long original = PyLong_AsUnsignedLongLong(pointer.get());
+        if (PyErr_Occurred()) {
+            PyErr_Clear();
+            drivers.followed = false;
+            return;
+        }
+        drivers.sources.push_back(static_cast<std::uintptr_t>(original));
+    }
+    drivers.timed = reader.at(read, 2).get() == Py_True;
+}
+
+const NodeTreeReader::TreeDrivers* NodeTreeReader::drivers(const Materials::NodeTree& tree) const {
+    const auto found = treeDrivers.find(&tree);
+    return found == treeDrivers.end() ? nullptr : &found->second;
 }
 
 void NodeTreeReader::readNode(const Object& source, Materials::NodeTree& tree, const std::uint32_t index,
@@ -144,15 +194,9 @@ void NodeTreeReader::readNode(const Object& source, Materials::NodeTree& tree, c
     node.width = reader.number(source, "width");
     node.muted = reader.flag(source, "mute");
     node.hidden = reader.flag(source, "hide");
-    const Object inputs = reader.get(source, "inputs");
-    readSockets(inputs, node.inputs);
-    readSockets(reader.get(source, "outputs"), node.outputs);
     std::vector<float> hidden;
-    for (std::size_t socket = 0; const Object& input : reader.items(inputs)) {
-        if (reader.flag(input, "hide_value"))
-            hidden.push_back(static_cast<float>(socket));
-        ++socket;
-    }
+    readSockets(reader.get(source, "inputs"), node.inputs, &hidden);
+    readSockets(reader.get(source, "outputs"), node.outputs, nullptr);
     if (!hidden.empty())
         node.properties.push_back(numbersProperty("hide_value", hidden));
     if (node.muted) {
@@ -186,27 +230,35 @@ void NodeTreeReader::readNode(const Object& source, Materials::NodeTree& tree, c
         nodes.emplace(std::pair{&tree, index}, source);
 }
 
-void NodeTreeReader::readSockets(const Object& collection, std::vector<Materials::NodeSocket>& sockets) {
-    for (const Object& source : reader.items(collection)) {
+void NodeTreeReader::readSockets(const Object& collection, std::vector<Materials::NodeSocket>& sockets, std::vector<float>* hiddenValues) {
+    for (std::size_t index = 0; const Object& source : reader.items(collection)) {
         Materials::NodeSocket& socket = sockets.emplace_back();
         socket.identifier = reader.text(source, "identifier");
         socket.name = reader.text(source, "name");
         socket.type = toSocketType(reader.text(source, "type"));
         socket.enabled = reader.flag(source, "enabled");
         socket.hidden = reader.flag(source, "hide");
-        const Object value = reader.find(source, "default_value");
-        if (!value)
-            continue;
-        if (socket.type == NodeSocketType::String || socket.type == NodeSocketType::Menu) {
-            socket.text = reader.text(value);
-            continue;
-        }
-        if (!hasValue(socket.type))
-            continue;
-        const Values values = reader.values(value);
-        socket.components = static_cast<std::uint32_t>(values.count);
-        socket.value = {values.values[0], values.values[1], values.values[2], values.values[3]};
+        if (hiddenValues && reader.flag(source, "hide_value"))
+            hiddenValues->push_back(static_cast<float>(index));
+        ++index;
+        readValue(source, socket);
     }
+}
+
+void NodeTreeReader::readValue(const Object& source, Materials::NodeSocket& socket) {
+    const bool text = socket.type == NodeSocketType::String || socket.type == NodeSocketType::Menu;
+    if (!text && !hasValue(socket.type))
+        return;
+    const Object value = reader.find(source, "default_value");
+    if (!value)
+        return;
+    if (text) {
+        socket.text = reader.text(value);
+        return;
+    }
+    const Values values = reader.values(value);
+    socket.components = static_cast<std::uint32_t>(values.count);
+    socket.value = {values.values[0], values.values[1], values.values[2], values.values[3]};
 }
 
 const std::vector<NodeTreeReader::Setting>& NodeTreeReader::settings(const Object& node, const std::string& idname) {

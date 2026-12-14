@@ -83,7 +83,7 @@ MeshData makeMesh(const Primitive primitive) {
 
 }
 
-Scene::InstanceHandle Primitives::add(Scene::Scene& scene, const Primitive primitive) {
+Scene::InstanceHandle Primitives::add(Scene::Scene& scene, const Primitive primitive, const Core::Transform& transform) {
     MeshData data = makeMesh(primitive);
     Scene::Material material;
     material.name = data.name + " Material";
@@ -94,7 +94,7 @@ Scene::InstanceHandle Primitives::add(Scene::Scene& scene, const Primitive primi
     instance.mesh = scene.addMesh(MeshBuilder::build(std::move(data)));
     instance.flags = Scene::InstanceFlags::DoubleSided;
     const Scene::InstanceHandle added = scene.addInstance(instance);
-    scene.addNode({std::move(name), {}, {}, added});
+    scene.addNode({std::move(name), transform, {}, added});
     return added;
 }
 

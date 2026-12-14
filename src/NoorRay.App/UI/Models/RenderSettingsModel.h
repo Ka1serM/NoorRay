@@ -42,6 +42,12 @@ struct RenderSettingsModel {
     NumberField clampIndirect = 10.0f;
     NumberField filterGlossy = 1.0f;
 
+    //! Cycles' Motion Blur of the keyed object transforms: start, center or end, the shutter in frames and the motion keys over it.
+    bool motionBlur = false;
+    Rml::String shutterPosition = "center";
+    NumberField shutter = 0.5f;
+    int motionSteps = 5;
+
     NumberField filmExposure = 1.0f;
     NumberField pixelFilter = 1.5f;
 };

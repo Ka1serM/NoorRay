@@ -120,7 +120,8 @@ struct MeshRecord {
     Ptr<float> motionPositions;
     //! The normals of each key, key after key, or null for a mesh without normals.
     Ptr<uint> motionNormals;
-    uint2 tailPadding;
+    //! The positions of the frame before in the update after a position upload, otherwise null.
+    Ptr<float> previousPositions;
 };
 
 //! Each transform is three rows of a 3x4 matrix.

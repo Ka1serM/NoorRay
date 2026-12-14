@@ -239,8 +239,10 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     if (volumes.isBaking())
         changes |= Change::Volumes;
     lastChange = changes;
+    //! The update after a move shows the GPU the previous positions and transforms that now match the current ones.
+    const bool settles = std::exchange(settling, false);
     //! A scene that waits for its baked emission updates once more without changes, so that the emission weighs the light trees.
-    if (changes == Change::None && !lights.awaitsEmission())
+    if (changes == Change::None && !lights.awaitsEmission() && !settles)
         return {};
     const auto has = [&](const Change mask) { return (changes & mask) != Change::None; };
     if (has(Change::Textures))
@@ -261,7 +263,7 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     if (!displaced)
         return std::unexpected(std::move(displaced.error()));
     if (first || has(Change::MeshTopology | Change::MeshPositions | Change::MeshReplaced | Change::MaterialSet | Change::InstanceSet | Change::Motion)
-        || *displaced)
+        || *displaced || settles)
         if (auto result = meshes.uploadRecords(*device, scene); !result)
             return result;
     if (has(Change::InstanceSet | Change::InstanceTransforms | Change::MaterialSet | Change::MaterialValues | Change::Textures | Change::MeshTopology
@@ -305,9 +307,11 @@ std::expected<void, Core::Error> GpuScene::update(Scene::Scene& scene) {
     if (first || has(Change::Motion | Change::InstanceSet | Change::Lights | Change::Camera | Change::MeshTopology | Change::MeshReplaced))
         if (auto result = uploadMotion(scene); !result)
             return result;
-    if (lightsChanged || has(Change::InstanceTransforms | Change::InstanceSet | Change::MeshTopology | Change::MeshReplaced | Change::Motion))
+    if (lightsChanged || settles || has(Change::InstanceTransforms | Change::InstanceSet | Change::MeshTopology | Change::MeshReplaced | Change::Motion))
         if (auto result = uploadInstances(scene); !result)
             return result;
+    const bool instancesSettle = scene.settleInstances();
+    settling = instancesSettle || meshes.isSettling();
     if (has(Change::GaussianSet | Change::GaussianValues))
         if (auto result = gaussians.update(*device, scene); !result)
             return result;

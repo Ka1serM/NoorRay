@@ -36,6 +36,7 @@ public:
         lighting = {};
         demodulation = {};
         shutter = {};
+        motion = {};
         filmSums = {};
     }
     const NoorRHI::Buffer<NoorRHI::Atomic<float>>& getLighting() const { return lighting; }
@@ -51,6 +52,7 @@ private:
     NoorRHI::Buffer<NoorRHI::Atomic<float>> lighting;
     NoorRHI::Buffer<NoorRHI::float4> demodulation;
     NoorRHI::Buffer<NoorRHI::float4> shutter;
+    NoorRHI::Buffer<NoorRHI::uint2> motion;
     NoorRHI::Buffer<float> filmSums;
     NoorRHI::StorageTextureHandle shared;
     std::uint32_t width = 0;

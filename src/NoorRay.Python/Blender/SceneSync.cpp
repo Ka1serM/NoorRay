@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -91,6 +92,17 @@ constexpr float maskSide = 96.0f;
 //! The half size of the volume of a world, in metres.
 constexpr float worldVolumeSize = 1e5f;
 
+//! The float32 RGBA values in bytes, or none for None.
+std::vector<Core::float4> toValues(Reader& reader, const Object& values) {
+    if (!values || values.get() == Py_None)
+        return {};
+    static_assert(sizeof(Core::float4) == 4 * sizeof(float));
+    const std::span<const std::byte> bytes = reader.bytes(values);
+    std::vector<Core::float4> result(bytes.size() / sizeof(Core::float4));
+    std::memcpy(result.data(), bytes.data(), result.size() * sizeof(Core::float4));
+    return result;
+}
+
 //! The original of tree and of every group tree it reaches.
 void collectTrees(Reader& reader, const Object& tree, std::vector<std::uintptr_t>& trees) {
     if (!tree)
@@ -158,14 +170,19 @@ struct SceneSync::Pass {
     std::set<std::uintptr_t> dirtyData;
     std::set<std::uintptr_t> dirtyMaterials;
     std::vector<Object> updatedMaterials;
-    //! Blender reuses one temporary object for every dupli, so a dupli is keyed by its original, data and parent instead.
-    std::map<std::array<std::uintptr_t, 3>, ObjectState> objects;
+    std::map<ObjectKey, ObjectState> objects;
     std::unordered_map<std::uintptr_t, std::uintptr_t> parentOriginals;
     LightLinking linking;
-    //! The originals of the node trees that changed, embedded or groups.
+    //! The originals of the node trees that changed, embedded or groups, and the evaluated trees by them.
     std::set<std::uintptr_t> dirtyTrees;
+    std::map<std::uintptr_t, Object> treeUpdates;
     bool imagesChanged = false;
-    std::map<std::pair<std::uintptr_t, std::string>, Object> instanceAttributes;
+    bool frameChanged = false;
+    //! The originals of every data-block that the updates name.
+    std::set<std::uintptr_t> updated;
+    //! The names of the slots of the attribute table that an object can hold, None for the other slots.
+    Object attributeNames;
+    std::map<std::string, Core::float4> viewLayerAttributes;
 };
 
 std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Object& depsgraph, const bool approximate) {
@@ -173,6 +190,9 @@ std::expected<void, Core::Error> SceneSync::sync(Scene::Scene& scene, const Obje
     Pass pass(scene, depsgraph, approximate, textures, attributeTables);
     Reader& reader = pass.reader;
     readUpdates(pass, depsgraph);
+    const float frame = reader.number(reader.get(depsgraph, "scene"), "frame_current_final");
+    pass.frameChanged = frame != this->frame;
+    this->frame = frame;
     //! A new depsgraph lists no updates for its data, and new data can take a freed address, so the records keyed by address go.
     const Source source{reader.pointer(depsgraph), static_cast<std::uint32_t>(reader.integer(reader.get(depsgraph, "scene"), "session_uid"))};
     if (const auto [texels, scale] = textureLimit(reader, depsgraph); textures.setLimit(texels, scale))
@@ -274,12 +294,14 @@ void SceneSync::readUpdates(Pass& pass, const Object& depsgraph) {
         const Object id = reader.get(update, "id");
         const std::string type = reader.text(id, "id_type");
         const std::uintptr_t original = reader.pointer(reader.get(id, "original"));
+        pass.updated.insert(original);
         if (type == "IMAGE") {
             textures.forgetImage(static_cast<std::uint32_t>(reader.integer(id, "session_uid")));
             pass.imagesChanged = true;
-        } else if (type == "NODETREE")
+        } else if (type == "NODETREE") {
             pass.dirtyTrees.insert(original);
-        else if (type == "MATERIAL") {
+            pass.treeUpdates.emplace(original, id);
+        } else if (type == "MATERIAL") {
             pass.dirtyMaterials.insert(original);
             pass.updatedMaterials.push_back(id);
         } else if (reader.flag(update, "is_updated_geometry") && (type != "OBJECT" || isModified(id)))
@@ -570,21 +592,22 @@ void SceneSync::syncInstance(Pass& pass, const Object& instance) {
     const Object object = reader.get(instance, "object");
     const bool instanced = reader.flag(instance, "is_instance");
     std::uintptr_t parent = 0;
+    Object parentObject;
     if (instanced) {
-        const Object parentObject = reader.get(instance, "parent");
+        parentObject = reader.get(instance, "parent");
         const auto [found, inserted] = pass.parentOriginals.try_emplace(reader.pointer(parentObject));
         if (inserted)
             found->second = reader.pointer(reader.get(parentObject, "original"));
         parent = found->second;
     }
-    std::array<std::uintptr_t, 3> objectKey{reader.pointer(object), 0, 0};
+    ObjectKey objectKey{reader.pointer(object), 0, 0};
     if (instanced) {
         const Object data = reader.get(object, "data");
         objectKey = {reader.pointer(reader.get(object, "original")), data.get() == Py_None ? 0 : reader.pointer(data), parent};
     }
     const auto [found, inserted] = pass.objects.try_emplace(objectKey);
     if (inserted)
-        found->second = resolveObject(pass, object, parent);
+        found->second = resolveObject(pass, object, objectKey, parent);
     const ObjectState& state = found->second;
     if (state.kind == ObjectState::Kind::Skip || reader.failed())
         return;
@@ -596,15 +619,15 @@ void SceneSync::syncInstance(Pass& pass, const Object& instance) {
     if (reader.failed())
         return;
     if (state.kind == ObjectState::Kind::Light)
-        placeLight(pass, key, state.original, state.light, transform);
+        placeLight(pass, key, state, transform);
     if (state.kind != ObjectState::Kind::Geometry)
         return;
     const std::uint32_t set = lightSet(pass, state.original, false);
     //! Cycles' random id: the hash of the name, then of each persistent id of an instance.
-    std::uint32_t random = CyclesHash::hash(reader.text(object, "name"));
+    std::uint32_t random = state.nameHash;
     for (std::size_t index = 1; index < (instanced ? 9u : 2u); ++index)
         random = CyclesHash::hash(random, instanced ? static_cast<std::uint32_t>(key[index]) : 0u);
-    const std::vector<Core::float4> attributes = readAttributes(pass, object, instanced ? reader.get(instance, "parent") : Object(), key);
+    const std::vector<Core::float4> attributes = readAttributes(pass, object, objectKey, parentObject, key);
     if (reader.failed())
         return;
     if (showSelf && pass.scene.find(state.mesh))
@@ -618,39 +641,111 @@ void SceneSync::syncInstance(Pass& pass, const Object& instance) {
     }
 }
 
-std::vector<Core::float4> SceneSync::readAttributes(Pass& pass, const Object& object, const Object& parent, const InstanceKey& key) {
+std::vector<Core::float4> SceneSync::readAttributes(Pass& pass, const Object& object, const ObjectKey& objectKey, const Object& parent,
+                                                    const InstanceKey& key) {
     Reader& reader = pass.reader;
+    const std::vector<Materials::InstanceAttribute>& attributes = attributeTables.instances.getAttributes();
+    if (attributes.empty())
+        return {};
+    if (attributes != attributeSlots) {
+        attributeSlots = attributes;
+        attributeReads.clear();
+        instancerReads.clear();
+        pass.attributeNames = {};
+    }
     std::vector<Core::float4> result;
-    const auto toFloat4 = [&](const Object& value) {
-        const Values values = reader.values(value);
-        return Core::float4{values.values[0], values.values[1], values.values[2], values.values[3]};
-    };
-    for (const Materials::InstanceAttribute& attribute : attributeTables.instances.getAttributes()) {
-        const Object name = reader.string(attribute.name);
+    result.reserve(attributes.size());
+    const std::vector<Core::float4>* own = nullptr;
+    const InstancerRead* instancer = nullptr;
+    //! The last persistent id in use is the index of the instance in the outermost geometry.
+    std::size_t last = 8;
+    while (last > 1 && key[last] == static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
+        --last;
+    for (std::size_t slot = 0; slot < attributes.size(); ++slot) {
+        const Materials::InstanceAttribute& attribute = attributes[slot];
         if (attribute.scope == Materials::AttributeScope::ViewLayer) {
-            result.push_back(toFloat4(reader.helper("view_layer_attribute", std::array{pass.depsgraph, name})));
+            const auto [found, inserted] = pass.viewLayerAttributes.try_emplace(attribute.name);
+            if (inserted) {
+                const Values values = reader.values(reader.helper("view_layer_attribute", std::array{pass.depsgraph, reader.string(attribute.name)}));
+                found->second = {values.values[0], values.values[1], values.values[2], values.values[3]};
+            }
+            result.push_back(found->second);
             continue;
         }
         if (attribute.scope == Materials::AttributeScope::Instancer && parent) {
-            const auto [found, inserted] = pass.instanceAttributes.try_emplace({key[0], attribute.name});
-            if (inserted)
-                found->second = reader.helper("instance_attribute", std::array{parent, name});
-            //! The last persistent id in use is the index of the instance in the outermost geometry.
-            std::size_t last = 8;
-            while (last > 1 && key[last] == static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
-                --last;
-            if (found->second && found->second.get() != Py_None && key[last] < reader.size(found->second)) {
-                result.push_back(toFloat4(reader.at(found->second, key[last])));
+            if (!instancer)
+                instancer = &instancerAttributes(pass, parent, key[0]);
+            if (const std::vector<Core::float4>& values = instancer->values[slot]; key[last] < values.size()) {
+                result.push_back(values[key[last]]);
                 continue;
             }
+            const std::vector<Core::float4>& values = objectAttributes(pass, parent, {reader.pointer(parent), 0, 0});
+            result.push_back(values[slot]);
+            continue;
         }
-        result.push_back(
-            toFloat4(reader.helper("object_attribute", std::array{attribute.scope == Materials::AttributeScope::Instancer && parent ? parent : object, name})));
+        //! A Blender dupli copies its object with its own world matrix, so only a matrix path differs per instance.
+        if (parent && attribute.name.starts_with("matrix_")) {
+            const Object names(PyList_New(1));
+            PyList_SetItem(names.get(), 0, reader.string(attribute.name).release());
+            const Object read = reader.helper("object_attributes", std::array{object, names});
+            const std::vector<Core::float4> values = toValues(reader, reader.at(read, 0));
+            result.push_back(values.empty() ? Core::float4{} : values.front());
+            continue;
+        }
+        if (!own)
+            own = &objectAttributes(pass, object, objectKey);
+        result.push_back((*own)[slot]);
     }
     return result;
 }
 
-SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object, const std::uintptr_t parent) {
+const std::vector<Core::float4>& SceneSync::objectAttributes(Pass& pass, const Object& owner, const ObjectKey& ownerKey) {
+    Reader& reader = pass.reader;
+    AttributeRead& read = attributeReads[ownerKey];
+    const bool holds = read.generation == generation
+                       || (read.exact && read.generation != 0
+                           && std::ranges::none_of(read.sources, [&](const std::uintptr_t source) { return source != 0 && pass.updated.contains(source); }));
+    if (!holds) {
+        const Object data = reader.get(owner, "data");
+        read.sources = {reader.pointer(reader.get(owner, "original")), data.get() == Py_None ? 0 : reader.pointer(reader.get(data, "original")), ownerKey[2]};
+        const Object found = reader.helper("object_attributes", std::array{owner, attributeNames(pass)});
+        read.values = toValues(reader, reader.at(found, 0));
+        read.exact = !reader.failed() && PyObject_IsTrue(reader.at(found, 1).get()) == 1;
+    }
+    read.values.resize(attributeSlots.size());
+    read.generation = generation;
+    return read.values;
+}
+
+const SceneSync::InstancerRead& SceneSync::instancerAttributes(Pass& pass, const Object& parent, const std::uintptr_t original) {
+    Reader& reader = pass.reader;
+    InstancerRead& read = instancerReads[original];
+    if (read.generation != generation && (read.generation == 0 || pass.updated.contains(original))) {
+        const Object found = reader.helper("instance_attributes", std::array{parent, attributeNames(pass)});
+        read.values.assign(attributeSlots.size(), {});
+        if (found && found.get() != Py_None)
+            for (std::size_t slot = 0; slot < read.values.size(); ++slot)
+                read.values[slot] = toValues(reader, reader.at(found, slot));
+    }
+    read.values.resize(attributeSlots.size());
+    read.generation = generation;
+    return read;
+}
+
+const Object& SceneSync::attributeNames(Pass& pass) const {
+    if (pass.attributeNames)
+        return pass.attributeNames;
+    Object names(PyList_New(static_cast<Py_ssize_t>(attributeSlots.size())));
+    for (std::size_t slot = 0; slot < attributeSlots.size(); ++slot) {
+        const Materials::InstanceAttribute& attribute = attributeSlots[slot];
+        Object name = attribute.scope == Materials::AttributeScope::ViewLayer ? Object::borrow(Py_None) : pass.reader.string(attribute.name);
+        PyList_SetItem(names.get(), static_cast<Py_ssize_t>(slot), name.release());
+    }
+    pass.attributeNames = std::move(names);
+    return pass.attributeNames;
+}
+
+SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object, const ObjectKey& objectKey, const std::uintptr_t parent) {
     Reader& reader = pass.reader;
     ObjectState state;
     const std::string type = reader.text(object, "type");
@@ -666,7 +761,9 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
         if (const Object cycles = reader.find(reader.get(object, "data"), "cycles");
             cycles && reader.find(cycles, "is_portal") && reader.flag(cycles, "is_portal"))
             return state;
-        state.light = readLight(pass, object);
+        const LightRead& read = light(pass, object, objectKey);
+        state.light = read.light;
+        state.lightVersion = read.version;
         state.kind = ObjectState::Kind::Light;
         return state;
     }
@@ -677,6 +774,7 @@ SceneSync::ObjectState SceneSync::resolveObject(Pass& pass, const Object& object
     if (type == "MESH" || type == "VOLUME")
         state.volume = resolveVolume(pass, object, state.original, parent);
     state.kind = ObjectState::Kind::Geometry;
+    state.nameHash = CyclesHash::hash(reader.text(object, "name"));
     state.flags = Scene::InstanceFlags::DoubleSided;
     if (!reader.flag(object, "visible_camera"))
         state.flags = state.flags | Scene::InstanceFlags::NoCameraRays;
@@ -713,12 +811,15 @@ SceneSync::MaterialRecord* SceneSync::material(Pass& pass, const Object& materia
     const auto [found, inserted] = materials.try_emplace(original);
     MaterialRecord& record = found->second;
     const bool treeChanged = std::ranges::any_of(record.trees, [&](const std::uintptr_t tree) { return pass.dirtyTrees.contains(tree); });
-    if (record.generation != generation && (inserted || treeChanged || pass.imagesChanged || pass.dirtyMaterials.contains(original))) {
+    if (record.generation != generation && (inserted || treeChanged || pass.imagesChanged || pass.dirtyMaterials.contains(original))
+        && (inserted || !followDrivers(pass, record, material))) {
         MaterialReader::Result result = pass.materials.read(material);
-        record.trees.clear();
-        collectTrees(reader, nodeTree(reader, material), record.trees);
         if (reader.failed())
             return nullptr;
+        record.tree = result.material.nodeTree;
+        record.settings = result.settings;
+        readDrivers(pass, record, material);
+        mapDriven(record, result);
         if (inserted)
             record.handle = pass.scene.addMaterial(std::move(result.material));
         else
@@ -729,8 +830,173 @@ SceneSync::MaterialRecord* SceneSync::material(Pass& pass, const Object& materia
         record.volumeRead = false;
         record.version = ++versions;
     }
+    if (reader.failed())
+        return nullptr;
     record.generation = generation;
     return &record;
+}
+
+void SceneSync::readDrivers(Pass& pass, MaterialRecord& record, const Object& material) {
+    record.trees.clear();
+    record.driven.clear();
+    record.drivenTrees.clear();
+    record.sources.clear();
+    record.timed = false;
+    bool followed = true;
+    std::map<const Materials::NodeTree*, bool> visited;
+    const std::function<bool(const Materials::NodeTree&)> visit = [&](const Materials::NodeTree& tree) {
+        if (const auto found = visited.find(&tree); found != visited.end())
+            return found->second;
+        visited[&tree] = false;
+        const NodeTreeReader::TreeDrivers* drivers = pass.trees.drivers(tree);
+        if (!drivers)
+            return false;
+        record.trees.push_back(drivers->original);
+        followed = followed && drivers->followed;
+        for (const NodeTreeReader::DrivenSocket& socket : drivers->sockets)
+            record.driven.push_back({&tree, drivers->original, socket});
+        record.sources.insert(record.sources.end(), drivers->sources.begin(), drivers->sources.end());
+        record.timed = record.timed || drivers->timed;
+        bool driven = !drivers->sockets.empty();
+        for (const std::shared_ptr<const Materials::NodeTree>& group : tree.groups)
+            driven = visit(*group) || driven;
+        if (driven)
+            record.drivenTrees.insert(drivers->original);
+        visited[&tree] = driven;
+        return driven;
+    };
+    visit(*record.tree);
+    Reader& reader = pass.reader;
+    //! Animation of the material itself sets one of its settings, which only a read sees.
+    if (followed && !record.driven.empty())
+        if (const Object data = reader.find(material, "animation_data"))
+            followed = reader.size(reader.get(data, "drivers")) == 0 && !reader.find(data, "action") && reader.size(reader.get(data, "nla_tracks")) == 0;
+    if (!followed) {
+        record.driven.clear();
+        record.drivenTrees.clear();
+        record.sources.clear();
+        record.timed = false;
+    }
+}
+
+void SceneSync::mapDriven(MaterialRecord& record, const MaterialReader::Result& result) {
+    //! Without a graph the values go into the fixed inputs, and a displacement program holds them as constants.
+    const bool parameters = result.material.graph && !result.material.program && !result.volume;
+    for (DrivenSocket& driven : record.driven) {
+        const Materials::SocketRef socket{driven.tree, driven.socket.node, driven.socket.socket, driven.socket.output};
+        driven.value = socket.get();
+        driven.slots.clear();
+        driven.displacementSlots.clear();
+        for (std::uint32_t slot = 0; slot < result.parameterSockets.size(); ++slot)
+            if (result.parameterSockets[slot] == socket)
+                driven.slots.push_back(slot);
+        for (std::uint32_t slot = 0; slot < result.displacementSockets.size(); ++slot)
+            if (result.displacementSockets[slot] == socket)
+                driven.displacementSlots.push_back(slot);
+        driven.compiled = !parameters || driven.value.type == Materials::NodeSocketType::String || driven.value.type == Materials::NodeSocketType::Menu
+                          || std::ranges::contains(result.constantSockets, socket);
+    }
+}
+
+bool SceneSync::followDrivers(Pass& pass, MaterialRecord& record, const Object& material) {
+    if (record.driven.empty() || pass.imagesChanged || !record.tree)
+        return false;
+    for (const std::uintptr_t tree : record.trees)
+        if (pass.dirtyTrees.contains(tree) && !record.drivenTrees.contains(tree))
+            return false;
+    if (std::ranges::none_of(record.driven, [&](const DrivenSocket& driven) { return pass.dirtyTrees.contains(driven.original); })
+        || (!(record.timed && pass.frameChanged)
+            && std::ranges::none_of(record.sources, [&](const std::uintptr_t source) { return pass.updated.contains(source); })))
+        return false;
+    Reader& reader = pass.reader;
+    std::vector<std::pair<DrivenSocket*, Materials::NodeSocket>> changes;
+    bool compile = false;
+    for (DrivenSocket& driven : record.driven) {
+        const auto update = pass.treeUpdates.find(driven.original);
+        if (update == pass.treeUpdates.end())
+            continue;
+        const Materials::Node& node = driven.tree->nodes[driven.socket.node];
+        const char* side = driven.socket.output ? "outputs" : "inputs";
+        const Object socket = reader.at(reader.get(reader.item(reader.get(update->second, "nodes"), node.name.c_str()), side), driven.socket.socket);
+        Materials::NodeSocket value = driven.value;
+        pass.trees.readValue(socket, value);
+        if (reader.failed())
+            return false;
+        if (value == driven.value)
+            continue;
+        compile = compile || driven.compiled;
+        changes.emplace_back(&driven, std::move(value));
+    }
+    if (changes.empty())
+        return true;
+    if (!compile) {
+        const Scene::Material* current = pass.scene.find(record.handle);
+        if (!current)
+            return false;
+        Scene::Material written = *current;
+        for (auto& [driven, value] : changes) {
+            //! A scalar parameter fills its whole slot, as the compile stores it.
+            const Core::float4 slotValue = value.components == 1 ? Core::float4{value.value.x, value.value.x, value.value.x, value.value.x} : value.value;
+            for (const std::uint32_t slot : driven->slots)
+                written.graphParameters[slot] = slotValue;
+            for (const std::uint32_t slot : driven->displacementSlots)
+                written.displacementParameters[slot] = slotValue;
+            driven->value = std::move(value);
+        }
+        pass.scene.setMaterial(record.handle, written);
+        return true;
+    }
+    //! A constant value compiles a copy of the tree with every driven value, also those that only went to parameters; copies share unchanged trees.
+    for (auto& [driven, value] : changes)
+        driven->value = std::move(value);
+    std::map<const Materials::NodeTree*, std::shared_ptr<Materials::NodeTree>> copies;
+    for (const DrivenSocket& driven : record.driven) {
+        const Materials::SocketRef socket{driven.tree, driven.socket.node, driven.socket.socket, driven.socket.output};
+        if (socket.get() == driven.value)
+            continue;
+        std::shared_ptr<Materials::NodeTree>& copy = copies[driven.tree];
+        if (!copy)
+            copy = std::make_shared<Materials::NodeTree>(*driven.tree);
+        Materials::Node& target = copy->nodes[driven.socket.node];
+        (driven.socket.output ? target.outputs : target.inputs)[driven.socket.socket] = driven.value;
+    }
+    std::map<const Materials::NodeTree*, std::shared_ptr<const Materials::NodeTree>> rebuilt;
+    const std::function<std::shared_ptr<const Materials::NodeTree>(const std::shared_ptr<const Materials::NodeTree>&)> rebuild =
+        [&](const std::shared_ptr<const Materials::NodeTree>& tree) {
+            if (const auto found = rebuilt.find(tree.get()); found != rebuilt.end())
+                return found->second;
+            const auto own = copies.find(tree.get());
+            std::shared_ptr<Materials::NodeTree> copy = own == copies.end() ? nullptr : own->second;
+            for (std::size_t index = 0; index < tree->groups.size(); ++index) {
+                std::shared_ptr<const Materials::NodeTree> group = rebuild(tree->groups[index]);
+                if (group == tree->groups[index])
+                    continue;
+                if (!copy)
+                    copy = std::make_shared<Materials::NodeTree>(*tree);
+                copy->groups[index] = std::move(group);
+            }
+            if (copy && tree == record.tree)
+                copy->properties.resize(record.settings);
+            std::shared_ptr<const Materials::NodeTree> result = copy ? std::shared_ptr<const Materials::NodeTree>(copy) : tree;
+            rebuilt.emplace(tree.get(), result);
+            return result;
+        };
+    std::shared_ptr<const Materials::NodeTree> root = rebuild(record.tree);
+    MaterialReader::Result result = pass.materials.compile(std::const_pointer_cast<Materials::NodeTree>(root), reader.text(material, "name"), true);
+    if (reader.failed())
+        return false;
+    for (DrivenSocket& driven : record.driven)
+        driven.tree = rebuilt.at(driven.tree).get();
+    record.tree = result.material.nodeTree;
+    record.settings = result.settings;
+    mapDriven(record, result);
+    pass.scene.setMaterial(record.handle, result.material);
+    record.needs = std::move(result.needs);
+    record.hasVolume = result.volume;
+    record.volume.reset();
+    record.volumeRead = false;
+    record.version = ++versions;
+    return true;
 }
 
 bool SceneSync::isStale(const Pass& pass, const std::uintptr_t original, const std::uintptr_t parent, const std::uintptr_t data) const {
@@ -940,7 +1206,8 @@ Scene::MeshHandle SceneSync::resolveMesh(Pass& pass, const Object& object, const
             const auto fill = [&](Scene::Mesh& target) { return MeshReader::fill(mesh.layout, target); };
             //! Blender evaluates the modifiers again on a move of the object, so a read often finds the mesh it has.
             const Scene::Mesh* last = scene.find(mesh.handle);
-            if ((!last || !MeshReader::matches(mesh.layout, *last)) && !scene.updateMesh(mesh.handle, !mesh.layout.patches.empty(), fill)) {
+            if ((!last || !(mesh.layout.unchanged || MeshReader::matches(mesh.layout, *last)))
+                && !scene.updateMesh(mesh.handle, !mesh.layout.patches.empty(), fill)) {
                 reader.fail(std::format("mesh '{}' has the corners of its last read, but not its sizes", name));
                 return {};
             }
@@ -1010,6 +1277,25 @@ void SceneSync::placeInstance(Pass& pass, const InstanceKey& key, const Scene::M
     instance.generation = generation;
 }
 
+const SceneSync::LightRead& SceneSync::light(Pass& pass, const Object& object, const ObjectKey& objectKey) {
+    Reader& reader = pass.reader;
+    LightRead& read = lightReads[objectKey];
+    const auto updated = [&](const std::uintptr_t source) { return source != 0 && pass.updated.contains(source); };
+    const bool holds = read.generation == generation
+                       || (read.generation != 0 && !pass.imagesChanged && std::ranges::none_of(read.sources, updated)
+                           && std::ranges::none_of(read.trees, [&](const std::uintptr_t tree) { return pass.dirtyTrees.contains(tree); }));
+    if (!holds) {
+        const Object data = reader.get(object, "data");
+        read.sources = {reader.pointer(reader.get(object, "original")), reader.pointer(reader.get(data, "original")), objectKey[2]};
+        read.trees.clear();
+        collectTrees(reader, nodeTree(reader, data), read.trees);
+        read.light = readLight(pass, object);
+        read.version = ++versions;
+    }
+    read.generation = generation;
+    return read;
+}
+
 Scene::Light SceneSync::readLight(Pass& pass, const Object& object) {
     Reader& reader = pass.reader;
     const Object light = reader.get(object, "data");
@@ -1066,15 +1352,22 @@ Scene::Light SceneSync::readLight(Pass& pass, const Object& object) {
     return result;
 }
 
-void SceneSync::placeLight(Pass& pass, const InstanceKey& key, const std::uintptr_t original, Scene::Light light, const Core::Transform& transform) {
-    light.transform = transform;
+void SceneSync::placeLight(Pass& pass, const InstanceKey& key, const ObjectState& state, const Core::Transform& transform) {
     const auto [found, inserted] = lights.try_emplace(key);
     LightRecord& record = found->second;
+    if (!inserted && record.version == state.lightVersion && record.transform == transform && pass.scene.find(record.handle)) {
+        record.generation = generation;
+        return;
+    }
+    Scene::Light light = state.light;
+    light.transform = transform;
     //! Each sync reads the tree again; an equal tree keeps the last one, so that the light does not change.
     if (const Scene::Light* last = inserted ? nullptr : pass.scene.find(record.handle);
         last && last->nodeTree && Materials::isSameTree(*last->nodeTree, *light.nodeTree))
         light.nodeTree = last->nodeTree;
-    record.original = original;
+    record.original = state.original;
+    record.version = state.lightVersion;
+    record.transform = transform;
     light.lightMask = record.lightMask;
     if (inserted)
         record.handle = pass.scene.addLight(std::move(light));
@@ -1213,7 +1506,18 @@ void SceneSync::readPanorama(Reader& reader, const Object& camera, Scene::Camera
 void SceneSync::syncWorld(Pass& pass) {
     Reader& reader = pass.reader;
     const Object scene = reader.get(pass.depsgraph, "scene_eval");
+    const std::uintptr_t sceneOriginal = reader.pointer(reader.get(scene, "original"));
+    if (worldRead && !pass.imagesChanged && !pass.updated.contains(sceneOriginal) && !pass.updated.contains(worldOriginal)
+        && std::ranges::none_of(worldTrees, [&](const std::uintptr_t tree) { return pass.dirtyTrees.contains(tree); })) {
+        if (const auto found = volumes.find(InstanceKey{}); found != volumes.end() && worldVolume)
+            placeVolume(pass, {}, worldVolume->second, worldVolume->first, {}, lightSet(pass, 0, true));
+        return;
+    }
     const Object world = reader.find(scene, "world");
+    worldOriginal = world ? reader.pointer(reader.get(world, "original")) : 0;
+    worldTrees.clear();
+    if (world)
+        collectTrees(reader, nodeTree(reader, world), worldTrees);
     const bool studio = !lighting.sceneWorld;
     const Object source = world && !studio ? nodeTree(reader, world) : Object();
     std::shared_ptr<Materials::NodeTree> tree = studio ? studioWorld(pass, world) : pass.trees.read(source);
@@ -1245,6 +1549,7 @@ void SceneSync::syncWorld(Pass& pass) {
     const Scene::Environment& last = pass.scene.getEnvironment();
     environment.nodeTree = last.nodeTree && Materials::isSameTree(*last.nodeTree, *tree) ? last.nodeTree : tree;
     pass.scene.setEnvironment(environment);
+    worldRead = !reader.failed();
 }
 
 std::shared_ptr<Materials::NodeTree> SceneSync::studioWorld(Pass& pass, const Object& world) const {
@@ -1346,6 +1651,9 @@ Scene::TextureHandle SceneSync::worldSkyTable(Pass& pass, const Object& node) {
 void SceneSync::removeUnseen(Scene::Scene& scene) {
     removeOlder(instances, scene, generation);
     removeOlder(lights, scene, generation);
+    std::erase_if(lightReads, [&](const auto& item) { return item.second.generation != generation; });
+    std::erase_if(attributeReads, [&](const auto& item) { return item.second.generation != generation; });
+    std::erase_if(instancerReads, [&](const auto& item) { return item.second.generation != generation; });
     removeOlder(volumes, scene, generation);
     std::erase_if(objectVolumes, [&](const auto& item) { return item.second.generation != generation; });
     std::erase_if(strands, [&](const auto& item) {
@@ -1370,6 +1678,11 @@ void SceneSync::reset(Scene::Scene& scene) {
     meshOwners.clear();
     instances.clear();
     lights.clear();
+    lightReads.clear();
+    attributeSlots.clear();
+    attributeReads.clear();
+    instancerReads.clear();
+    worldRead = false;
     volumes.clear();
     objectVolumes.clear();
     strands.clear();

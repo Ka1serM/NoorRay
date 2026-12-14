@@ -47,23 +47,61 @@ void requestDirectLight(WavefrontFrame frame, uint slot, PathState lit, float3 o
     frame.pool.pathBin[slot] = pathBinDirectRequest | flags;
 }
 
-//! The NEE that Shade asked for at the vertex of a slot: it builds the scatter function of the vertex again and queues its shadow ray.
-void directLightPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot) {
-    const uint request = frame.pool.pathBin[slot];
-    if ((request & (pathBinEmissionLight | pathBinDirectRequest)) != pathBinDirectRequest)
-        return;
-    frame.pool.pathBin[slot] = invalidIndex;
-    const SceneRecord scene = SceneRecord(frame.scene);
-    const float4 origin = frame.pool.shadowOrigin[slot];
-    const float4 surface = frame.pool.shadowDirection[slot];
+//! The path state of a vertex whose NEE Shade asked for, without its throughput.
+PathState requestedPath(WavefrontFrame frame, uint slot) {
     const uint4 state = frame.pool.state[slot];
     PathState lit = (PathState)0;
-    lit.throughput = frame.pool.shadowRadiance[slot];
     lit.pixel = state.x;
     lit.sampleIndex = state.y;
     lit.flags = frame.pool.directFlags[slot];
     lit.hero = state.w;
     lit.receiver = frame.pool.receiver[slot];
+    return lit;
+}
+
+//! Picks the light of the NEE that Shade asked for. It runs before ShadeSubsurface, so the receiver of the slot is still that of the vertex.
+//! The walk of the light tree waits on its node reads, which the few registers of this kernel hide and the many of DirectLight do not.
+void selectDirectLightPath(WavefrontFrame frame, uint slot) {
+    const uint request = frame.pool.pathBin[slot];
+    if ((request & (pathBinEmissionLight | pathBinDirectRequest)) != pathBinDirectRequest)
+        return;
+    const SceneRecord scene = SceneRecord(frame.scene);
+    const PathState lit = requestedPath(frame, slot);
+    float selection;
+    const uint light = selectLight(scene, lit.lightSet(), frame.pool.shadowOrigin[slot].xyz, lit.lightReceiver(), bouncePattern(frame, lit, 0).w, selection);
+    frame.pool.directLight[slot] = uint2(light, asuint(selection));
+}
+
+//! The chance that the light tree of the previous vertex picks the triangle light that the ray of the slot hit, which the MIS weight of its emission in
+//! Shade takes. It runs before Shade for the same reason as SelectDirectLight, and keeps the chance where SelectDirectLight writes its pick later.
+void selectEmissionPath(WavefrontFrame frame, uint slot) {
+    const PathHit hit = loadHit(frame.pool, slot);
+    if (hit.kind != hitKindMesh)
+        return;
+    const SceneRecord scene = SceneRecord(frame.scene);
+    const uint first = scene.instances[hit.instance].meta.w;
+    const PathState path = loadPath(frame.pool, slot);
+    if (first == invalidIndex || path.hasFlag(pathFlagDelta) || !(path.previousPdf > 0.0))
+        return;
+    const uint light = first + hit.primitive;
+    frame.pool.directLight[slot] = uint2(light, asuint(lightSelection(scene, path.lightSet(), light, path.origin, path.lightReceiver())));
+}
+
+//! The NEE that Shade asked for at the vertex of a slot: it builds the scatter function of the vertex again and queues its shadow ray to the light
+//! that SelectDirectLight picked.
+void directLightPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot) {
+    const uint request = frame.pool.pathBin[slot];
+    if ((request & (pathBinEmissionLight | pathBinDirectRequest)) != pathBinDirectRequest)
+        return;
+    frame.pool.pathBin[slot] = invalidIndex;
+    const uint2 chosen = frame.pool.directLight[slot];
+    if (chosen.x == invalidIndex)
+        return;
+    const SceneRecord scene = SceneRecord(frame.scene);
+    const float4 origin = frame.pool.shadowOrigin[slot];
+    const float4 surface = frame.pool.shadowDirection[slot];
+    PathState lit = requestedPath(frame, slot);
+    lit.throughput = frame.pool.shadowRadiance[slot];
     const Wavelengths wavelengths = hasDispersion ? E.wavelengths(scene, lit) : rgbWavelengths();
     const float3 normal = unpackOctahedral(asuint(surface.w));
     VertexScatter lighting;
@@ -75,14 +113,13 @@ void directLightPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint sl
         const BsdfInputs inputs = blurGlossy(frame, unpackClosure(frame.pool.closures[slot]), origin.w);
         lighting.surface.bsdf = makePrincipled(inputs, surface.xyz, normal, (request & directRequestBackfacing) != 0, wavelengths, sceneEnergyLut(scene),
                                                E.film() && hasDispersion && !lit.hasFlag(pathFlagSecondaryTerminated));
-        if (hasSubsurface && (request & directRequestOwnReceiver) != 0) {
-            lit.setReceiver(depthReceiver(frame, lit, lighting.surface.bsdf.lightReceiver(surface.xyz)));
-        }
     }
     //! A subsurface exit has no lift; a surface vertex lifts by its smooth normal, as Cycles' sd->N.
     const TerminatorLift lift = lighting.exit ? noTerminatorLift()
                                               : unpackTerminatorLift(request & directRequestLiftMask, lighting.surface.bsdf.smoothNormal, normal);
-    queueDirectLight<VertexScatter, E>(frame, parity, slot, scene, lit, wavelengths, lighting, origin.xyz, lift, bouncePattern(frame, lit, 0));
+    const float4 u = bouncePattern(frame, lit, 0);
+    const LightSample light = sampleSelectedLight(scene, chosen.x, asfloat(chosen.y), origin.xyz, u.xyz);
+    queueLightSample<VertexScatter, E>(frame, parity, slot, scene, lit, wavelengths, lighting, light, origin.xyz, lift, u);
 }
 
 //! The subsurface walk of a vertex that Shade sent on: it finds the exit, picks the vertex that DirectLight lights and scatters the path from the exit.
@@ -109,13 +146,21 @@ void shadeSubsurfacePath(WavefrontFrame frame, uint parity, uint slot) {
     const float3 exitOrigin = offsetRayOrigin(exit.position, exit.geometricNormal);
     //! A slot has one shadow ray, so the path lights its entry or its exit by a coin flip; each light sample scales by the inverse of its chance.
     uint lit = request & ~directRequestSubsurface;
+    const LightReceiver exitReceiver = depthReceiver(frame, path, diffuseReceiver(exit.geometricNormal, exit.geometricNormal));
     if (diskU.w >= 0.5) {
         lit = exits ? pathBinDirectRequest | directRequestExit : invalidIndex;
         frame.pool.shadowOrigin[slot] = float4(exitOrigin, 0.0);
         frame.pool.shadowDirection[slot] = float4(exit.normal, asfloat(packOctahedral(exit.geometricNormal)));
         frame.pool.shadowRadiance[slot] = path.throughput * 2.0;
-    } else if (exits)
-        lit |= directRequestOwnReceiver;
+        //! SelectDirectLight picked for the entry, so the exit picks again.
+        if (exits) {
+            PathState exitLit = requestedPath(frame, slot);
+            exitLit.setReceiver(exitReceiver);
+            float selection;
+            const uint light = selectLight(scene, exitLit.lightSet(), exitOrigin, exitReceiver, bouncePattern(frame, exitLit, 0).w, selection);
+            frame.pool.directLight[slot] = uint2(light, asuint(selection));
+        }
+    }
     frame.pool.pathBin[slot] = lit;
     if (!exits) {
         finishPath(frame.film, path);
@@ -123,14 +168,14 @@ void shadeSubsurfacePath(WavefrontFrame frame, uint parity, uint slot) {
         pushFree(frame, slot);
         return;
     }
-    if (path.depth() == 0) {
+    if (path.isPrimaryVertex()) {
         path.diffuseFraction = 1.0;
     }
     path.setFlag(pathFlagDelta, false);
     path.previousPdf = exitSample.pdf;
     recordScatterPdf(frame.pool, slot, exitSample.pdf);
     path.origin = exitOrigin;
-    path.setReceiver(depthReceiver(frame, path, diffuseReceiver(exit.geometricNormal, exit.geometricNormal)));
+    path.setReceiver(exitReceiver);
     path.direction = exitSample.direction;
     path.cone = widenRayCone(path.cone, 1.0);
     recordLightPath(frame.pool, slot, lightPathDiffuse);
@@ -188,8 +233,8 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     //! Light linking: an emitter that does not reach the set of the previous vertex adds nothing there, but the camera sees it.
     if (any(emission > 0.0) && (path.depth() == 0 || reachesSet(scene, surface.light, path.lightSet()))) {
         if (!path.hasFlag(pathFlagDelta) && path.previousPdf > 0.0 && surface.light != invalidIndex) {
-            emissionPdf = lightPdf(scene, path.lightSet(), surface.light, path.origin, path.lightReceiver(), path.direction, hit.t,
-                                   dot(surface.worldNormal, path.direction));
+            emissionPdf = asfloat(frame.pool.directLight[slot].y)
+                          * lightShapePdf(scene, surface.light, path.origin, path.direction, hit.t, dot(surface.worldNormal, path.direction));
             emissionWeight = powerHeuristic(path.previousPdf, emissionPdf);
         }
     } else
@@ -234,9 +279,14 @@ void shadeSurfacePath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint s
     if (E.film()) {
         const float3 albedo = saturate(wavelengths.toFilm(scatter.bsdf.albedo()));
         writePrimaryAovs(frame.film, path, albedo, safeNormalize(inputs.normalRotation.xyz), cameraRayDistance(frame, path, slot, hit.t), hit.instance);
-        if (frame.film.splitsLighting != 0 && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample)) {
+        writePrimaryMotion(frame.film, path, surface.previousPosition - position);
+        if (writesPrimaryGuides(frame.film, path)) {
             const DemodulationAlbedo demodulation = demodulationAlbedo(inputs, view, context.geometricNormal.xyz, backfacing, sceneEnergyLut(scene));
-            writeDemodulation(frame.film, path, demodulation.diffuse, demodulation.specularGuide(frame.film.approximatesSpecular != 0), scatter.bsdf.roughness());
+            //! Behind smooth glass the colour holds the tint of the glass, so the albedos take it too: the throughput there is the transmittance of the
+            //! glass, as the weight of each delta transmission divides its Fresnel share out. A lens camera adds its vignetting weight.
+            const float3 tint = path.depth() != 0 ? saturate(wavelengths.toFilm(path.throughput)) : float3(1.0, 1.0, 1.0);
+            writeDemodulation(frame.film, path, demodulation.diffuse * tint, demodulation.specularGuide(frame.film.approximatesSpecular != 0) * tint,
+                              scatter.bsdf.roughness());
         }
     }
 
@@ -296,7 +346,7 @@ void scatterFilmPath(WavefrontFrame frame, uint parity, uint slot, PathState pat
     path.throughput *= sample.weight;
     if (updates)
         deferRadianceCacheThroughput(frame.cache, wavelengths, slot, sample.weight);
-    if (path.depth() == 0) {
+    if (path.isPrimaryVertex()) {
         path.diffuseFraction = diffuseFraction;
     }
     if ((sample.flags & bsdfFlagDispersive) != 0)
@@ -311,6 +361,9 @@ void scatterFilmPath(WavefrontFrame frame, uint parity, uint slot, PathState pat
     const float roughness = bsdf.roughness();
     path.cone = delta ? cone : widenRayCone(cone, roughness * roughness);
     recordLightPath(frame.pool, slot, bsdfLightPathEvent(sample.flags));
-    continueOrFinish(frame, parity, slot, path, roulette);
+    //! Primary surface replacement: behind smooth glass the denoiser takes the guides of the surface that the glass shows, as its colour is mostly the
+    //! light of that surface; a reflection off the glass keeps the guides of the glass.
+    const bool passesGuide = frame.film.splitsLighting != 0 && delta && (sample.flags & bsdfFlagTransmission) != 0 && path.depth() < guideGlassLayers;
+    continueOrFinish(frame, parity, slot, path, roulette, passesGuide);
 }
 

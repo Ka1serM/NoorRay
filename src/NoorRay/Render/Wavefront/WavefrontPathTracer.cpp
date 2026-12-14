@@ -62,8 +62,9 @@ std::vector<const NoorRHI::Shader*> listFrameKernels(const VariantKey& key, cons
         kernels = {&Shaders::extend, &shade, &Shaders::directLight, &Shaders::shadow};
     else
         kernels.assign(restirKernels.begin(), restirKernels.end());
-    kernels.insert(kernels.end(), {&Shaders::markActive, &Shaders::orderActive, &Shaders::finish, &Shaders::binPaths, &Shaders::binEmission, &Shaders::generate,
-                                   &Shaders::regenerate, &Shaders::advance, &Shaders::buildSamples, &Shaders::radianceCacheResolve, &Shaders::accumulate});
+    kernels.insert(kernels.end(),
+                   {&Shaders::finish, &Shaders::binPaths, &Shaders::binEmission, &Shaders::selectDirectLight, &Shaders::selectEmission, &Shaders::generate,
+                    &Shaders::regenerate, &Shaders::advance, &Shaders::buildSamples, &Shaders::radianceCacheResolve, &Shaders::accumulate});
     if (key.has(LinkConstant::HasSubsurface))
         kernels.push_back(&Shaders::shadeSubsurface);
     if (key.has(LinkConstant::HasVolumes)) {
@@ -93,8 +94,6 @@ struct ShadeOptions {
     bool regenerates = false;
     //! The graph programs with triangle lights whose shader next event estimation evaluates, and their light counts.
     std::span<const std::pair<std::uint32_t, std::uint32_t>> emitterPrograms;
-    //! The slots of the next Extend, which OrderActive sorts.
-    std::uint32_t orderedSlots = 0;
 };
 
 //! Records the dispatches of one frame. The first failure is kept, and every later step is skipped.
@@ -194,36 +193,32 @@ public:
         stage(Shaders::binPaths, Shaders::gridBinSource, parity, 0);
         if (options.media)
             stage(Shaders::shadeMedium, Shaders::gridMedium, parity, Shaders::mediumBin);
+        if (options.surfaces != &Shaders::shadeRaster)
+            stage(Shaders::selectEmission, Shaders::gridActive, parity);
         materials(queues, parity);
         if (options.surfaces == &Shaders::shadeRaster)
             stage(*options.surfaces, Shaders::gridSurface, parity);
         else {
             stage(*options.surfaces, Shaders::gridActive, parity);
+            stage(Shaders::selectDirectLight, Shaders::gridActive, parity);
             if (key.has(LinkConstant::HasSubsurface))
                 stage(Shaders::shadeSubsurface, Shaders::gridActive, parity);
             stage(*options.directLight, Shaders::gridActive, parity);
         }
-        advance(parity, Shaders::advanceShadow);
+        const std::uint32_t lastShadow = Shaders::advanceShadow | (options.regenerates ? Shaders::advanceThenRegenerate : 0u);
         if (!options.emitterPrograms.empty()) {
+            advance(parity, Shaders::advanceShadow);
             grid(Shaders::binEmission, parity);
             advance(parity, Shaders::advanceBins | Shaders::advanceSourceEmission);
             grid(Shaders::binPaths, parity, Shaders::advanceSourceEmission);
             emission(queues, parity, options.emitterPrograms);
-            advance(parity, Shaders::advanceShadow);
         }
+        advance(parity, lastShadow);
         if (options.shadows)
             stage(*options.shadow, Shaders::gridShadow, parity);
-        if (!options.regenerates) {
-            advance(parity, Shaders::advanceRegenerate | Shaders::advanceThenSwap);
-        } else {
-            advance(parity, Shaders::advanceRegenerate);
+        if (options.regenerates)
             stage(Shaders::regenerate, Shaders::gridFree, parity);
-            advance(parity, Shaders::advanceSwap);
-        }
-        if (options.orderedSlots == 0)
-            return;
-        stage(Shaders::markActive, Shaders::gridActive, parity ^ 1u);
-        direct(Shaders::orderActive, options.orderedSlots, parity ^ 1u);
+        advance(parity, Shaders::advanceRegenerate | Shaders::advanceThenSwap);
     }
 
     std::expected<void, Core::Error> takeResult() { return std::move(result); }
@@ -672,7 +667,6 @@ std::expected<void, Core::Error> WavefrontPathTracer::recordWavefront(NoorRHI::C
         .shadows = !rasterShading,
         .regenerates = regenerates,
         .emitterPrograms = rasterShading ? std::span<const std::pair<std::uint32_t, std::uint32_t>>{} : scene.getEmitterPrograms(),
-        .orderedSlots = capacity.paths,
     };
     std::uint32_t parity = 0;
     for (std::uint32_t iteration = 0; iteration < iterations; ++iteration, parity ^= 1u) {

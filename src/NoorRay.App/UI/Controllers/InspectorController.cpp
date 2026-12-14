@@ -167,6 +167,7 @@ void InspectorController::show(const Selection& selected) {
             inspector.doubleSided = Scene::hasFlag(instance->flags, Scene::InstanceFlags::DoubleSided);
             inspector.castsShadows = !Scene::hasFlag(instance->flags, Scene::InstanceFlags::NoShadow);
             inspector.cameraVisible = !Scene::hasFlag(instance->flags, Scene::InstanceFlags::NoCameraRays);
+            inspector.terminatorOffset = instance->terminatorOffset;
             showTransform(instance->transform);
             showMaterials(*instance, mesh);
         }
@@ -266,6 +267,8 @@ void InspectorController::onApply(Rml::Event& event) {
             flags = flags | Scene::InstanceFlags::NoCameraRays;
         if (flags != instance->flags)
             scene.setInstanceFlags(*handle, flags);
+        if (const float offset = std::clamp<float>(inspector.terminatorOffset, 0.0f, 1.0f); offset != instance->terminatorOffset)
+            scene.setInstanceInfo(*handle, instance->color, instance->passIndex, instance->random, instance->attributes, offset);
         scene.setInstanceTransform(*handle, readTransform());
     } else if (const auto* handle = std::get_if<Scene::LightHandle>(&selection)) {
         const Scene::Light* current = scene.find(*handle);

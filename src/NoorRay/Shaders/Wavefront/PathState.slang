@@ -53,8 +53,16 @@ struct PathState {
     uint lightSet() { return (flags & pathLightSetMask) >> pathLightSetShift; }
     [mutating]
     void setLightSet(uint set) { flags = (flags & ~pathLightSetMask) | (min(set, lightSetCount - 1) << pathLightSetShift); }
+    //! Whether the hit of the ray is the primary vertex: the camera ray, or its continuation behind smooth glass.
+    bool isPrimaryVertex() { return depth() == 0 || hasFlag(pathFlagGuideThrough); }
+    //! passesGuide: the vertex transmits through smooth glass, so a primary vertex hands the guides on to the next hit.
     [mutating]
-    void advanceDepth() { flags = (flags & ~pathDepthMask) | min(depth() + 1, pathDepthMask); }
+    void advanceDepth(bool passesGuide = false) {
+        const bool primary = isPrimaryVertex();
+        setFlag(pathFlagGuideThrough, primary && passesGuide);
+        setFlag(pathFlagGuideBounce, primary && !passesGuide);
+        flags = (flags & ~pathDepthMask) | min(depth() + 1, pathDepthMask);
+    }
 };
 
 //! A camera sample without a ray: it already wrote its black sample and only waits for its slot to be freed.
@@ -360,31 +368,45 @@ void finishPath(FilmRecord film, PathState path) {
 
 //! Writes the primary AOVs of the first sample of a pixel at its first scattering vertex.
 void writePrimaryAovs(FilmRecord film, PathState path, float3 albedo, float3 normal, float depth, uint objectId) {
-    if (path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
+    if (!path.isPrimaryVertex() || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
         return;
     film.albedo[path.pixel] = float4(albedo, 1.0);
     film.normalDepth[path.pixel] = float4(normal, depth);
     film.objectIds[path.pixel] = objectId;
+    if (!isNull(film.motion))
+        film.motion[path.pixel] = uint2(0, 0);
 }
 
-//! The camera distance of the point at t on a camera ray, which after transparent hits starts behind the last of them.
+//! The world offset to the frame before of the primary hit of the first sample of a pixel, after its primary AOVs.
+void writePrimaryMotion(FilmRecord film, PathState path, float3 offset) {
+    if (isNull(film.motion) || !path.isPrimaryVertex() || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
+        return;
+    film.motion[path.pixel] = uint2(packHalf2(offset.xy), packHalf2(float2(offset.z, 1.0)));
+}
+
+//! The camera distance of the point at t on a camera ray, which after transparent hits starts behind the last of them. Behind smooth glass it is
+//! the length of the whole path from the camera, the virtual depth along the pixel ray of the surface the glass shows.
 float cameraRayDistance(WavefrontFrame frame, PathState path, uint slot, float t) {
-    if (path.depth() != 0 || lightPathCount(loadLightPath(frame.pool, slot), lightPathTransparentShift) == 0)
+    if (path.depth() != 0)
+        return path.hasFlag(pathFlagGuideThrough) ? t + length(path.origin - cameraPosition(frame.camera[0])) : t;
+    if (lightPathCount(loadLightPath(frame.pool, slot), lightPathTransparentShift) == 0)
         return t;
     return t + max(dot(path.origin - cameraPosition(frame.camera[0]), path.direction), 0.0);
 }
 
 //! The depth and object of the first surface of a primary sample that scatters in a thin medium before it; normal and albedo keep those of an earlier frame.
 void writePrimarySurfaceDepth(FilmRecord film, PathState path, float depth, uint objectId) {
-    if (path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
+    if (!path.isPrimaryVertex() || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
         return;
     film.normalDepth[path.pixel].w = depth;
     film.objectIds[path.pixel] = objectId;
+    if (!isNull(film.motion))
+        film.motion[path.pixel] = uint2(0, 0);
 }
 
 //! The demodulation AOVs of a denoised frame at the primary vertex of the first sample of a pixel.
 void writeDemodulation(FilmRecord film, PathState path, float3 diffuseAlbedo, float3 specularAlbedo, float roughness) {
-    if (film.splitsLighting == 0 || path.depth() != 0 || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
+    if (film.splitsLighting == 0 || !path.isPrimaryVertex() || !path.hasFlag(pathFlagPrimarySample) || path.hasFlag(pathFlagVolumeGuide))
         return;
     film.demodulation[path.pixel * 2] = float4(diffuseAlbedo, roughness);
     film.demodulation[path.pixel * 2 + 1].xyz = specularAlbedo;
@@ -434,8 +456,9 @@ void storeHit(PathPoolRecord pool, uint slot, PathHit hit) {
 //! Cycles' continuation probability: the square root of the throughput maximum, which ends dim paths later and so weights the survivors less.
 float rouletteSurvival(float4 throughput) { return min(sqrt(max(max(throughput.x, throughput.y), max(throughput.z, throughput.w))), 1.0); }
 
-//! Russian roulette from rouletteStart on, by rouletteSurvival; returns false when the path ends.
-bool continuePath(WavefrontFrame frame, inout PathState path, float u) {
+//! Russian roulette from rouletteStart on, by rouletteSurvival; returns false when the path ends. survival is the chance that the path went on.
+bool continuePath(WavefrontFrame frame, inout PathState path, float u, out float survival) {
+    survival = 1.0;
     if (path.depth() + 1 >= (frame.settings.x & 0xffu)) {
         if (frame.bounces.w == 0)
             return false;
@@ -444,7 +467,7 @@ bool continuePath(WavefrontFrame frame, inout PathState path, float u) {
     }
     if (path.depth() < frame.settings.y)
         return true;
-    const float survival = rouletteSurvival(path.throughput);
+    survival = rouletteSurvival(path.throughput);
     if (u >= survival)
         return false;
     path.throughput /= survival;

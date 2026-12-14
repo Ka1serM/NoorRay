@@ -21,6 +21,20 @@ float3 previousPosition(SceneRecord scene, uint objectId, float3 world) {
     return transformPoint(instance.previousObjectToWorld, transformPoint(instance.worldToObject, world));
 }
 
+//! The world position in the frame before of the point that the primary hit of a film pixel shows: from the offset that the hit wrote, which
+//! follows a deforming mesh, or else from the motion of its instance.
+float3 previousFilmPosition(SceneRecord scene, FilmRecord film, uint index, uint objectId, float3 world) {
+    if ((objectId & objectIdGaussian) != 0 || objectId >= scene.counts.x)
+        return world;
+    if (!isNull(film.motion)) {
+        const uint2 packed = film.motion[index];
+        const float2 last = unpackHalf2(packed.y);
+        if (last.y != 0.0)
+            return world + float3(unpackHalf2(packed.x), last.x);
+    }
+    return previousPosition(scene, objectId, world);
+}
+
 //! The shutter times that the guides of a moving scene probe per pixel.
 static const uint shutterProbes = 4;
 
@@ -32,12 +46,16 @@ struct ShutterGuide {
 };
 
 //! The motion to the previous frame in film pixels of a point that the camera sees now.
-float2 filmMotion(SceneRecord scene, CameraRecord camera, CameraRecord before, uint objectId, float3 world, FilmRecord film) {
+float2 filmMotion(CameraRecord camera, CameraRecord before, float3 world, float3 previous, FilmRecord film) {
     float2 current;
     float2 last;
-    if (!projectToFilm(camera, camera.worldToCamera, world, current) || !projectToFilm(before, before.worldToCamera, previousPosition(scene, objectId, world), last))
+    if (!projectToFilm(camera, camera.worldToCamera, world, current) || !projectToFilm(before, before.worldToCamera, previous, last))
         return float2(0.0, 0.0);
     return (last - current) * float2(film.width, film.height);
+}
+
+float2 filmMotion(SceneRecord scene, CameraRecord camera, CameraRecord before, uint objectId, float3 world, FilmRecord film) {
+    return filmMotion(camera, before, world, previousPosition(scene, objectId, world), film);
 }
 
 //! Traces the camera ray of the pixel at stratified times of the shutter. A pixel whose probes hit other instances or depths lies in a motion blur

@@ -218,11 +218,18 @@ GraphCompiler::Value GraphCompiler::zero(const std::string_view type) {
     return builder.resize(builder.constant(0.0f), widthOf(type));
 }
 
-GraphCompiler::Value GraphCompiler::parameter(const std::string& name, const NodeValues& value, const std::uint8_t width) {
+GraphCompiler::Value GraphCompiler::parameter(const std::string& name, const NodeValues& value, const std::uint8_t width, const SocketRef socket) {
     const Value result = builder.parameter(name, width);
+    parameterSockets.resize(builder.parameterValues().size());
+    parameterSockets.back() = socket;
     const std::array<float, 4>& v = value.values;
     builder.parameterValues().back() = value.count == 1 ? Core::float4{v[0], v[0], v[0], v[0]} : Core::float4{v[0], v[1], v[2], v[3]};
     return result;
+}
+
+NodeValues GraphCompiler::constantValues(const SocketRef socket) {
+    constantSockets.push_back(socket);
+    return socketValues(socket);
 }
 
 GraphCompiler::Value GraphCompiler::convert(const Value value, const std::string_view from, const std::string_view to) {
@@ -277,8 +284,11 @@ GraphCompiler::Value GraphCompiler::defaultValue(const Context& context, NodeRef
                                  || identifier == "Transmission Weight" || identifier == "Subsurface Weight"))
                             || (kind == "EMISSION" && identifier == "Strength") || (kind == "MIX_SHADER" && identifier == "Fac");
     if (structural && value.count >= 1 && (value.values[0] == 0.0f || value.values[0] == 1.0f))
-        return builder.constant(value.values[0]);
-    return parameter(std::format("{}.{}", nodeName(node), identifier), value, widthOf(type));
+        return builder.constant(constantValues(socket).values[0]);
+    //! A structural input at another value is a parameter, but a new value of 0 or 1 folds the graph, so it is a constant too.
+    if (structural)
+        constantSockets.push_back(socket);
+    return parameter(std::format("{}.{}", nodeName(node), identifier), value, widthOf(type), socket);
 }
 
 GraphCompiler::Value GraphCompiler::output(const Context& context, NodeRef node, SocketRef socket) {
@@ -426,7 +436,7 @@ GraphCompiler::Value GraphCompiler::compileOutput(const Context& context, NodeRe
     const auto in = [&](const std::string_view name) { return value(context, node, name); };
     if (kind == "VALUE" || kind == "RGB") {
         const SocketRef socket = outputAt(node, 0);
-        return parameter(std::format("{}.{}", nodeName(node), identifier), socketValues(socket), widthOf(type));
+        return parameter(std::format("{}.{}", nodeName(node), identifier), socketValues(socket), widthOf(type), socket);
     }
     if (kind == "MATH")
         return math(context, node);
@@ -547,7 +557,7 @@ GraphCompiler::Value GraphCompiler::compileOutput(const Context& context, NodeRe
     if (kind == "RGBTOBW")
         return o.dot(in("Color"), o.c(luminanceWeights));
     if (kind == "NORMAL") {
-        const NodeValues stored = socketValues(outputAt(node, 0));
+        const NodeValues stored = constantValues(outputAt(node, 0));
         const Core::float3 direction = Core::normalize(Core::float3{stored.values[0], stored.values[1], stored.values[2]});
         if (identifier == "Normal")
             return o.c(direction);
@@ -689,7 +699,7 @@ bool GraphCompiler::linked(NodeRef node, const std::string_view identifier) {
 GraphCompiler::Value GraphCompiler::ambientOcclusion(const Context& context, NodeRef node, const std::string& identifier) {
     Ops o{builder};
     const SocketRef distanceSocket = input(node, "Distance");
-    const bool global = !linked(node, "Distance") && socketValues(distanceSocket).values[0] == 0.0f;
+    const bool global = !linked(node, "Distance") && constantValues(distanceSocket).values[0] == 0.0f;
     const Value distance = global ? o.c(number(node->properties, "world_distance", 10.0f)) : value(context, node, "Distance");
     const Value settings = o.combine(
         {distance, o.c(static_cast<float>(integer(node, "samples"))), o.c(flag(node, "inside") ? 1.0f : 0.0f), o.c(flag(node, "only_local") ? 1.0f : 0.0f)});
@@ -791,7 +801,7 @@ GraphCompiler::Value GraphCompiler::lightFalloff(const Context& context, NodeRef
         if (linked(node, "Smooth"))
             unsupported(node, "has a linked Smooth in a light shader");
         result.falloffPower = identifier == "Constant" ? 2u : (identifier == "Linear" ? 1u : 0u);
-        result.falloffSmooth = std::max(socketNumber(input(node, "Smooth")), 0.0f);
+        result.falloffSmooth = std::max(constantValues(input(node, "Smooth")).values[0], 0.0f);
         return value(context, node, "Strength");
     }
     Ops o{builder};
@@ -1847,7 +1857,7 @@ GraphCompiler::Shader GraphCompiler::principled(const Context& context, NodeRef 
     const auto in = [&](const std::string_view name) { return value(context, node, name); };
     const auto constantInput = [&](const std::string_view name) {
         const SocketRef socket = input(node, name);
-        return socket && !links.linkedNode(socket).node ? std::optional(socketValues(socket).values[0]) : std::nullopt;
+        return socket && !links.linkedNode(socket).node ? std::optional(constantValues(socket).values[0]) : std::nullopt;
     };
     Bsdf bsdf = neutralBsdf(context, weight);
     bsdf.baseColor = in("Base Color");
@@ -2149,6 +2159,9 @@ std::optional<GraphCompiler::Result> GraphCompiler::take() {
     if (diagnostics.failed())
         return std::nullopt;
     result.parameters = builder.parameterValues();
+    result.parameterSockets = parameterSockets;
+    result.parameterSockets.resize(result.parameters.size());
+    result.constantSockets = constantSockets;
     auto graph = std::make_shared<Materials::Graph>();
     if (std::expected<void, Core::Error> opened = graph->open(builder.take(), materialName); !opened) {
         diagnostics.fail(opened.error().message);

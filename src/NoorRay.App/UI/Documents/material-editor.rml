@@ -13,7 +13,6 @@
         <div class="float-header">
             <div class="window-drag-region"></div>
             <template src="rmlkit-window-buttons-start"/>
-            <div class="float-handle"><div class="grip"></div></div>
             <span class="float-title clip">{{ material.sceneIndex &gt;= 0 ? material.name : 'Material editor' }}</span>
             <template src="rmlkit-window-buttons-end"/>
         </div>

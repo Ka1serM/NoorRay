@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "NoorRay/Render/MotionBlur.h"
 #include "NoorRay/Render/RendererSettings.h"
 
 namespace NoorRay::Render {
@@ -52,6 +53,8 @@ struct RenderOptions {
     bool radianceCache = true;
     //! The render resolution over the display resolution of DLSS-RR.
     float renderScale = upscaleQualityScales[static_cast<std::size_t>(UpscaleQuality::Quality)];
+    //! Cycles' Motion Blur, which blurs the keyed motion of an animation over the shutter.
+    MotionBlur motionBlur;
 
     //! The path tracer settings of these options; the display settings stay at their defaults.
     RendererSettings toRendererSettings() const;

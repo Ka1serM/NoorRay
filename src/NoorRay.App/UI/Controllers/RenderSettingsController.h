@@ -4,6 +4,7 @@
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/Types.h>
 
+#include "NoorRay/Render/MotionBlur.h"
 #include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Session/Session.h"
 
@@ -29,6 +30,8 @@ private:
     Render::RenderOptions readOptions() const;
     //! Shows the render settings of an opened scene file; the viewport keeps its own frame count, as the add-on keeps its viewport samples.
     void showOptions(const Render::RenderOptions& options);
+    //! The motion blur of the session, which the render settings show beside the renderer settings.
+    Render::MotionBlur readMotionBlur() const;
     Render::RendererSettings read() const;
     void apply(const Render::RendererSettings& settings);
 

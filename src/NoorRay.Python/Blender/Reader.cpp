@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <unordered_map>
 
 namespace NoorRay::Python {
@@ -26,7 +27,10 @@ std::string toString(PyObject* value) {
 
 //! Attribute names are string literals, so their address names them; each becomes one interned Python string for the life of the process.
 PyObject* attributeName(const char* name) {
-    static std::unordered_map<const char*, PyObject*> names;
+    struct Address {
+        std::size_t operator()(const char* name) const { return std::hash<std::uintptr_t>{}(reinterpret_cast<std::uintptr_t>(name)); }
+    };
+    static std::unordered_map<const char*, PyObject*, Address> names;
     PyObject*& interned = names[name];
     if (!interned)
         interned = PyUnicode_InternFromString(name);
@@ -263,16 +267,49 @@ std::span<const std::byte> Reader::bytes(const Object& value) {
     return std::as_bytes(std::span(data, static_cast<std::size_t>(size)));
 }
 
+std::span<const std::byte> Reader::elements(const Object& collection, const std::size_t count, const std::size_t elementSize) {
+    if (failed() || count < 2 || size(collection) != count)
+        return {};
+    const std::uintptr_t first = pointer(at(collection, 0));
+    const std::uintptr_t second = pointer(at(collection, 1));
+    const std::uintptr_t last = pointer(at(collection, count - 1));
+    if (failed() || first == 0 || second != first + elementSize || last != first + (count - 1) * elementSize)
+        return {};
+    return {reinterpret_cast<const std::byte*>(first), count * elementSize};
+}
+
 std::uintptr_t Reader::pointer(const Object& object) {
     if (!object)
         return 0;
+    //! Blender hashes a bpy struct as Py_HashPointer of the address that as_pointer() returns; the hash of each type is checked once against as_pointer().
+    static std::unordered_map<void*, bool> exact;
+    void* const hash = PyType_GetSlot(Py_TYPE(object.get()), Py_tp_hash);
+    const auto known = exact.find(hash);
+    if (known != exact.end() && known->second) {
+        const Py_hash_t value = PyObject_Hash(object.get());
+        if (value == -1) {
+            check(nullptr, "a hash");
+            return 0;
+        }
+        const auto bits = static_cast<std::uintptr_t>(value);
+        return (bits << 4) | (bits >> (8 * sizeof(std::uintptr_t) - 4));
+    }
     const Object value = call(object, "as_pointer");
     if (failed())
         return 0;
-    const unsigned long long result = PyLong_AsUnsignedLongLong(value.get());
-    if (PyErr_Occurred())
+    const auto result = static_cast<std::uintptr_t>(PyLong_AsUnsignedLongLong(value.get()));
+    if (PyErr_Occurred()) {
         check(nullptr, "as_pointer");
-    return static_cast<std::uintptr_t>(result);
+        return 0;
+    }
+    if (known == exact.end() && hash) {
+        const Py_hash_t hashed = PyObject_Hash(object.get());
+        if (hashed == -1)
+            PyErr_Clear();
+        const std::uintptr_t rotated = (result >> 4) | (result << (8 * sizeof(std::uintptr_t) - 4));
+        exact[hash] = hashed != -1 && static_cast<std::uintptr_t>(hashed) == rotated;
+    }
+    return result;
 }
 
 Values Reader::values(const Object& value) {

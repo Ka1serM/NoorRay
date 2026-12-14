@@ -124,8 +124,8 @@ struct RayLight {
 };
 
 //! The light of the next step, from which step and start go on. Every light of a ray comes through here, so a kernel holds one light pdf.
-//! Analytic area lights do not occlude, and volumes do not attenuate them.
-RayLight nextRayLight(SceneRecord scene, PathState path, uint lightPath, float tMax, bool misses, inout uint step, inout float start) {
+//! Analytic area lights do not occlude, and volumes do not attenuate them. everyPdf sets pdf also when misWeight does not use it.
+RayLight nextRayLight(SceneRecord scene, PathState path, uint lightPath, float tMax, bool misses, bool everyPdf, inout uint step, inout float start) {
     RayLight found = (RayLight)0;
     found.light = invalidIndex;
     found.step = step;
@@ -137,7 +137,7 @@ RayLight nextRayLight(SceneRecord scene, PathState path, uint lightPath, float t
     if (step < rayLightSteps) {
         const LightHit hit = intersectLights(scene, path.lightSet(), path.origin + path.direction * start, path.direction, tMax - start, camera);
         if (hit.light != invalidIndex) {
-            ++step;
+            step = hit.more ? step + 1 : rayLightSteps;
             found.light = hit.light;
             found.radiance = hit.radiance;
             found.distance = start + hit.distance;
@@ -162,7 +162,7 @@ RayLight nextRayLight(SceneRecord scene, PathState path, uint lightPath, float t
             found.visible = found.light != invalidIndex && !isHiddenFrom(hiddenRays(scene, found.light), lightPath);
         }
     }
-    if (found.visible)
+    if (found.visible && (everyPdf || takesMis(path)))
         found.pdf = lightPdf(scene, path.lightSet(), found.light, path.origin, path.lightReceiver(), path.direction, found.distance, found.emitterCosine);
     return found;
 }
@@ -185,8 +185,11 @@ void keepMissLight(inout MissLights lights, RayLight found) {
     }
 }
 
+//! Whether the MIS weight of a light that the path finds depends on the light pdf.
+bool takesMis(PathState path) { return !path.hasFlag(pathFlagDelta) && path.previousPdf > 0.0; }
+
 float misWeight(PathState path, float lightPdf) {
-    if (path.hasFlag(pathFlagDelta) || path.previousPdf <= 0.0)
+    if (!takesMis(path))
         return 1.0;
     return powerHeuristic(path.previousPdf, lightPdf);
 }
@@ -197,7 +200,7 @@ float4 lightsAlongRay(SceneRecord scene, PathState path, uint lightPath, Wavelen
     float4 total = float4(0.0, 0.0, 0.0, 0.0);
     float start = 0.0;
     for (uint step = 0; step < rayLightEnd;) {
-        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, step, start);
+        const RayLight found = nextRayLight(scene, path, lightPath, tMax, misses, false, step, start);
         if (!found.visible)
             continue;
         if (found.step < rayLightSteps)
@@ -217,11 +220,56 @@ struct VolumeDirect {
     bool equiangular;
     Equiangular sampler;
     float u;
+    //! The part of the segment that the light can reach, where the equiangular points lie: within the cone of a spot.
+    float2 lit;
     //! The segment that the light tree saw from origin along direction, empty when the points pick their own lights.
     float2 segment;
     uint light;
     float selection;
 };
+
+//! Whether a point is within the cone of a spot at apex about axis, whose outer cosine is cosOuter.
+bool insideCone(float3 point, float3 apex, float3 axis, float cosOuter) {
+    const float3 offset = point - apex;
+    return dot(axis, offset) > cosOuter * length(offset);
+}
+
+//! The part of range along the ray within the cone of a spot without radius, which lights nothing outside it; the cone is convex, so the part is one
+//! interval, the pieces between the ends and the roots of the cone quadric that hold an inside point. A cone of 90 degrees or more keeps the range.
+float2 clipToCone(float3 origin, float3 direction, float3 apex, float3 axis, float cosOuter, float2 range) {
+    if (cosOuter <= 0.0)
+        return range;
+    const float3 offset = origin - apex;
+    const float m = dot(axis, offset);
+    const float n = dot(axis, direction);
+    const float c2 = cosOuter * cosOuter;
+    const float a = n * n - c2;
+    const float b = 2.0 * (m * n - c2 * dot(offset, direction));
+    const float c = m * m - c2 * dot(offset, offset);
+    float t1 = range.y;
+    float t2 = range.y;
+    if (abs(a) > 1e-8) {
+        const float discriminant = b * b - 4.0 * a * c;
+        if (discriminant >= 0.0) {
+            const float root = sqrt(discriminant);
+            const float q = -0.5 * (b + (b >= 0.0 ? root : -root));
+            const float r1 = q / a;
+            const float r2 = q != 0.0 ? c / q : r1;
+            t1 = clamp(min(r1, r2), range.x, range.y);
+            t2 = clamp(max(r1, r2), range.x, range.y);
+        }
+    } else if (abs(b) > 1e-12) {
+        t1 = clamp(-c / b, range.x, range.y);
+    }
+    float2 lit = float2(range.y, range.x);
+    if (t1 > range.x && insideCone(origin + direction * (0.5 * (range.x + t1)), apex, axis, cosOuter))
+        lit = float2(min(lit.x, range.x), max(lit.y, t1));
+    if (t2 > t1 && insideCone(origin + direction * (0.5 * (t1 + t2)), apex, axis, cosOuter))
+        lit = float2(min(lit.x, t1), max(lit.y, t2));
+    if (range.y > t2 && insideCone(origin + direction * (0.5 * (t2 + range.y)), apex, axis, cosOuter))
+        lit = float2(min(lit.x, t2), max(lit.y, range.y));
+    return lit;
+}
 
 //! active false leaves the direct light to the scatter of delta tracking in ShadeMedium.
 //! byPower is that of the receiver of the scatter, which the MIS of its phase sample sees.
@@ -231,6 +279,7 @@ VolumeDirect planVolumeDirect(SceneRecord scene, MediumRange range, float3 origi
     plan.mis = false;
     plan.equiangular = false;
     plan.u = pointU.x;
+    plan.lit = float2(range.tStart, range.tEnd);
     plan.segment = float2(0.0, 0.0);
     plan.light = invalidIndex;
     plan.selection = 0.0;
@@ -246,7 +295,14 @@ VolumeDirect planVolumeDirect(SceneRecord scene, MediumRange range, float3 origi
     const LightSample light = sampleLight(scene, plan.light, middle, lightU.xyz);
     if (light.pdf <= 0.0 || light.distance >= floatMax)
         return plan;
-    plan.sampler = makeEquiangular(origin, direction, middle + light.direction * light.distance, range.tStart, range.tEnd);
+    if (plan.light != environmentLight) {
+        const LightRecord record = sceneLight(scene, plan.light);
+        if (record.meta.x == lightTypeSpot && record.position.w <= 0.0)
+            plan.lit = clipToCone(origin, direction, record.position.xyz, record.direction.xyz, record.direction.w, plan.lit);
+    }
+    if (!(plan.lit.y > plan.lit.x))
+        return plan;
+    plan.sampler = makeEquiangular(origin, direction, middle + light.direction * light.distance, plan.lit.x, plan.lit.y);
     plan.mis = plan.sampler.isValid();
     plan.equiangular = plan.mis && pointU.y >= 0.5;
     return plan;
@@ -258,7 +314,14 @@ static const uint mediumCameraPoints = 2;
 uint mediumPointCount(PathState path) { return path.depth() == 0 ? mediumCameraPoints : 1; }
 
 //! Point i of count: the segment random in stratum i, and the light randoms rotated by a rank-1 lattice, so each point alone is unbiased.
+//! With two points and both strategies, the first takes equiangular and the second distance sampling over the whole segment, which is two-sample MIS: the
+//! one-sample weight over the count is then the power heuristic of each, without the variance of picking a strategy.
 VolumeDirect stratifyMediumPoint(VolumeDirect plan, uint point, uint count) {
+    if (count == 2 && plan.mis) {
+        plan.equiangular = point == 0;
+        plan.u = frac(plan.u + 0.5 * float(point));
+        return plan;
+    }
     plan.u = (float(point) + plan.u) / float(count);
     return plan;
 }
@@ -288,7 +351,7 @@ MediumLight sampleMediumLight(SceneRecord scene, PathState path, Wavelengths wav
     t = min(t, range.tEnd);
     const float distancePdf = range.majorant * exp(-range.majorant * (t - range.tStart)) / mass;
     if (plan.mis && !plan.equiangular)
-        equiangularPdf = plan.sampler.pdf(t);
+        equiangularPdf = t >= plan.lit.x && t <= plan.lit.y ? plan.sampler.pdf(t) : 0.0;
     //! One-sample MIS picks each strategy half the time, so the power heuristic weight over the chosen pdf is 2 pdf / (sum of squares).
     const float chosen = plan.equiangular ? equiangularPdf : distancePdf;
     const float pointWeight = plan.mis ? 2.0 * chosen / (distancePdf * distancePdf + equiangularPdf * equiangularPdf) : 1.0 / distancePdf;
@@ -373,10 +436,14 @@ void lightMediumSegment(WavefrontFrame frame, SceneRecord scene, PathState path,
         const MediumLight light = sampleMediumLight(scene, path, wavelengths, range, stratifyMediumPoint(plan, point, count), rotateMediumLightU(u, point),
                                                     hashCombine(raySeed(frame, path, 7), point), ends);
         emission += light.emission / float(count);
-        if (!lights || all(light.contribution <= 0.0)
+        if (!lights || all(light.contribution <= 0.0))
+            continue;
+        const float4 share = light.contribution / float(count);
+        const float weight = shadowRouletteWeight(luminance(wavelengths.toFilm(share)) * frame.film.exposure, hashCombine(raySeed(frame, path, 12), point));
+        if (weight == 0.0
             || !isFogLightVisible(frame, scene, light.position, light.direction, light.distance, hashCombine(raySeed(frame, path, 8), point), lightTime))
             continue;
-        contribution += light.contribution / float(count)
+        contribution += share * weight
                         * mediumTransmittance(scene, light.position, light.direction, light.distance, wavelengths, hashCombine(raySeed(frame, path, 9), point));
     }
     const float4 early = restirEarly(frame, path.pixel);
@@ -523,7 +590,7 @@ void extendPath<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index) 
         path.setFlag(pathFlagAlphaCandidate, false);
     }
 
-    if (path.depth() == 1)
+    if (path.hasFlag(pathFlagGuideBounce))
         E.hitDistance(frame, path, hit.t);
     const MissLights missLights = E.rayLights(frame, slot, path, lightPath, wavelengths, hit.t, hit.kind == hitKindMiss);
 

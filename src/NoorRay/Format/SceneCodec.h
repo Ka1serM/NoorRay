@@ -19,7 +19,7 @@
 namespace NoorRay::Format {
 
 inline constexpr std::array<char, 4> fileMagic{'N', 'R', 'S', 'C'};
-inline constexpr std::uint32_t fileVersion = 11;
+inline constexpr std::uint32_t fileVersion = 12;
 
 //! The start of a scene file. The scene follows it, then the frame area, the shared objects and the animation directory.
 struct FileHeader {
@@ -124,6 +124,8 @@ inline constexpr auto lastValue<Scene::TextureFilter> = Scene::TextureFilter::Cu
 template <>
 inline constexpr auto lastValue<Scene::AlphaMode> = Scene::AlphaMode::Blend;
 template <>
+inline constexpr auto lastValue<Scene::AlphaChange> = Scene::AlphaChange::Opaque;
+template <>
 inline constexpr auto lastValue<Scene::EmissionSampling> = Scene::EmissionSampling::FrontAndBack;
 template <>
 inline constexpr auto lastValue<Scene::MeshDomain> = Scene::MeshDomain::Corner;
@@ -149,6 +151,8 @@ template <>
 inline constexpr auto lastValue<Render::GaussianShading> = Render::GaussianShading::Scattering;
 template <>
 inline constexpr auto lastValue<Render::Reuse> = Render::Reuse::Pt;
+template <>
+inline constexpr auto lastValue<Render::ShutterPosition> = Render::ShutterPosition::End;
 
 template <class T, class Object>
 concept Of = std::same_as<std::remove_const_t<T>, Object>;
@@ -232,12 +236,16 @@ void transfer(auto& archive, Of<Scene::Environment> auto& environment) {
             environment.nodeTree);
 }
 
+void transfer(auto& archive, Of<Render::MotionBlur> auto& blur) {
+    archive(blur.enabled, blur.shutter, blur.position, blur.steps, blur.curve);
+}
+
 //! The render settings of the add-on that wrote the file, so the app and the command line tool render the scene as Blender does.
 void transfer(auto& archive, Of<Render::RenderOptions> auto& options) {
     archive(options.samples, options.denoiser, options.temporal, options.finalRender, options.maxBounces, options.volumeBounces, options.transparentBounces,
             options.diffuseBounces, options.glossyBounces, options.transmissionBounces, options.filterGlossy, options.exposure, options.clampDirect,
             options.clampIndirect, options.filterWidth, options.adaptiveThreshold, options.adaptiveMinSamples, options.lightTree, options.gaussianShading,
-            options.seed, options.reuse, options.radianceCache, options.renderScale);
+            options.seed, options.reuse, options.radianceCache, options.renderScale, options.motionBlur);
 }
 
 void transfer(auto& archive, Of<Materials::GraphParameter> auto& parameter) {

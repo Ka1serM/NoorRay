@@ -469,21 +469,26 @@ std::expected<void, Core::Error> Animation::apply(const int frame, Scene::Scene&
     return {};
 }
 
+std::array<float, maxComponents> Animation::sample(const Channel& channel, const float frame) const {
+    const std::span<const float> frames(keyFrames.data() + channel.firstKey, channel.keyCount);
+    const std::size_t next = std::ranges::upper_bound(frames, frame) - frames.begin();
+    const std::size_t previous = next == 0 ? 0 : next - 1;
+    const float* from = keyValues.data() + channel.firstValue + previous * channel.components;
+    std::array<float, maxComponents> value{};
+    std::copy_n(from, channel.components, value.begin());
+    if (next != 0 && next != frames.size() && channel.interpolation == Interpolation::Linear) {
+        const float* to = from + channel.components;
+        const float t = (frame - frames[previous]) / (frames[next] - frames[previous]);
+        for (std::uint8_t component = 0; component < channel.components; ++component)
+            value[component] += (to[component] - from[component]) * t;
+    }
+    return value;
+}
+
 bool Animation::evaluate(const Track& track, const float frame) {
     bool changed = false;
     for (const Channel& channel : std::span(channels).subspan(track.firstChannel, track.channelCount)) {
-        const std::span<const float> frames(keyFrames.data() + channel.firstKey, channel.keyCount);
-        const std::size_t next = std::ranges::upper_bound(frames, frame) - frames.begin();
-        const std::size_t previous = next == 0 ? 0 : next - 1;
-        const float* from = keyValues.data() + channel.firstValue + previous * channel.components;
-        std::array<float, maxComponents> value{};
-        std::copy_n(from, channel.components, value.begin());
-        if (next != 0 && next != frames.size() && channel.interpolation == Interpolation::Linear) {
-            const float* to = from + channel.components;
-            const float t = (frame - frames[previous]) / (frames[next] - frames[previous]);
-            for (std::uint8_t component = 0; component < channel.components; ++component)
-                value[component] += (to[component] - from[component]) * t;
-        }
+        const std::array<float, maxComponents> value = sample(channel, frame);
         float* applied = appliedValues.data() + channel.firstApplied;
         if (std::equal(value.begin(), value.begin() + channel.components, applied))
             continue;
@@ -532,6 +537,42 @@ std::expected<Object, Core::Error> Animation::currentObject(Track& track, const 
     if (keyed)
         track.shownObjectFrame = keyFrame;
     return keyed;
+}
+
+std::expected<void, Core::Error> Animation::applyMotion(const int frame, const std::span<const float> offsets, Scene::Scene& scene) const {
+    for (const Track& track : tracks) {
+        if (track.target != AnimationTarget::Instance && track.target != AnimationTarget::Light && track.target != AnimationTarget::Camera)
+            continue;
+        //! The transform is property 0 of instances, lights and cameras; an object without a keyed transform keeps still over the shutter.
+        const std::span<const Channel> trackChannels = std::span(channels).subspan(track.firstChannel, track.channelCount);
+        const auto transform = std::ranges::find_if(
+            trackChannels, [](const Channel& channel) { return channel.property == 0 && channel.values == ChannelValues::Fixed && channel.components == 12; });
+        if (transform == trackChannels.end())
+            continue;
+        std::vector<Core::Transform> keys(offsets.size());
+        for (std::size_t key = 0; key < offsets.size(); ++key) {
+            const std::array<float, maxComponents> value = sample(*transform, static_cast<float>(frame) + offsets[key]);
+            std::copy_n(value.begin(), 12, &keys[key].rows[0][0]);
+        }
+        if (track.target == AnimationTarget::Instance)
+            scene.setInstanceMotion(index.get<Scene::Instance>()[track.index], std::move(keys));
+        else if (track.target == AnimationTarget::Light)
+            scene.setLightMotion(index.get<Scene::Light>()[track.index], std::move(keys));
+        else
+            scene.setCameraMotion(index.get<Scene::Camera>()[track.index], std::move(keys));
+    }
+    for (const Sequence& sequence : meshSequences) {
+        const Scene::MeshHandle handle = index.get<Scene::Mesh>()[sequence.mesh];
+        const Scene::Mesh* current = scene.find(handle);
+        if (!current)
+            continue;
+        std::expected<Scene::MeshMotion, Core::Error> motion =
+            offsets.empty() || sequence.frames.size() < 2 ? Scene::MeshMotion{} : sampleMesh(sequence, frame, offsets, current->positions.size());
+        if (!motion)
+            return std::unexpected(std::move(motion.error()));
+        scene.setMeshMotion(handle, std::move(*motion));
+    }
+    return {};
 }
 
 std::expected<void, Core::Error> Animation::applyTrack(Track& track, const int frame, const bool newKey, Scene::Scene& scene) const {
@@ -628,6 +669,54 @@ std::expected<void, Core::Error> Animation::showVertexFrame(const Sequence& sequ
     if (!scene.setMeshVertices(handle, std::move(vertices->positions), std::move(vertices->normals), std::move(vertices->tangents)))
         return Core::fail(Core::ErrorCode::InvalidFile, std::format("frame {} of mesh {} does not match the vertex streams of its mesh", frame, sequence.mesh));
     return {};
+}
+
+std::expected<std::vector<Core::float3>, Core::Error> Animation::readPositions(const Sequence& sequence, const int frame) const {
+    const int keyFrame = findKeyFrame(sequence.frames, frame);
+    const std::span<const std::byte> bytes = findFrameBytes(sequence.frames, sequence.frameBytes, keyFrame);
+    if (findKeyFrame(sequence.fullFrames, keyFrame) == keyFrame) {
+        std::expected<Scene::Mesh, Core::Error> mesh = readFrame<Scene::Mesh>(bytes, index, "mesh frame");
+        if (!mesh)
+            return std::unexpected(std::move(mesh.error()));
+        return std::move(mesh->positions);
+    }
+    std::expected<VertexFrame, Core::Error> vertices = readFrame<VertexFrame>(bytes, index, "mesh frame");
+    if (!vertices)
+        return std::unexpected(std::move(vertices.error()));
+    return std::move(vertices->positions);
+}
+
+std::expected<Scene::MeshMotion, Core::Error> Animation::sampleMesh(const Sequence& sequence, const int frame, const std::span<const float> offsets,
+                                                                    const std::size_t vertices) const {
+    //! Each key blends the whole frames about its time, the way the transforms blend their keys; a frame of another vertex count leaves the mesh still.
+    std::map<int, std::vector<Core::float3>> frames;
+    const auto positionsAt = [&](const int at) -> std::expected<const std::vector<Core::float3>*, Core::Error> {
+        const int keyFrame = findKeyFrame(sequence.frames, at);
+        if (const auto known = frames.find(keyFrame); known != frames.end())
+            return &known->second;
+        std::expected<std::vector<Core::float3>, Core::Error> positions = readPositions(sequence, keyFrame);
+        if (!positions)
+            return std::unexpected(std::move(positions.error()));
+        return &frames.emplace(keyFrame, std::move(*positions)).first->second;
+    };
+    Scene::MeshMotion motion{.keys = static_cast<std::uint32_t>(offsets.size())};
+    motion.positions.reserve(offsets.size() * vertices);
+    for (const float offset : offsets) {
+        const float time = static_cast<float>(frame) + offset;
+        const float whole = std::floor(time);
+        const float blend = time - whole;
+        std::expected<const std::vector<Core::float3>*, Core::Error> from = positionsAt(static_cast<int>(whole));
+        if (!from)
+            return std::unexpected(std::move(from.error()));
+        std::expected<const std::vector<Core::float3>*, Core::Error> to = blend > 0.0f ? positionsAt(static_cast<int>(whole) + 1) : from;
+        if (!to)
+            return std::unexpected(std::move(to.error()));
+        if ((*from)->size() != vertices || (*to)->size() != vertices)
+            return Scene::MeshMotion{};
+        for (std::size_t vertex = 0; vertex < vertices; ++vertex)
+            motion.positions.push_back((**from)[vertex] + ((**to)[vertex] - (**from)[vertex]) * blend);
+    }
+    return motion;
 }
 
 }

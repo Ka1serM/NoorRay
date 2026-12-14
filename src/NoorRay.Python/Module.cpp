@@ -6,11 +6,13 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <Python.h>
 
 #include "NoorRay.Python/Engine.h"
 #include "NoorRay/Render/Denoise/DenoiserPlugin.h"
+#include "NoorRay/Render/MotionBlur.h"
 #include "NoorRay/Render/Upscale/DlssRr.h"
 
 namespace {
@@ -51,6 +53,69 @@ std::optional<NoorRay::Render::GaussianShading> parseGaussianShading(const std::
     if (name == "scattering")
         return GaussianShading::Scattering;
     return std::nullopt;
+}
+
+std::optional<NoorRay::Render::ShutterPosition> parseShutterPosition(const std::string_view name) {
+    using NoorRay::Render::ShutterPosition;
+    if (name == "start")
+        return ShutterPosition::Start;
+    if (name == "center")
+        return ShutterPosition::Center;
+    if (name == "end")
+        return ShutterPosition::End;
+    return std::nullopt;
+}
+
+//! The floats of a Python sequence; nullopt with the Python error set.
+std::optional<std::vector<float>> floatsOf(PyObject* sequence) {
+    const Py_ssize_t count = PySequence_Size(sequence);
+    if (count < 0)
+        return std::nullopt;
+    std::vector<float> values;
+    values.reserve(static_cast<std::size_t>(count));
+    for (Py_ssize_t index = 0; index < count; ++index) {
+        const NoorRay::Python::Object item(PySequence_GetItem(sequence, index));
+        const double value = item ? PyFloat_AsDouble(item.get()) : -1.0;
+        if (value == -1.0 && PyErr_Occurred())
+            return std::nullopt;
+        values.push_back(static_cast<float>(value));
+    }
+    return values;
+}
+
+PyObject* floatList(const std::span<const float> values) {
+    PyObject* list = PyList_New(static_cast<Py_ssize_t>(values.size()));
+    if (!list)
+        return nullptr;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        //! PyList_SetItem steals the value, and a null value fails it.
+        if (PyList_SetItem(list, static_cast<Py_ssize_t>(index), PyFloat_FromDouble(values[index])) != 0) {
+            Py_DECREF(list);
+            return nullptr;
+        }
+    }
+    return list;
+}
+
+//! The motion blur of the keywords shutter, shutter_position, motion_steps and shutter_curve, the weights of the shutter curve at evenly spaced times.
+std::optional<NoorRay::Render::MotionBlur> parseMotionBlur(const bool enabled, const float shutter, const char* position, const unsigned int steps,
+                                                           PyObject* curve) {
+    const std::optional<NoorRay::Render::ShutterPosition> parsed = parseShutterPosition(position);
+    if (!parsed) {
+        PyErr_Format(PyExc_ValueError, "the shutter_position must be start, center or end, not %s", position);
+        return std::nullopt;
+    }
+    NoorRay::Render::MotionBlur blur{.enabled = enabled, .shutter = shutter, .position = *parsed, .steps = steps};
+    if (curve == Py_None)
+        return blur;
+    const std::optional<std::vector<float>> weights = floatsOf(curve);
+    if (!weights)
+        return std::nullopt;
+    blur.curve = NoorRay::Render::shutterQuantiles(*weights);
+    //! A curve without area closes the shutter, as in Cycles.
+    if (blur.curve.empty())
+        blur.enabled = false;
+    return blur;
 }
 
 bool isBuilt(const NoorRay::Render::Denoiser denoiser) {
@@ -171,18 +236,10 @@ PyObject* setLighting(PyObject* self, PyObject* arguments, PyObject* keywords) {
 }
 
 PyObject* setShutter(PyObject* self, PyObject* argument) {
-    const Py_ssize_t count = PySequence_Size(argument);
-    if (count < 0)
+    std::optional<std::vector<float>> quantiles = floatsOf(argument);
+    if (!quantiles)
         return nullptr;
-    std::vector<float> quantiles;
-    for (Py_ssize_t index = 0; index < count; ++index) {
-        const NoorRay::Python::Object item(PySequence_GetItem(argument, index));
-        const double value = item ? PyFloat_AsDouble(item.get()) : -1.0;
-        if (value == -1.0 && PyErr_Occurred())
-            return nullptr;
-        quantiles.push_back(static_cast<float>(value));
-    }
-    engineOf(self).setShutter(std::move(quantiles));
+    engineOf(self).setShutter(std::move(*quantiles));
     Py_RETURN_NONE;
 }
 
@@ -219,6 +276,11 @@ std::optional<EngineSettings> parseSettings(PyObject* arguments, PyObject* keywo
                                   "gaussian_shading",
                                   "adaptive_threshold",
                                   "adaptive_min_samples",
+                                  "motion_blur",
+                                  "shutter",
+                                  "shutter_position",
+                                  "motion_steps",
+                                  "shutter_curve",
                                   nullptr};
     EngineSettings settings;
     const char* denoiser = NoorRay::Render::DlssRr::isBuilt() ? "open_dlss_rr" : "off";
@@ -228,12 +290,21 @@ std::optional<EngineSettings> parseSettings(PyObject* arguments, PyObject* keywo
     const char* reuse = "off";
     const char* gaussianShading = "emissive";
     int radianceCache = settings.radianceCache;
-    if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "|$IspIIIIIIffffppIspffsfI", const_cast<char**>(names), &settings.samples, &denoiser, &temporal,
+    int motionBlur = settings.motionBlur.enabled;
+    const char* shutterPosition = "center";
+    PyObject* shutterCurve = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "|$IspIIIIIIffffppIspffsfIpfsIO", const_cast<char**>(names), &settings.samples, &denoiser, &temporal,
                                      &settings.maxBounces, &settings.volumeBounces, &settings.transparentBounces, &settings.diffuseBounces,
                                      &settings.glossyBounces, &settings.transmissionBounces, &settings.filterGlossy, &settings.clampDirect,
                                      &settings.clampIndirect, &settings.filterWidth, &finalRender, &lightTree, &settings.seed, &reuse, &radianceCache,
-                                     &settings.renderScale, &settings.exposure, &gaussianShading, &settings.adaptiveThreshold, &settings.adaptiveMinSamples))
+                                     &settings.renderScale, &settings.exposure, &gaussianShading, &settings.adaptiveThreshold, &settings.adaptiveMinSamples,
+                                     &motionBlur, &settings.motionBlur.shutter, &shutterPosition, &settings.motionBlur.steps, &shutterCurve))
         return std::nullopt;
+    const std::optional<NoorRay::Render::MotionBlur> blur =
+        parseMotionBlur(motionBlur != 0, settings.motionBlur.shutter, shutterPosition, settings.motionBlur.steps, shutterCurve);
+    if (!blur)
+        return std::nullopt;
+    settings.motionBlur = *blur;
     const std::optional<NoorRay::Render::Denoiser> parsed = parseDenoiser(denoiser);
     if (!parsed) {
         PyErr_Format(PyExc_ValueError, "the denoiser must be off or open_dlss_rr, not %s", denoiser);
@@ -575,6 +646,26 @@ PyObject* exportScene(PyObject*, PyObject* arguments, PyObject* keywords) {
     return stringList(*warnings);
 }
 
+PyObject* motionBlur(PyObject*, PyObject* arguments, PyObject* keywords) {
+    static const char* names[] = {"shutter", "shutter_position", "motion_steps", "shutter_curve", nullptr};
+    NoorRay::Render::MotionBlur defaults;
+    float shutter = defaults.shutter;
+    const char* position = "center";
+    unsigned int steps = defaults.steps;
+    PyObject* curve = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(arguments, keywords, "|$fsIO", const_cast<char**>(names), &shutter, &position, &steps, &curve))
+        return nullptr;
+    const std::optional<NoorRay::Render::MotionBlur> blur = parseMotionBlur(true, shutter, position, steps, curve);
+    if (!blur)
+        return nullptr;
+    const std::vector<float> offsets = blur->keyOffsets();
+    const NoorRay::Python::Object keys(floatList(offsets));
+    const NoorRay::Python::Object quantiles(floatList(offsets.empty() ? std::span<const float>{} : std::span<const float>(blur->curve)));
+    if (!keys || !quantiles)
+        return nullptr;
+    return PyTuple_Pack(2, keys.get(), quantiles.get());
+}
+
 PyObject* prepare(PyObject*, PyObject*) {
     NoorRay::Python::prepareDevice();
     Py_RETURN_NONE;
@@ -592,6 +683,9 @@ PyMethodDef moduleMethods[] = {
      "frame, or the first and the last frame of an animation; options are the keywords of Engine.configure that the file keeps. Returns the warnings."},
     {"denoisers", getDenoisers, METH_NOARGS,
      "The denoisers of this build: off and open_dlss_rr; a build without the OpenDLSS-RR plugin, such as the web build, has no open_dlss_rr."},
+    {"motion_blur", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(motionBlur)), METH_VARARGS | METH_KEYWORDS,
+     "The motion keys of Cycles' Motion Blur: motion_blur(*, shutter=0.5, shutter_position='center', motion_steps=5, shutter_curve=None) gives the frame "
+     "offsets of the keys and the shutter times of set_shutter, both empty without blur. shutter_curve holds the weights of the curve at evenly spaced times."},
     {"prepare", prepare, METH_NOARGS,
      "Makes the one Vulkan device of all engines on a thread and compiles the viewport kernels there, so that an Engine opens without the wait."},
     {nullptr, nullptr, 0, nullptr},

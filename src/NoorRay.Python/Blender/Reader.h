@@ -36,6 +36,8 @@ public:
     }
 
     PyObject* get() const { return value; }
+    //! Gives up the reference, as a call that steals it takes.
+    PyObject* release() { return std::exchange(value, nullptr); }
     explicit operator bool() const { return value != nullptr && value != Py_None; }
 
 private:
@@ -100,6 +102,8 @@ public:
     std::span<const std::byte> bytes(const Object& value);
     //! as_pointer() of a bpy struct: a stable identity while Blender keeps the data.
     std::uintptr_t pointer(const Object& object);
+    //! The contiguous memory of the elements of a Blender collection, valid until the next Python call; empty when the elements are not contiguous.
+    std::span<const std::byte> elements(const Object& collection, std::size_t count, std::size_t elementSize);
     Values values(const Object& value);
     Values values(const Object& object, const char* name);
     std::vector<std::int32_t> integers(const Object& object, const char* name);

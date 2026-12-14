@@ -100,7 +100,10 @@ Surface loadSurface(SceneRecord scene, uint instanceIndex, uint primitive, float
     surface.material = triangleMaterial(instance, mesh, primitive);
     surface.materialFlags = scene.materials[surface.material].flags;
     surface.light = instance.meta.w == invalidIndex ? invalidIndex : instance.meta.w + primitive;
-    surface.previousPosition = transformPoint(instance.previousObjectToWorld, objectPosition);
+    const float3 previousObject = isNull(mesh.previousPositions) ? objectPosition
+                                                                  : interpolate(loadPreviousPosition(mesh, vertices.x), loadPreviousPosition(mesh, vertices.y),
+                                                                                loadPreviousPosition(mesh, vertices.z), weights);
+    surface.previousPosition = transformPoint(instance.previousObjectToWorld, previousObject);
 
     const float3 position = transformPoint(instance.objectToWorld, objectPosition);
     const bool backfacing = dot(worldNormal, direction) > 0.0;

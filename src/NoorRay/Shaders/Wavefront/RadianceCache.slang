@@ -172,6 +172,15 @@ void deferRadianceCacheThroughput(RadianceCacheRecord cache, Wavelengths wavelen
 #endif
 }
 
+//! Scales the deferred weight of the update, as the roulette weight of the path does.
+void scaleRadianceCachePending(RadianceCacheRecord cache, uint slot, float scale) {
+#if !defined(NOORRHI_WEBGPU)
+    if (cache.states[slot].length == radianceCacheStopped)
+        return;
+    cache.states[slot].pending *= scale;
+#endif
+}
+
 //! Applies the deferred scatter weight at the next vertex of the update, before the update adds light there.
 void applyRadianceCachePending(RadianceCacheRecord cache, uint slot) {
 #if !defined(NOORRHI_WEBGPU)
@@ -187,29 +196,36 @@ void applyRadianceCachePending(RadianceCacheRecord cache, uint slot) {
 #endif
 }
 
-//! Keeps the NEE of the vertex, local and spectral, for Shadow.
-void setRadianceCacheDirect(RadianceCacheRecord cache, Wavelengths wavelengths, uint slot, float4 direct) {
+//! Keeps the NEE of the vertex for Shadow as the share of the path contribution that the vertex reflects, in film colour: Shadow scales the light
+//! that arrives by it, which takes in the emission that the material kernel of an evaluated light adds later.
+void setRadianceCacheDirect(RadianceCacheRecord cache, Wavelengths wavelengths, uint slot, float4 local, float4 contribution) {
 #if !defined(NOORRHI_WEBGPU)
     RadianceCacheState stored = cache.states[slot];
     if (stored.length == radianceCacheStopped)
         return;
-    stored.direct = max(wavelengths.toFilm(direct), 0.0);
+    const float3 reflected = max(wavelengths.toFilm(local), 0.0);
+    const float3 arriving = wavelengths.toFilm(contribution);
+    stored.direct = select(arriving > 0.0, reflected / arriving, float3(0.0, 0.0, 0.0));
     cache.states[slot] = stored;
 #endif
 }
 
-//! Adds the NEE that Shadow found unoccluded to the entry of its vertex and to the entry before, as SharcUpdateHit adds direct light; the vertex counted its sample already.
-void addRadianceCacheDirect(RadianceCacheRecord cache, uint slot) {
+//! Adds the NEE that Shadow found unoccluded to the entry of its vertex and to the entry before, as SharcUpdateHit adds direct light; the vertex
+//! counted its sample already. arrived is the contribution of the shadow ray in film colour.
+void addRadianceCacheDirect(RadianceCacheRecord cache, uint slot, float3 arrived) {
 #if !defined(NOORRHI_WEBGPU)
     const RadianceCacheState stored = cache.states[slot];
-    if (stored.length == radianceCacheStopped || stored.length == 0 || all(stored.direct <= 0.0))
+    if (stored.length == radianceCacheStopped || stored.length == 0)
+        return;
+    const float3 direct = stored.direct * max(arrived, 0.0);
+    if (all(direct <= 0.0) || !all(isfinite(direct)))
         return;
     const SharcParameters parameters = radianceCacheParameters(cache);
     const float3 axis = float3(0.0, 0.0, 1.0);
     if (stored.indices.x != HASH_GRID_INVALID_CACHE_INDEX)
-        SharcAddVoxelData(parameters, stored.indices.x, stored.direct, float3(1.0, 1.0, 1.0), axis, 0.0, 0);
+        SharcAddVoxelData(parameters, stored.indices.x, direct, float3(1.0, 1.0, 1.0), axis, 0.0, 0);
     if (stored.length > 1 && stored.indices.y != HASH_GRID_INVALID_CACHE_INDEX)
-        SharcAddVoxelData(parameters, stored.indices.y, stored.direct, stored.weight1, axis, 0.0, 0);
+        SharcAddVoxelData(parameters, stored.indices.y, direct, stored.weight1, axis, 0.0, 0);
 #endif
 }
 

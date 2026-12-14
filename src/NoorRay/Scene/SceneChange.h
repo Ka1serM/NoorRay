@@ -85,6 +85,11 @@ public:
         changes |= Change::MeshReplaced;
         replacedMeshes.add(index);
     }
+    //! A replaced mesh whose vertices are the same vertices at new positions, with new triangles over them.
+    void markMeshIndices(const std::uint32_t index) {
+        markMeshReplaced(index);
+        reindexedMeshes.add(index);
+    }
     void markMaterial(const std::uint32_t index) {
         changes |= Change::MaterialValues;
         materials.add(index);
@@ -100,6 +105,7 @@ public:
     const Range& getInstanceRange() const { return instances; }
     const IndexSet& getMeshes() const { return meshes; }
     const IndexSet& getReplacedMeshes() const { return replacedMeshes; }
+    const IndexSet& getReindexedMeshes() const { return reindexedMeshes; }
     const Range& getMaterialRange() const { return materials; }
     const Range& getLightRange() const { return lights; }
 
@@ -108,6 +114,7 @@ private:
     Range instances;
     IndexSet meshes;
     IndexSet replacedMeshes;
+    IndexSet reindexedMeshes;
     Range materials;
     Range lights;
 };

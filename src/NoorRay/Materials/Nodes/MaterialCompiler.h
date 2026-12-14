@@ -30,6 +30,11 @@ struct MaterialNeeds {
 struct CompiledMaterial {
     Scene::Material material;
     MaterialNeeds needs;
+    //! The socket of each slot of graphParameters and of displacementParameters of the material, none for a slot of a node setting.
+    std::vector<SocketRef> parameterSockets;
+    std::vector<SocketRef> displacementSockets;
+    //! The sockets whose values the graphs hold as constants; a new value of a socket that no list holds changes only the parameters.
+    std::vector<SocketRef> constantSockets;
 };
 
 //! Turns the node tree of a Blender material into a material graph and the fixed Principled material of NoorRay, with its displacement as a material program.

@@ -24,6 +24,7 @@
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="inspector.doubleSided" data-event-change="inspectorApply()">Double sided</switch></div>
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="inspector.castsShadows" data-event-change="inspectorApply()">Casts shadows</switch></div>
         <div class="attr-row"><p class="attr-label"></p><switch data-checked="inspector.cameraVisible" data-event-change="inspectorApply()">Visible to the camera</switch></div>
+        <div class="attr-row"><p class="attr-label">Shadow terminator</p><div class="attr-control"><div class="input num" step="0.05" min="0" max="1" speed="0.01"><input class="input-field" type="text" data-value="inspector.terminatorOffset" data-event-change="inspectorApply()"/><div class="num-spin"><div class="num-up"><icon name="chevron-up"/></div><div class="num-down"><icon name="chevron-down"/></div></div></div></div></div>
     </div>
 
     <div class="attr-section" data-if="inspector.kind == 'instance'">

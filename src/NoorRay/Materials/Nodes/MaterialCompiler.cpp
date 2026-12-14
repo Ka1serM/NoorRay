@@ -144,6 +144,8 @@ CompiledMaterial MaterialCompiler::compile(const NodeTree& tree, const std::stri
     record.diagnostics = &diagnostics;
     result.graph = std::move(graph->graph);
     result.graphParameters = std::move(graph->parameters);
+    record.result.parameterSockets = std::move(graph->parameterSockets);
+    record.result.constantSockets = std::move(graph->constantSockets);
     result.graphTextures = std::move(graph->textures);
     displacement(record, tree, output, *graph);
     record.result.needs.streams = graph->streams;
@@ -406,6 +408,8 @@ void MaterialCompiler::displacement(Record& record, const NodeTree& tree, const 
         return;
     result.displacementGraph = std::move(displaced->graph);
     result.displacementParameters = std::move(displaced->parameters);
+    record.result.displacementSockets = std::move(displaced->parameterSockets);
+    record.result.constantSockets.insert(record.result.constantSockets.end(), displaced->constantSockets.begin(), displaced->constantSockets.end());
     result.displacementTextures = std::move(displaced->textures);
     graph.streams = displaced->streams;
     graph.tangentMap = displaced->tangentMap;

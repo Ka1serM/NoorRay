@@ -405,6 +405,18 @@ bool Scene::setMaterial(const MaterialHandle handle, const Material& material) {
     Material* target = materials.find(handle);
     if (!target)
         return false;
+    //! An animated material is read again on each frame into new graphs, mostly with the programs and values it has.
+    const auto sameGraph = [](const std::shared_ptr<const Materials::Graph>& a, const std::shared_ptr<const Materials::Graph>& b) {
+        return a == b || (a && b && a->hasSameProgram(*b));
+    };
+    if (sameGraph(target->graph, material.graph) && sameGraph(target->displacementGraph, material.displacementGraph)) {
+        Material same = material;
+        same.graph = target->graph;
+        same.displacementGraph = target->displacementGraph;
+        same.nodeTree = target->nodeTree;
+        if (same == *target)
+            return true;
+    }
     if ((target->alphaMode == AlphaMode::Opaque) != (material.alphaMode == AlphaMode::Opaque))
         change.mark(Change::MaterialSet);
     *target = material;
@@ -515,11 +527,20 @@ Core::Bounds Scene::computeBounds() const {
 }
 
 SceneChange Scene::takeChange() {
-    for (Instance& instance : instances.getValues())
-        instance.previousTransform = instance.transform;
     for (Camera& camera : cameras.getValues())
         camera.previousTransform = camera.transform;
     return std::exchange(change, {});
+}
+
+bool Scene::settleInstances() {
+    bool moved = false;
+    for (Instance& instance : instances.getValues()) {
+        if (instance.previousTransform == instance.transform)
+            continue;
+        instance.previousTransform = instance.transform;
+        moved = true;
+    }
+    return moved;
 }
 
 void Scene::clear() {

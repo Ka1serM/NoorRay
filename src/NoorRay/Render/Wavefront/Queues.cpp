@@ -11,10 +11,15 @@ std::expected<void, Core::Error> Queues::open(NoorRHI::Device& device, const std
         ((result = result ? buffers.open(device, count) : result), ...);
         return Core::check(std::move(result));
     };
-    if (auto opened = openAll(pathCapacity, active0, active1, shadow0, shadow1, shade, free, activeFlags); !opened)
+    if (auto opened = openAll(pathCapacity, active0, active1, shadow0, shadow1, shade, free, binRanks); !opened)
         return opened;
-    if (auto cleared = Core::check(activeFlags.clear()); !cleared)
-        return cleared;
+    //! The shift that splits the slots into at most maxBinPartitions partitions of a power of two.
+    std::uint32_t partitionShift = 0;
+    while (((pathCapacity - 1) >> partitionShift) >= Shaders::maxBinPartitions)
+        ++partitionShift;
+    const std::uint32_t partitions = ((pathCapacity - 1) >> partitionShift) + 1;
+    if (auto opened = openAll(binCount * partitions, binKeyCounts, binKeyStarts); !opened)
+        return opened;
     if (auto opened = openAll(binCount, binCounts, binCursors, binDispatch); !opened)
         return opened;
     if (auto opened = openAll(sampleCapacity, samples); !opened)
@@ -37,8 +42,12 @@ std::expected<void, Core::Error> Queues::open(NoorRHI::Device& device, const std
         .binDispatch = binDispatch.getPtr().as<std::uint32_t>(),
         .binCount = binCount,
         .sampleCapacity = sampleCapacity,
+        .binPartitionShift = partitionShift,
         .gridDispatch = gridDispatch.getPtr().as<std::uint32_t>(),
-        .activeFlags = activeFlags.getPtr(),
+        .binKeyCounts = binKeyCounts.getPtr(),
+        .binKeyStarts = binKeyStarts.getPtr(),
+        .binRanks = binRanks.getPtr(),
+        .binPartitions = partitions,
     };
     return {};
 }

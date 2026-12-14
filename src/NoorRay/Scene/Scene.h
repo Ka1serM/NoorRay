@@ -97,7 +97,7 @@ public:
             return false;
         mesh->computeBounds();
         if (indices)
-            change.markMeshReplaced(meshes.denseIndex(handle));
+            change.markMeshIndices(meshes.denseIndex(handle));
         else
             change.markMesh(meshes.denseIndex(handle));
         return true;
@@ -141,6 +141,8 @@ public:
     Core::Bounds computeBounds() const;
     const SceneChange& getChange() const { return change; }
     SceneChange takeChange();
+    //! Makes the previous transform of each instance its current one after the GPU took both; whether any instance had moved.
+    bool settleInstances();
     void clear();
 
 private:

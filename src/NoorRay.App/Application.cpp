@@ -61,6 +61,7 @@ std::expected<void, RmlKit::Core::Error> Application::startup() {
     inspector.showEnvironment();
     getRouter().open();
     getRouter().show("editor");
+    scene.showStartupScene();
     if (app.materialEditorOpen)
         openMaterialEditor();
     for (Plugin* plugin : getPlugins())

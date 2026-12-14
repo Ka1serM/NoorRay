@@ -39,6 +39,8 @@ struct InspectorModel {
     bool doubleSided = false;
     bool castsShadows = true;
     bool cameraVisible = true;
+    //! Cycles' Shadow Terminator Geometry Offset of the object.
+    NumberField terminatorOffset = 0.1f;
     std::vector<MaterialLink> materials;
     bool materialOverride = false;
 

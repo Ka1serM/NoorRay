@@ -91,6 +91,8 @@ public:
     Scene::Change getLastChange() const { return lastChange; }
     //! True while the environment maps or a volume grid still bake on the device.
     bool isBaking() const { return volumes.isBaking() || lights.awaitsEmission(); }
+    //! No update is due without a scene change: no bake waits and no move asks for the update after it.
+    bool isSettled() const { return !settling && !isBaking(); }
     std::uint64_t getLightLayout() const { return lights.getLayout(); }
     std::uint64_t getLightTrees() const { return lights.getTrees(); }
     //! Each graph with varying emission and the number of its triangle lights, which its material kernel bakes each frame.
@@ -151,6 +153,7 @@ private:
     SceneContent content;
     Core::Bounds bounds;
     Scene::Change lastChange = Scene::Change::None;
+    bool settling = false;
     bool first = true;
 };
 

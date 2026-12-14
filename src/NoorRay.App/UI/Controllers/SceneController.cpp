@@ -23,6 +23,7 @@
 #include "NoorRay/Import/EnvironmentImporter.h"
 #include "NoorRay/Import/Primitives.h"
 #include "NoorRay/Import/SceneImporter.h"
+#include "NoorRay/Import/StartupScene.h"
 #include "NoorRay/Materials/NodeCatalog.h"
 #include "NoorRay/Materials/NodeCompiler.h"
 #include "RmlKit/UI/Backend/FileDialog.h"
@@ -341,9 +342,15 @@ void SceneController::onSave() {
 }
 
 void SceneController::onNew() {
-    session.clear();
     scenePath.clear();
     app.outliner.fileName.clear();
+    showStartupScene();
+}
+
+void SceneController::showStartupScene() {
+    session.clear();
+    Import::StartupScene::add(session.getScene());
+    viewports.followActiveCamera();
     select(Selection{});
     sceneChanged();
 }

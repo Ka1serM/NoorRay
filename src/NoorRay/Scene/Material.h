@@ -106,6 +106,7 @@ struct Material {
     //! The node tree that the graph, program and displacement compile from.
     std::shared_ptr<const Materials::NodeTree> nodeTree;
 
+    bool operator==(const Material&) const = default;
     std::optional<MaterialTexture>& texture(const TextureSlot slot) { return textures[std::to_underlying(slot)]; }
     const std::optional<MaterialTexture>& texture(const TextureSlot slot) const { return textures[std::to_underlying(slot)]; }
     bool isEmissive() const { return emissionStrength > 0.0f && (Core::maxComponent(emissionColor) > 0.0f); }

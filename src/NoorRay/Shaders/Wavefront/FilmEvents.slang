@@ -10,6 +10,8 @@ import Wavefront.Extend;
 import Wavefront.Shade;
 import Wavefront.Shadow;
 import Bsdf.Principled;
+import Common.Math;
+import Common.Random;
 import Common.RayCone;
 import Materials.Closure;
 import Scene.SceneSurface;
@@ -59,7 +61,15 @@ struct FilmEvents : IPathEvents {
     }
     static void queueShadow(WavefrontFrame frame, uint parity, uint slot, PathState path, LightSample light, float3 position, float3 origin, float4 u,
                             BsdfValue value, float diffuseFraction, float4 local, float4 contribution, bool evaluated) {
-        writeShadowRay(frame, parity, slot, SceneRecord(frame.scene), path, light, position, origin, diffuseFraction, contribution, evaluated);
+        const SceneRecord scene = SceneRecord(frame.scene);
+        float4 traced = contribution;
+        if (!evaluated) {
+            const float weight = shadowRouletteWeight(luminance(pathWavelengths(scene, path).toFilm(contribution)) * frame.film.exposure, raySeed(frame, path, 11));
+            if (weight == 0.0)
+                return;
+            traced *= weight;
+        }
+        writeShadowRay(frame, parity, slot, scene, path, light, position, origin, diffuseFraction, traced, evaluated);
     }
     static void arrive(WavefrontFrame frame, uint slot, PathState path, float4 origin, float3 direction) { addShadowLight(frame, slot, path, origin, direction); }
 };

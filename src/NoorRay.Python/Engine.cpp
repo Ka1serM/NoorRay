@@ -344,6 +344,10 @@ std::expected<void, Core::Error> Engine::syncMotion(const Object& depsgraph, con
 }
 
 void Engine::setShutter(std::vector<float> quantiles) {
+    //! The sync of each frame sets the shutter again, which restarts the film only when it changed.
+    if (shutterQuantiles == quantiles)
+        return;
+    shutterQuantiles = quantiles;
     if (quantiles.empty())
         blender.clearMotion(session.getScene());
     session.setShutter(std::move(quantiles));
@@ -505,7 +509,19 @@ void Engine::retireFinished() {
         slow = std::chrono::steady_clock::now() - submitted.front() > syncLimit;
 }
 
+void Engine::setAnimationFrame(const std::optional<AnimationFrame>& frame) {
+    Render::Renderer& renderer = session.getRenderer();
+    const bool continues = frame && continuesAnimation(*frame);
+    held = continues && filmSettings == renderer.getSettings() && session.getScene().getChange().isEmpty() && session.getGpuScene().isSettled()
+           && !session.isHolding() && renderer.isComplete();
+    renderer.setFilmContinues(continues);
+    filmSettings = frame ? std::optional(renderer.getSettings()) : std::nullopt;
+    lastAnimationFrame = frame;
+}
+
 std::expected<bool, Core::Error> Engine::renderFilm(const std::function<bool()>& poll, const std::chrono::nanoseconds interval) {
+    if (held)
+        return true;
     auto polled = std::chrono::steady_clock::now();
     do {
         if (auto rendered = render(); !rendered)
@@ -520,6 +536,8 @@ std::expected<bool, Core::Error> Engine::renderFilm(const std::function<bool()>&
 }
 
 std::expected<void, Core::Error> Engine::denoise() {
+    if (held)
+        return {};
     NoorRHI::CommandList list(kept.device);
     if (auto recorded = session.getRenderer().recordFilmDenoise(list); !recorded)
         return recorded;

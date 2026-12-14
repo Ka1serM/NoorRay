@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <format>
 #include <string_view>
 #include <thread>
@@ -12,6 +13,7 @@
 #include "NoorRay/Core/Log.h"
 #include "NoorRay/Materials/Graph.h"
 #include "NoorRay/Materials/GraphShader.h"
+#include "NoorRay/Render/VariantKey.h"
 #include "NoorRayShadersVariants.h"
 
 namespace NoorRay::Render {
@@ -198,7 +200,9 @@ std::expected<PipelineCache::GraphCalls, Core::Error> PipelineCache::getGraphCal
     std::expected<bool, Core::Error> alpha = Materials::hasGraphFunction(shader.code[0], Materials::alphaGraphSwitchName);
     if (!alpha)
         return std::unexpected(std::move(alpha.error()));
-    const GraphCalls calls{*volume, *alpha};
+    //! The kernel code keeps the alpha graph switch for every specialization, and only one with the alpha test runs it.
+    const bool alphaTest = (shader.specialization & static_cast<std::uint32_t>(LinkConstant::HasAlphaTest)) != 0;
+    const GraphCalls calls{*volume, *alpha && alphaTest};
     graphCallers.emplace(&shader, calls);
     return calls;
 }

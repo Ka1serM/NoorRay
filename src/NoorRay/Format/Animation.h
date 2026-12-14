@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <climits>
 #include <cstdint>
 #include <expected>
@@ -40,6 +41,8 @@ public:
 
     //! Sets every animated property to its value at the frame; properties that keep their value cause no scene change.
     [[nodiscard]] std::expected<void, Core::Error> apply(int frame, Scene::Scene& scene);
+    //! Keys the motion of keyed transforms and mesh sequences at the frame plus each offset; no offsets removes the keys.
+    [[nodiscard]] std::expected<void, Core::Error> applyMotion(int frame, std::span<const float> offsets, Scene::Scene& scene) const;
 
 private:
     struct Channel {
@@ -85,6 +88,8 @@ private:
     [[nodiscard]] std::expected<std::vector<std::span<const std::byte>>, Core::Error> findFrames(std::span<const int> frames,
                                                                                                  std::span<const FramePlace> places) const;
 
+    //! The value of the channel at the frame, linear or constant between its keys.
+    std::array<float, 12> sample(const Channel& channel, float frame) const;
     bool evaluate(const Track& track, float frame);
     template <class Object>
     void applyChannels(const Track& track, std::span<const AnimatedProperty<Object>> properties, Object& object) const;
@@ -94,7 +99,10 @@ private:
     [[nodiscard]] std::expected<void, Core::Error> showMesh(Sequence& sequence, int frame, Scene::Scene& scene) const;
     [[nodiscard]] std::expected<void, Core::Error> showFullFrame(Sequence& sequence, int frame, Scene::Scene& scene) const;
     [[nodiscard]] std::expected<void, Core::Error> showVertexFrame(const Sequence& sequence, int frame, Scene::Scene& scene) const;
-
+    //! The vertex positions of the sequence at a whole frame, from its full frame or its vertex frame.
+    [[nodiscard]] std::expected<std::vector<Core::float3>, Core::Error> readPositions(const Sequence& sequence, int frame) const;
+    [[nodiscard]] std::expected<Scene::MeshMotion, Core::Error> sampleMesh(const Sequence& sequence, int frame, std::span<const float> offsets,
+                                                                           std::size_t vertices) const;
     int firstFrame = 0;
     int lastFrame = 0;
     float framesPerSecond = 24.0f;

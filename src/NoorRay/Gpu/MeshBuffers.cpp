@@ -63,8 +63,16 @@ std::expected<void, Core::Error> MeshBuffers::upload(NoorRHI::Device& device, co
     return {};
 }
 
-std::expected<void, Core::Error> MeshBuffers::uploadVertices(const Scene::Mesh& mesh, MeshGpu& gpu) {
-    if (auto result = Core::check(gpu.positions.upload(mesh.positions)); !result)
+void MeshBuffers::keepPrevious(MeshGpu& gpu) {
+    //! A mesh that the GPU displaces or that traces keys has no positions of the frame before.
+    gpu.moved = !gpu.restPositions && gpu.motionKeys < 2;
+    if (gpu.moved)
+        std::swap(gpu.positions, gpu.previousPositions);
+}
+
+std::expected<void, Core::Error> MeshBuffers::uploadVertices(NoorRHI::Device& device, const Scene::Mesh& mesh, MeshGpu& gpu) {
+    keepPrevious(gpu);
+    if (auto result = uploadValues<NoorRHI::float3>(device, gpu.positions, mesh.positions, false); !result)
         return result;
     if (!mesh.normals.empty())
         if (auto result = Core::check(gpu.normals.upload(mesh.normals)); !result)
@@ -126,6 +134,8 @@ std::expected<void, Core::Error> MeshBuffers::update(NoorRHI::Device& device, co
             gpu = std::make_unique<MeshGpu>();
         dense[index] = gpu.get();
         const bool uploaded = created || replaced.contains(index);
+        if (!created && change.getReindexedMeshes().contains(index))
+            keepPrevious(*gpu);
         if (uploaded)
             if (auto result = upload(device, mesh, *gpu); !result)
                 return result;
@@ -137,7 +147,7 @@ std::expected<void, Core::Error> MeshBuffers::update(NoorRHI::Device& device, co
     //! A replaced mesh has its vertices uploaded with the rest of it.
     for (const std::uint32_t index : change.getMeshes())
         if (index < getCount() && !replaced.contains(index))
-            if (auto result = uploadVertices(sceneMeshes.getValues()[index], *dense[index]); !result)
+            if (auto result = uploadVertices(device, sceneMeshes.getValues()[index], *dense[index]); !result)
                 return result;
     return {};
 }
@@ -194,9 +204,10 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
             return result;
     std::vector<Shaders::MeshRecord> values(dense.size());
     byteSize = 0;
+    settling = false;
     for (std::uint32_t index = 0; index < dense.size(); ++index) {
         const Scene::Mesh& mesh = sceneMeshes.getValues()[index];
-        const MeshGpu& gpu = *dense[index];
+        MeshGpu& gpu = *dense[index];
         Shaders::MeshRecord& record = values[index];
         const bool bounded = mesh.bounds.min.x <= mesh.bounds.max.x;
         record.boundsMin = bounded ? Core::float4{mesh.bounds.min.x, mesh.bounds.min.y, mesh.bounds.min.z, 0.0f} : Core::float4{};
@@ -217,12 +228,14 @@ std::expected<void, Core::Error> MeshBuffers::uploadRecords(NoorRHI::Device& dev
         record.motionKeys = gpu.motionKeys;
         record.motionPositions = gpu.motionKeys != 0 ? gpu.motionPositions.getPtr().as<float>() : NoorRHI::Ptr<float>{};
         record.motionNormals = gpu.motionKeys != 0 ? getPointer(gpu.motionNormals, true) : NoorRHI::Ptr<std::uint32_t>{};
-        record.tailPadding = {};
+        record.previousPositions = gpu.moved ? gpu.previousPositions.getPtr().as<float>() : NoorRHI::Ptr<float>{};
+        settling = settling || gpu.moved;
+        gpu.moved = false;
         const auto corner = [](const Scene::MeshDomain domain, const std::uint32_t flag) { return domain == Scene::MeshDomain::Corner ? flag : 0u; };
         record.cornerStreams = corner(mesh.normalDomain, Shaders::meshCornerNormals) | corner(mesh.tangentDomain, Shaders::meshCornerTangents)
                                | corner(mesh.uvDomain, Shaders::meshCornerUvs) | corner(mesh.colorDomain, Shaders::meshCornerColors);
-        byteSize += getBytes(gpu.positions) + getBytes(gpu.indices) + getBytes(gpu.normals) + getBytes(gpu.tangents) + getBytes(gpu.colors)
-                    + getBytes(gpu.triangleMaterials) + getBytes(gpu.motionPositions) + getBytes(gpu.motionNormals);
+        byteSize += getBytes(gpu.positions) + getBytes(gpu.previousPositions) + getBytes(gpu.indices) + getBytes(gpu.normals) + getBytes(gpu.tangents)
+                    + getBytes(gpu.colors) + getBytes(gpu.triangleMaterials) + getBytes(gpu.motionPositions) + getBytes(gpu.motionNormals);
         for (const NoorRHI::Buffer<Core::float2>& uv : gpu.uvs)
             byteSize += getBytes(uv);
     }

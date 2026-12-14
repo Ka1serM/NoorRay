@@ -28,6 +28,10 @@ public:
     struct Result {
         std::shared_ptr<const Materials::Graph> graph;
         std::vector<Core::float4> parameters;
+        //! The socket whose value each parameter slot holds, none for a slot of a node setting.
+        std::vector<SocketRef> parameterSockets;
+        //! The sockets whose values the graph holds as constants, so that a new value of one needs a compile.
+        std::vector<SocketRef> constantSockets;
         std::vector<Scene::MaterialTexture> textures;
         bool tangents = false;
         bool vertexColors = false;
@@ -137,7 +141,9 @@ private:
     Value compileOutput(const Context& context, NodeRef node, const std::string& identifier, const std::string& type);
     Value convert(Value value, std::string_view from, std::string_view to);
     Value zero(std::string_view type);
-    Value parameter(const std::string& name, const NodeValues& value, std::uint8_t width);
+    Value parameter(const std::string& name, const NodeValues& value, std::uint8_t width, SocketRef socket = {});
+    //! The value of a socket that the graph holds as a constant.
+    NodeValues constantValues(SocketRef socket);
 
     Value hit(const Context& context, Materials::GraphInput input);
     //! The three rows of a transform from its first input.
@@ -235,6 +241,8 @@ private:
     bool light = false;
     std::optional<Value> displacedNormal;
     Materials::GraphBuilder builder;
+    std::vector<SocketRef> parameterSockets;
+    std::vector<SocketRef> constantSockets;
     Result result;
     std::vector<Frame> frames{Frame{}};
     std::map<std::pair<std::uint32_t, std::uintptr_t>, std::uint32_t> frameKeys;

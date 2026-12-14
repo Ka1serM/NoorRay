@@ -26,6 +26,10 @@ void bind(Rml::DataModelConstructor& model, RenderSettingsModel& state) {
     fields.RegisterMember("clampDirect", &RenderSettingsModel::clampDirect);
     fields.RegisterMember("clampIndirect", &RenderSettingsModel::clampIndirect);
     fields.RegisterMember("filterGlossy", &RenderSettingsModel::filterGlossy);
+    fields.RegisterMember("motionBlur", &RenderSettingsModel::motionBlur);
+    fields.RegisterMember("shutterPosition", &RenderSettingsModel::shutterPosition);
+    fields.RegisterMember("shutter", &RenderSettingsModel::shutter);
+    fields.RegisterMember("motionSteps", &RenderSettingsModel::motionSteps);
     fields.RegisterMember("filmExposure", &RenderSettingsModel::filmExposure);
     fields.RegisterMember("pixelFilter", &RenderSettingsModel::pixelFilter);
     model.Bind("renderSettings", &state);

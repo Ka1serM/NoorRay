@@ -104,8 +104,8 @@ void gatherDenoise(DenoiseArguments arguments, uint2 pixel) {
         const CameraRecord camera = frame.camera[0];
         const CameraRay ray = pixelRay(frame, camera, pixel);
         const float3 world = ray.origin + ray.direction * (surface ? normalDepth.w : 1e5);
-        const float2 motion =
-            filmMotion(SceneRecord(frame.scene), camera, arguments.previousCamera[0], surface ? film.objectIds[index] : invalidIndex, world, film);
+        const float3 previous = previousFilmPosition(SceneRecord(frame.scene), film, index, surface ? film.objectIds[index] : invalidIndex, world);
+        const float2 motion = filmMotion(camera, arguments.previousCamera[0], world, previous, film);
         sums.add(denoiseFilmMotion, motion.x, false);
         sums.add(denoiseFilmMotion + 1, motion.y, false);
     }
@@ -130,7 +130,7 @@ void prepareDenoise(DenoiseArguments arguments, uint2 pixel) {
     const bool filmed = (arguments.flags & denoiseFlagFilm) != 0;
     //! A film takes the motion that its first frame kept, toward the film before it in an animation.
     const float2 motion = filmed ? float2(filmSums(arguments, film, index).get(denoiseFilmMotion), filmSums(arguments, film, index).get(denoiseFilmMotion + 1))
-                                 : filmMotion(scene, camera, before, depth > 0.0 ? film.objectIds[index] : invalidIndex, world, film);
+                                 : filmMotion(camera, before, world, previousFilmPosition(scene, film, index, depth > 0.0 ? film.objectIds[index] : invalidIndex, world), film);
 
     if ((arguments.flags & denoiseFlagReconstruct) != 0) {
         const AtomicPtr<float> lighting = film.lighting + index * lightingStride;

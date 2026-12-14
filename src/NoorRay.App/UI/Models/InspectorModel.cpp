@@ -30,6 +30,7 @@ void bind(Rml::DataModelConstructor& model, InspectorModel& inspector, Environme
     inspectorFields.RegisterMember("doubleSided", &InspectorModel::doubleSided);
     inspectorFields.RegisterMember("castsShadows", &InspectorModel::castsShadows);
     inspectorFields.RegisterMember("cameraVisible", &InspectorModel::cameraVisible);
+    inspectorFields.RegisterMember("terminatorOffset", &InspectorModel::terminatorOffset);
     inspectorFields.RegisterMember("materials", &InspectorModel::materials);
     inspectorFields.RegisterMember("materialOverride", &InspectorModel::materialOverride);
     inspectorFields.RegisterMember("lightType", &InspectorModel::lightType);

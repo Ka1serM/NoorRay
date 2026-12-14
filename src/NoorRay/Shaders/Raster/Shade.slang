@@ -57,6 +57,7 @@ void shadeRasterPath(WavefrontFrame frame, uint parity, uint slot) {
     const PrincipledBsdf bsdf = makePrincipled(inputs, view, context.geometricNormal.xyz, isBackfacing(context), wavelengths, sceneEnergyLut(scene), false);
     const float3 normal = safeNormalize(inputs.normalRotation.xyz);
     writePrimaryAovs(frame.film, path, saturate(wavelengths.toFilm(bsdf.albedo())), normal, hit.t, hit.instance);
+    writePrimaryMotion(frame.film, path, surface.previousPosition - surface.context.position.xyz);
 
     const float3 position = spawnOrigin(surface, view);
     float4 radiance = emittedRadiance(inputs, wavelengths) + analyticLighting(scene, bsdf, position, wavelengths);

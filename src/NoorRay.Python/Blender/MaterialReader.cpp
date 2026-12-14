@@ -7,8 +7,11 @@
 namespace NoorRay::Python {
 
 MaterialReader::Result MaterialReader::read(const Object& material) {
-    Result result;
-    const std::string name = reader.text(material, "name");
+    std::shared_ptr<Materials::NodeTree> tree = readTree(material);
+    return compile(std::move(tree), reader.text(material, "name"), false);
+}
+
+std::shared_ptr<Materials::NodeTree> MaterialReader::readTree(const Object& material) {
     const Object source = nodeTree(reader, material);
     std::shared_ptr<Materials::NodeTree> tree = trees.read(source);
     std::vector<Materials::NodeProperty>& settings = tree->properties;
@@ -22,20 +25,31 @@ MaterialReader::Result MaterialReader::read(const Object& material) {
     settings.push_back(numbersProperty("diffuse_color", std::span(color.values).first(color.count)));
     settings.push_back(numberProperty("metallic", reader.number(material, "metallic")));
     settings.push_back(numberProperty("roughness", reader.number(material, "roughness")));
-    BlenderTextures loader(reader, diagnostics, textures, scene, trees, images);
-    if (const Materials::NodeRef output = source ? Materials::findOutput(*tree, "ShaderNodeOutputMaterial") : Materials::NodeRef()) {
+    return tree;
+}
+
+MaterialReader::Result MaterialReader::compile(std::shared_ptr<Materials::NodeTree> tree, const std::string& name, const bool recorded) {
+    Result result;
+    if (const Materials::NodeRef output = Materials::findOutput(*tree, "ShaderNodeOutputMaterial")) {
         Materials::NodeLinks links;
         result.volume = static_cast<bool>(links.linkedNode(Materials::inputNamed(output, "Volume")).node);
     }
-    Materials::MaterialCompiler compiler(diagnostics.forNodes(), loader, &attributeTables, folder);
+    BlenderTextures loader(reader, diagnostics, textures, scene, trees, images);
+    Materials::RecordedTextures records;
+    Materials::MaterialCompiler compiler(diagnostics.forNodes(), recorded ? static_cast<Materials::NodeTextureSource&>(records) : loader, &attributeTables,
+                                         folder);
     Materials::CompiledMaterial compiled = compiler.compile(*tree, name);
     diagnostics.settle();
     loader.storeRecords();
+    result.settings = tree->properties.size();
     for (Materials::NodeProperty& record : Materials::attributeRecords(compiled.needs.streams, attributeTables.instances))
-        settings.push_back(std::move(record));
+        tree->properties.push_back(std::move(record));
     result.material = std::move(compiled.material);
     result.material.nodeTree = std::move(tree);
     result.needs = std::move(compiled.needs);
+    result.parameterSockets = std::move(compiled.parameterSockets);
+    result.displacementSockets = std::move(compiled.displacementSockets);
+    result.constantSockets = std::move(compiled.constantSockets);
     return result;
 }
 

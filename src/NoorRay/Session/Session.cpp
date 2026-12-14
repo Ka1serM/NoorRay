@@ -56,18 +56,35 @@ std::expected<void, Core::Error> Session::importFile(const std::filesystem::path
         if (!animation.isEmpty())
             return Core::fail(Core::ErrorCode::InvalidState, "the session already has an animated file");
         animation = std::move(*imported);
-        if (std::expected<void, Core::Error> applied = animation.apply(animation.getFirstFrame(), scene); !applied)
+        if (std::expected<void, Core::Error> applied = setFrame(animation.getFirstFrame()); !applied)
             return applied;
     }
+    if (options)
+        if (std::expected<void, Core::Error> blurred = setMotionBlur(options->motionBlur); !blurred)
+            return blurred;
     return ensureCamera();
 }
 
-std::expected<void, Core::Error> Session::setFrame(const int frame) {
-    return animation.apply(frame, scene);
+std::expected<void, Core::Error> Session::setFrame(const int shown) {
+    frame = shown;
+    if (std::expected<void, Core::Error> applied = animation.apply(frame, scene); !applied)
+        return applied;
+    return animation.applyMotion(frame, motionBlur.keyOffsets(), scene);
+}
+
+std::expected<void, Core::Error> Session::setMotionBlur(const Render::MotionBlur& blur) {
+    if (blur == motionBlur)
+        return {};
+    motionBlur = blur;
+    setShutter(motionBlur.enabled ? motionBlur.curve : std::vector<float>{});
+    return animation.applyMotion(frame, motionBlur.keyOffsets(), scene);
 }
 
 std::expected<void, Core::Error> Session::saveFile(const std::filesystem::path& path) const {
-    return Format::SceneWriter::write(scene, path, sceneOptions);
+    std::optional<Render::RenderOptions> options = sceneOptions;
+    if (options)
+        options->motionBlur = motionBlur;
+    return Format::SceneWriter::write(scene, path, options);
 }
 
 std::expected<void, Core::Error> Session::resize(const std::uint32_t width, const std::uint32_t height) {
@@ -77,7 +94,7 @@ std::expected<void, Core::Error> Session::resize(const std::uint32_t width, cons
 void Session::clear() {
     scene.clear();
     animation = {};
-    sceneOptions.reset();
+    frame = 0;
     renderer.restartAccumulation();
 }
 

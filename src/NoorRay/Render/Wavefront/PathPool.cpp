@@ -11,7 +11,7 @@ std::expected<void, Core::Error> PathPool::open(NoorRHI::Device& device, const s
         return Core::check(std::move(result));
     };
     if (auto opened = openAll(origin, direction, throughput, radiance, state, hit, hitInstance, shadowOrigin, shadowDirection, shadowRadiance, pathBin,
-                              closures, lightPath, minRayPdf, receiver, directFlags);
+                              closures, lightPath, minRayPdf, receiver, directFlags, directLight);
         !opened)
         return opened;
     record = {
@@ -32,6 +32,7 @@ std::expected<void, Core::Error> PathPool::open(NoorRHI::Device& device, const s
         .receiver = receiver.getPtr(),
         .capacity = capacity,
         .directFlags = directFlags.getPtr(),
+        .directLight = directLight.getPtr(),
     };
     return {};
 }

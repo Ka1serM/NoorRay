@@ -1,7 +1,10 @@
 #include "NoorRay.Python/Blender/Parallel.h"
 
+#include <array>
 #include <atomic>
+#include <bit>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -86,6 +89,37 @@ private:
     std::vector<std::jthread> workers;
 };
 
+constexpr std::uint64_t hashSecrets[] = {0xa0761d6478bd642full, 0xe7037ed1a0b428dbull, 0x8ebc6af09c88c6e3ull, 0x589965cc75374cc3ull,
+                                         0x1d8e4e27c47d124full, 0x9e3779b97f4a7c15ull, 0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull};
+
+std::uint64_t mix(const std::uint64_t a, const std::uint64_t b) {
+    const unsigned __int128 product = static_cast<unsigned __int128>(a) * b;
+    return static_cast<std::uint64_t>(product) ^ static_cast<std::uint64_t>(product >> 64);
+}
+
+std::uint64_t word(const std::byte* const bytes) {
+    std::uint64_t value;
+    std::memcpy(&value, bytes, sizeof(value));
+    return value;
+}
+
+}
+
+std::uint64_t hashBytes(const std::span<const std::byte> bytes) {
+    std::array<std::uint64_t, 4> lanes{hashSecrets[0], hashSecrets[1], hashSecrets[2], hashSecrets[3]};
+    //! Four lanes of 16 bytes per step, each step depending on the lane before it, so the order of the bytes counts.
+    const auto step = [&](const std::byte* const words) {
+        for (std::size_t lane = 0; lane < lanes.size(); ++lane)
+            lanes[lane] = mix(word(words + lane * 16) ^ lanes[lane], word(words + lane * 16 + 8) ^ hashSecrets[4 + lane] ^ std::rotl(lanes[lane], 29));
+    };
+    std::size_t offset = 0;
+    for (; offset + 64 <= bytes.size(); offset += 64)
+        step(bytes.data() + offset);
+    std::byte tail[64] = {};
+    std::memcpy(tail, bytes.data() + offset, bytes.size() - offset);
+    step(tail);
+    const std::uint64_t hash = mix(lanes[0] ^ hashSecrets[4], lanes[1] ^ hashSecrets[5]);
+    return mix(hash ^ lanes[2], lanes[3] ^ hashSecrets[6] ^ bytes.size());
 }
 
 void runChunks(const std::size_t chunks, void (*const run)(void*, std::size_t), void* const context) {

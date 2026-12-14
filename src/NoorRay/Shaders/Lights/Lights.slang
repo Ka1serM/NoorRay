@@ -841,25 +841,34 @@ LightSample sampleLight(SceneRecord scene, uint light, float3 origin, float3 u) 
     return sample;
 }
 
+//! A point of a light that selectLight picked with the probability selection.
+LightSample sampleSelectedLight(SceneRecord scene, uint light, float selection, float3 origin, float3 u) {
+    LightSample sample = sampleLight(scene, light, origin, u);
+    sample.pdf *= selection;
+    sample.selection = selection;
+    return sample;
+}
+
 //! One light sample for a receiver at origin, by the light tree.
 LightSample sampleLights(SceneRecord scene, uint set, float3 origin, LightReceiver receiver, float4 u) {
     float selection;
     const uint light = selectLight(scene, set, origin, receiver, u.w, selection);
     if (light == invalidIndex)
         return emptyLightSample();
-    LightSample sample = sampleLight(scene, light, origin, u.xyz);
-    sample.pdf *= selection;
-    sample.selection = selection;
-    return sample;
+    return sampleSelectedLight(scene, light, selection, origin, u.xyz);
 }
 
 //! The pdf with which sampleLights from origin for the receiver picks a direction that reaches a point of a light at distance with the given emitter cosine;
 //! spherical false gives the pdf of the area sampling of sampleLightRecord.
 float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightReceiver receiver, float3 direction, float distance, float emitterCosine,
                bool spherical = true, bool splitDistant = false) {
-    const float selection = lightSelection(scene, set, index, origin, receiver, splitDistant);
+    return lightSelection(scene, set, index, origin, receiver, splitDistant) * lightShapePdf(scene, index, origin, direction, distance, emitterCosine, spherical);
+}
+
+//! lightPdf once the light tree picked the light: the pdf of the direction within the light.
+float lightShapePdf(SceneRecord scene, uint index, float3 origin, float3 direction, float distance, float emitterCosine, bool spherical = true) {
     if (index == environmentLight)
-        return selection * environmentPdf(scene, direction);
+        return environmentPdf(scene, direction);
     const LightRecord light = sceneLight(scene, index);
     switch (light.meta.x) {
     case lightTypeSphere: {
@@ -868,10 +877,10 @@ float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightRece
         const float radius = light.position.w;
         if (distanceSquared <= radius * radius)
             return 0.0;
-        return selection * uniformConePdf(safeSqrt(1.0 - radius * radius / distanceSquared));
+        return uniformConePdf(safeSqrt(1.0 - radius * radius / distanceSquared));
     }
     case lightTypeDirectional:
-        return light.direction.w >= 1.0 - 1e-7 ? 0.0 : selection * uniformConePdf(light.direction.w);
+        return light.direction.w >= 1.0 - 1e-7 ? 0.0 : uniformConePdf(light.direction.w);
     case lightTypePoint:
     case lightTypeSpot: {
         const float radius = light.position.w;
@@ -880,22 +889,22 @@ float lightPdf(SceneRecord scene, uint set, uint index, float3 origin, LightRece
         if (isSphereShape(light)) {
             const float3 toCenter = light.position.xyz - origin;
             const float distanceSquared = dot(toCenter, toCenter);
-            return distanceSquared <= radius * radius ? 0.0 : selection * uniformConePdf(safeSqrt(1.0 - radius * radius / distanceSquared));
+            return distanceSquared <= radius * radius ? 0.0 : uniformConePdf(safeSqrt(1.0 - radius * radius / distanceSquared));
         }
-        return selection * areaToSolidAngle(1.0 / (pi * radius * radius), distance * distance, abs(emitterCosine));
+        return areaToSolidAngle(1.0 / (pi * radius * radius), distance * distance, abs(emitterCosine));
     }
     default:
         if (light.radiance.w <= 0.0 || (light.linking.z & triangleFace(dot(cross(light.tangent.xyz, light.bitangent.xyz), direction))) != 0)
             return 0.0;
         const float solidAngle = spherical ? sphericalSolidAngle(light, origin) : 0.0;
         if (solidAngle > 0.0)
-            return selection / solidAngle;
+            return 1.0 / solidAngle;
         float2 low;
         float2 high;
         if (light.meta.x != lightTypeTriangle && !spreadBounds(light, origin, low, high))
             return 0.0;
         const float area = light.meta.x == lightTypeTriangle ? light.radiance.w : spreadArea(light, low, high);
-        return selection * areaToSolidAngle(1.0 / area, distance * distance, abs(emitterCosine));
+        return areaToSolidAngle(1.0 / area, distance * distance, abs(emitterCosine));
     }
 }
 
@@ -904,7 +913,21 @@ struct LightHit {
     uint light;
     float3 radiance;
     float emitterCosine;
+    //! Whether the ray passes another light before tMax, so that a search behind the hit can find one.
+    bool more;
 };
+
+//! Whether a light at t becomes the nearest hit; a light at another distance before tMax sets more.
+bool isNearer(inout LightHit hit, float t, float tMax) {
+    if (!(t > 0.0) || t >= tMax)
+        return false;
+    if (t >= hit.distance) {
+        hit.more = true;
+        return false;
+    }
+    hit.more = hit.more || hit.light != invalidIndex;
+    return true;
+}
 
 //! The nearest analytic area light (rect, disk, sphere, point or spot with a radius) along a ray before tMax; triangle lights are not intersected here.
 //! Other rays than camera rays skip the lights without Multiple Importance.
@@ -914,15 +937,18 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
     hit.light = invalidIndex;
     hit.radiance = float3(0.0, 0.0, 0.0);
     hit.emitterCosine = 0.0;
+    hit.more = false;
     uint next = 0;
     for (uint node = 0; node < scene.lightSphereCount.x; node = next) {
-        //! A ray that misses the sphere of a node skips its subtree, so it loads the records of the few lights along it.
+        //! A ray that misses the sphere of a node skips its subtree, so it loads the records of the few lights along it. Until more is known, the
+        //! lights behind the nearest one count too.
         const LightSphereNode entry = scene.lightSpheres[node];
         next = entry.skip;
         const float3 toCentre = entry.sphere.xyz - origin;
         const float along = dot(toCentre, direction);
         const float padded = entry.sphere.w * 1.001 + 1e-4;
-        if (along + padded < 0.0 || along - padded > hit.distance || dot(toCentre, toCentre) - along * along > padded * padded + 1e-6 * dot(toCentre, toCentre))
+        const float reach = hit.more ? hit.distance : tMax;
+        if (along + padded < 0.0 || along - padded > reach || dot(toCentre, toCentre) - along * along > padded * padded + 1e-6 * dot(toCentre, toCentre))
             continue;
         next = node + 1;
         const uint index = entry.light;
@@ -934,7 +960,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
             continue;
         if ((type == lightTypePoint || type == lightTypeSpot) && light.position.w > 0.0 && isSphereShape(light)) {
             const float t = sphereDistance(light.position.xyz - origin, light.position.w, direction);
-            if (t > 0.0 && t < hit.distance) {
+            if (isNearer(hit, t, tMax)) {
                 hit.distance = t;
                 hit.light = index;
                 hit.radiance = shapeRadiance(light, -direction);
@@ -950,7 +976,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
             if (discriminant < 0.0 || c <= 0.0)
                 continue;
             const float t = -b - sqrt(discriminant);
-            if (t > 0.0 && t < hit.distance) {
+            if (isNearer(hit, t, tMax)) {
                 hit.distance = t;
                 hit.light = index;
                 hit.radiance = light.radiance.xyz * surfaceTexture(light, sphereUv(light, normalize(toOrigin + direction * t)), -direction);
@@ -969,7 +995,7 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
                 continue;
             const float t = -originDistance / denominator;
             const float3 local = toOrigin + direction * t;
-            if (t >= hit.distance || dot(local, local) > light.position.w * light.position.w)
+            if (dot(local, local) > light.position.w * light.position.w || !isNearer(hit, t, tMax))
                 continue;
             hit.distance = t;
             hit.light = index;
@@ -984,13 +1010,13 @@ LightHit intersectLights(SceneRecord scene, uint set, float3 origin, float3 dire
         if (denominator >= 0.0)
             continue;
         const float t = dot(light.position.xyz - origin, normal) / denominator;
-        if (t <= 0.0 || t >= hit.distance)
+        if (t <= 0.0 || t >= tMax)
             continue;
         const float3 local = origin + direction * t - light.position.xyz;
         const float x = dot(local, light.tangent.xyz) / dot(light.tangent.xyz, light.tangent.xyz);
         const float y = dot(local, light.bitangent.xyz) / dot(light.bitangent.xyz, light.bitangent.xyz);
         const bool inside = type == lightTypeRect ? (abs(x) <= 1.0 && abs(y) <= 1.0) : (x * x + y * y <= 1.0);
-        if (!inside)
+        if (!inside || !isNearer(hit, t, tMax))
             continue;
         hit.distance = t;
         hit.light = index;

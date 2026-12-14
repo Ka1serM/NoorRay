@@ -34,6 +34,7 @@ private:
     NoorRHI::Buffer<float> minRayPdf;
     NoorRHI::Buffer<NoorRHI::uint4> receiver;
     NoorRHI::Buffer<std::uint32_t> directFlags;
+    NoorRHI::Buffer<NoorRHI::uint2> directLight;
     Shaders::PathPoolRecord record{};
 };
 

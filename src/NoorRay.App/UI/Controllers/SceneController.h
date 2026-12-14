@@ -47,6 +47,9 @@ public:
     //! Called after a new node material is made, so the node editor opens on it.
     std::function<void(Scene::MaterialHandle material)> nodeMaterialCreated;
 
+    //! Replaces the scene with Blender's startup scene and looks through its camera.
+    void showStartupScene();
+
 private:
     void onOpen();
     void onImport();

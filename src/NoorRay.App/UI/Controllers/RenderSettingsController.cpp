@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <expected>
 #include <format>
+#include <optional>
 #include <string_view>
 
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
@@ -23,6 +25,7 @@ constexpr std::array<std::string_view, 2> denoiserNames{"off", "openDlssRr"};
 constexpr std::array<std::string_view, 3> reuseNames{"off", "di", "pt"};
 constexpr std::array<std::string_view, 3> gaussianShadingNames{"off", "emissive", "scattering"};
 constexpr std::array<std::string_view, 4> upscaleQualityNames{"native", "quality", "performance", "ultraPerformance"};
+constexpr std::array<std::string_view, 3> shutterPositionNames{"start", "center", "end"};
 
 template <class Enum, std::size_t Count>
 Rml::String nameOf(const std::array<std::string_view, Count>& names, const Enum value) {
@@ -81,12 +84,15 @@ void RenderSettingsController::showOptions(const Render::RenderOptions& options)
     shown.filterGlossy = options.filterGlossy;
     shown.filmExposure = options.exposure;
     shown.pixelFilter = options.filterWidth;
+    shown.motionBlur = options.motionBlur.enabled;
+    shown.shutter = options.motionBlur.shutter;
+    shown.shutterPosition = nameOf(shutterPositionNames, options.motionBlur.position);
+    shown.motionSteps = static_cast<int>(options.motionBlur.steps);
 }
 
 Render::RenderOptions RenderSettingsController::readOptions() const {
     const RenderSettingsModel& shown = app.renderSettings;
     Render::RenderOptions options;
-    options.samples = static_cast<std::uint32_t>(std::max(shown.maxFrames, 0));
     options.denoiser = valueOf<Render::Denoiser>(denoiserNames, shown.denoiser);
     options.lightTree = shown.lightTree;
     options.gaussianShading = valueOf<Render::GaussianShading>(gaussianShadingNames, shown.gaussianShading);
@@ -107,11 +113,32 @@ Render::RenderOptions RenderSettingsController::readOptions() const {
     options.filterGlossy = std::max<float>(shown.filterGlossy, 0.0f);
     options.exposure = std::max<float>(shown.filmExposure, 0.0f);
     options.filterWidth = std::clamp<float>(shown.pixelFilter, 0.01f, 10.0f);
+    options.motionBlur = readMotionBlur();
+    //! The app has no final render, so the samples and the adaptive sampling of a scene file pass through to the file it saves.
+    if (const std::optional<Render::RenderOptions>& stored = session.getSceneOptions()) {
+        options.samples = stored->samples;
+        options.adaptiveThreshold = stored->adaptiveThreshold;
+        options.adaptiveMinSamples = stored->adaptiveMinSamples;
+    } else {
+        options.samples = Render::RenderOptions{}.samples;
+    }
     return options;
 }
 
+Render::MotionBlur RenderSettingsController::readMotionBlur() const {
+    const RenderSettingsModel& shown = app.renderSettings;
+    return {.enabled = shown.motionBlur,
+            .shutter = std::max<float>(shown.shutter, 0.0f),
+            .position = valueOf<Render::ShutterPosition>(shutterPositionNames, shown.shutterPosition),
+            .steps = static_cast<std::uint32_t>(std::clamp(shown.motionSteps, 2, 64)),
+            .curve = session.getMotionBlur().curve};
+}
+
 Render::RendererSettings RenderSettingsController::read() const {
-    Render::RendererSettings settings = readOptions().toRendererSettings();
+    Render::RenderOptions options = readOptions();
+    //! The viewport stops after its own frame count; the samples of the options are those of a final render.
+    options.samples = static_cast<std::uint32_t>(std::max(app.renderSettings.maxFrames, 0));
+    Render::RendererSettings settings = options.toRendererSettings();
     settings.display = session.getRenderer().getSettings().display;
     if (app.renderSettings.mode == "raster")
         settings.shading = Render::Shading::Raster;
@@ -124,6 +151,9 @@ void RenderSettingsController::apply(const Render::RendererSettings& settings) {
     const bool temporal = validated.temporal && validated.denoiser != Render::Denoiser::Off;
     viewports.setMotionDivisor(temporal ? 1 : app.renderSettings.motionDivisor);
     session.getRenderer().setSettings(settings);
+    session.setSceneOptions(readOptions());
+    if (std::expected<void, Core::Error> blurred = session.setMotionBlur(readMotionBlur()); !blurred && viewports.getEvents().error)
+        viewports.getEvents().error(blurred.error().message);
     model.dirty("renderSettings");
     viewports.invalidate();
 }

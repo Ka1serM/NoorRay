@@ -15,6 +15,19 @@ import Scene.Gaussians;
 import Scene.SceneSurface;
 import Spectral.Wavelengths;
 
+//! Russian roulette on dim shadow rays: a light sample worth less than this on the film survives with the chance of its share of it and carries the
+//! inverse, so the frame traces fewer shadow rays and stays unbiased.
+static const float shadowRouletteLevel = 0.01;
+
+//! The weight of a shadow ray worth value on the film: zero when the roulette ends it, else the inverse of its chance to survive.
+float shadowRouletteWeight(float value, uint seed) {
+    if (value >= shadowRouletteLevel)
+        return 1.0;
+    const float survival = max(value, 0.0) / shadowRouletteLevel;
+    Random random = makeRandom(seed);
+    return random.next() < survival ? 1.0 / survival : 0.0;
+}
+
 //! The ray type of a material graph: camera, shadow, diffuse and glossy, from the light path of the vertex that sends the ray.
 float4 graphRayType(bool camera, bool shadow, uint lightPath) {
     return float4(camera ? 1.0 : 0.0, shadow ? 1.0 : 0.0, (lightPath & lightPathDiffuse) != 0 ? 1.0 : 0.0, (lightPath & lightPathGlossy) != 0 ? 1.0 : 0.0);
@@ -112,7 +125,7 @@ void traceShadow<E : IPathEvents>(WavefrontFrame frame, uint parity, uint index)
             return;
     }
     if (path.hasFlag(pathFlagCacheUpdate))
-        addRadianceCacheDirect(frame.cache, slot);
+        addRadianceCacheDirect(frame.cache, slot, pathWavelengths(scene, path).toFilm(frame.pool.shadowRadiance[slot]));
     E.arrive(frame, slot, path, origin, direction);
 }
 

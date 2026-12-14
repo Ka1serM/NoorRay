@@ -26,7 +26,7 @@ constexpr float orbitSpeed = 0.006f;
 constexpr float dollySpeed = 0.05f;
 constexpr float clickSlop = 3.0f;
 constexpr float maxFlyStep = 0.1f;
-//! The render targets follow a live window resize at most this often, so they are not allocated again on each frame.
+//! The render targets follow a live resize once the size holds still this long, so a drag never allocates them again on each step.
 constexpr std::chrono::milliseconds resizeSettle{150};
 //! The viewport returns to full resolution once the camera has rested this long, so a pause between scroll steps keeps the low resolution.
 constexpr std::chrono::milliseconds motionSettle{200};
@@ -247,7 +247,7 @@ bool ViewportElement::isCameraMoving() {
     return instancer.getDrag() || (heldKeys & ~FlyFast) != 0 || instancer.getCamera().isAnimating() || now - lastCameraMove < motionSettle;
 }
 
-void ViewportElement::resizeTarget() {
+bool ViewportElement::resizeTarget() {
     const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content);
     const std::uint32_t divisor = isCameraMoving() ? std::max(instancer.getMotionDivisor(), 1u) : 1u;
     const auto width = static_cast<std::uint32_t>(std::round(size.x / static_cast<float>(divisor)));
@@ -257,19 +257,24 @@ void ViewportElement::resizeTarget() {
     if (divisor > 1)
         requestDraw();
     if (width == 0 || height == 0 || (renderer.getWidth() == width && renderer.getHeight() == height))
-        return;
+        return true;
     const auto now = std::chrono::steady_clock::now();
     //! Only a change of the element size waits to settle; entering or leaving the motion resolution resizes at once.
     const bool divisorChanged = std::exchange(shownDivisor, divisor) != divisor;
-    if (!divisorChanged && renderer.getDisplay() && lastResize && now - *lastResize < resizeSettle) {
-        requestDraw();
-        return;
+    if (!divisorChanged && renderer.getDisplay()) {
+        const std::array<std::uint32_t, 2> size{width, height};
+        if (std::exchange(settlingSize, size) != size)
+            settlingSince = now;
+        if (now - settlingSince < resizeSettle) {
+            requestDraw();
+            return false;
+        }
     }
-    lastResize = now;
     if (auto resized = session.resize(width, height); !resized) {
         failed = true;
         instancer.getEvents().error(resized.error().message);
     }
+    return true;
 }
 
 void ViewportElement::OnUpdate() {
@@ -304,8 +309,8 @@ void ViewportElement::OnUpdate() {
         failed = false;
     if (failed)
         return;
-    resizeTarget();
-    if (failed)
+    //! While the size settles the GPU stays idle, so the swapchain of a live window resize does not wait for a path traced frame.
+    if (!resizeTarget() || failed)
         return;
     const bool changed = std::exchange(drawnGeneration, instancer.getGeneration()) != instancer.getGeneration();
     if (changed)
@@ -620,6 +625,8 @@ void ViewportElementInstancer::applyCamera() {
     moved.transform = camera.getTransform();
     Scene::fitClipRange(moved, scene.computeBounds());
     scene.setCamera(scene.getActiveCamera(), moved);
+    //! A view moved by hand leaves the keyed path of the camera, so its motion blur keys go until the next frame of the animation.
+    scene.setCameraMotion(scene.getActiveCamera(), {});
     invalidate();
 }
 

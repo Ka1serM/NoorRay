@@ -52,7 +52,14 @@ struct PhaseScatter : IScatterFunction {
 bool queueDirectLight<S : IScatterFunction, E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot, SceneRecord scene, PathState path,
                                                              Wavelengths wavelengths, S scatter, float3 position, TerminatorLift lift, float4 u,
                                                              bool ends = false) {
-    LightSample light = sampleLights(scene, path.lightSet(), position, path.lightReceiver(), u);
+    const LightSample light = sampleLights(scene, path.lightSet(), position, path.lightReceiver(), u);
+    return queueLightSample<S, E>(frame, parity, slot, scene, path, wavelengths, scatter, light, position, lift, u, ends);
+}
+
+//! queueDirectLight with the light sample given.
+bool queueLightSample<S : IScatterFunction, E : IPathEvents>(WavefrontFrame frame, uint parity, uint slot, SceneRecord scene, PathState path,
+                                                             Wavelengths wavelengths, S scatter, LightSample light, float3 position,
+                                                             TerminatorLift lift, float4 u, bool ends = false) {
     //! The material kernels put the emission of an evaluated light in later, at the light point that the shadow ray reaches.
     const bool evaluated = light.light < scene.counts.y && scene.lights[light.light].meta.x == lightTypeTriangle
                            && scene.lights[light.light].linking.w == lightEmissionEvaluated;
@@ -72,7 +79,7 @@ bool queueDirectLight<S : IScatterFunction, E : IPathEvents>(WavefrontFrame fram
     if (all(contribution <= 0.0) || !isFiniteValue(contribution.xyz) || isnan(contribution.w) || isinf(contribution.w))
         return false;
     if (path.hasFlag(pathFlagCacheUpdate))
-        setRadianceCacheDirect(frame.cache, wavelengths, slot, evaluated ? float4(0.0, 0.0, 0.0, 0.0) : local);
+        setRadianceCacheDirect(frame.cache, wavelengths, slot, local, contribution);
     E.queueShadow(frame, parity, slot, path, light, position, lift.apply(position, light.direction), u, value, diffuseFraction, local, contribution,
                   evaluated);
     return true;
@@ -225,20 +232,25 @@ uint bsdfLightPathEvent(uint flags) {
 }
 
 //! Ends the path or queues it for the next Extend, after Russian roulette.
-void continueOrFinish(WavefrontFrame frame, uint parity, uint slot, inout PathState path, float roulette) {
-    if (all(path.throughput <= 0.0) || !continuePath(frame, path, roulette)) {
+void continueOrFinish(WavefrontFrame frame, uint parity, uint slot, inout PathState path, float roulette, bool passesGuide = false) {
+    float survival;
+    if (all(path.throughput <= 0.0) || !continuePath(frame, path, roulette, survival)) {
         finishPath(frame.film, path);
         storePath(frame.pool, slot, path);
         pushFree(frame, slot);
         return;
     }
-    path.advanceDepth();
+    //! The update takes the roulette weight of the path too, or the light after the roulette reaches the cache scaled by the survival.
+    if (survival < 1.0 && path.hasFlag(pathFlagCacheUpdate))
+        scaleRadianceCachePending(frame.cache, slot, 1.0 / survival);
+    path.advanceDepth(passesGuide);
     storePath(frame.pool, slot, path);
     pushActive(frame, parity, slot);
 }
 
-//! Whether the ray of the path writes the guides of the denoiser: the camera ray of the first sample of a pixel when the film splits the lighting.
-bool writesPrimaryGuides(FilmRecord film, PathState path) { return film.splitsLighting != 0 && path.depth() == 0 && path.hasFlag(pathFlagPrimarySample); }
+//! Whether the ray of the path writes the guides of the denoiser: the camera ray of the first sample of a pixel, or its continuation behind smooth
+//! glass, when the film splits the lighting.
+bool writesPrimaryGuides(FilmRecord film, PathState path) { return film.splitsLighting != 0 && path.isPrimaryVertex() && path.hasFlag(pathFlagPrimarySample); }
 
 //! The fog opacity between the camera and the point at t on the ray of the first sample of a pixel, in the w of its specular guide. It starts at the
 //! camera rather than at the ray origin, so a ray behind transparent hits writes the opacity of the whole camera ray.

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,8 +21,8 @@ struct EnvironmentFile {
 struct RenderSettingsFile {
     int max_samples{3000};
     float indirect_light_clamp{10.0f};
-    int gaussian_shading_mode{};
-    int gaussian_render_sh_degree{3};
+    // RenderSettings::custom: the settings renderer extensions declare.
+    std::map<std::string, float> custom_settings;
 };
 
 struct CameraFile {

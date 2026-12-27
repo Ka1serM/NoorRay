@@ -19,6 +19,7 @@
 #include "Shared/Light.h"
 #include "Shared/Lens.h"
 #include "Shared/RenderSettings.h"
+#include "Raytracing/RendererExtensions.h"
 #include "Optics/KolbLens.h"
 #include "Mesh/Assets/Mesh.h"
 #include "Mesh/SplineMeshPass.h"
@@ -45,13 +46,12 @@ enum class MaterialShaderStage { Idle, CompilingLibraries, LinkingPipeline };
 
 // One shader-binding-table hit record of the shared TLAS, in record order: a
 // mesh instance's hit offset addresses RaytracingRayTypeCount records per
-// section of its mesh, drawn with its materials. A section drawn with a
-// Gaussian splat material is a Gaussian record, which the splat hit stages
-// serve.
+// section of its mesh, drawn with its materials.
 struct HitRecord
 {
-    enum class Kind { Section, Gaussian };
-    Kind kind{};
+    // The renderable type whose hit stages serve a section drawn with one of
+    // its materials; null for a MaterialX surface.
+    const RenderableType* renderable{};
     uint32_t rayType{};
     // A section's material: the index of its hit shaders in the list
     // onMaterialShadersChanged() received, ~0u without compiled shaders.
@@ -83,8 +83,10 @@ public:
         std::function<void(std::span<const HitRecord>)> hitRecordsChanged;
     };
 
+    // Throws when the extensions are not valid (RendererExtensions::validate()).
     RaytracerResources(noorrhi::Device& device, uint32_t width, uint32_t height,
-        bool exportColorMemory, FullOutputAovs fullOutputAovs, bool allocateAccumulationBuffer);
+        bool exportColorMemory, FullOutputAovs fullOutputAovs, bool allocateAccumulationBuffer,
+        RendererExtensions extensions = {});
     ~RaytracerResources();
     RaytracerResources(const RaytracerResources&) = delete;
     RaytracerResources& operator=(const RaytracerResources&) = delete;
@@ -112,9 +114,9 @@ public:
     // build or refit is proportional to the instance count.
     void publishScene(Scene& scene);
     // Republishes every RenderSettings-derived push value. Settings such as
-    // the Gaussian shading mode, proxy-overdraw counters, and transparent
-    // background change no GPU resource, so hosts call this on its own rather
-    // than forcing a scene re-upload just to make an edit observable.
+    // the extensions' own and the transparent background change no GPU
+    // resource, so hosts call this on its own rather than forcing a scene
+    // re-upload just to make an edit observable.
     void applyRenderSettings(const RenderSettings& settings);
     // Patches the light records `changed` names; a change in the light set
     // republishes them all.
@@ -161,6 +163,14 @@ public:
     noorrhi::TextureHandle normalTexture() const { return normalImage.storage_handle(); }
     noorrhi::TextureHandle positionTexture() const { return positionImage.storage_handle(); }
     noorrhi::TextureHandle cryptomatteTexture() const { return cryptomatteImage.storage_handle(); }
+    const RendererExtensions& extensions() const { return extensions_; }
+    // The storage view of the nth registered AOV; empty, with a zero handle,
+    // for a renderer that does not write AOVs at the output resolution.
+    noorrhi::TextureHandle extensionAovTexture(std::size_t index) const
+    {
+        return index < extensionAovImages_.size() ? extensionAovImages_[index].storage_handle()
+            : noorrhi::TextureHandle{};
+    }
     noorrhi::Device& device() const { return *gpuDevice; }
 
     std::vector<std::byte> readColor();
@@ -223,6 +233,8 @@ private:
     noorrhi::Image<std::byte> normalImage;
     noorrhi::Image<std::byte> positionImage;
     noorrhi::Image<std::byte> cryptomatteImage;
+    RendererExtensions extensions_;
+    std::vector<noorrhi::Image<std::byte>> extensionAovImages_;
     noorrhi::Buffer<noorrhi::float4> accumulationBuffer;
     noorrhi::TimestampQuery dispatchTimestamp{};
     // One device pointer per scene material, pointing at that material's own
@@ -386,6 +398,9 @@ public:
     noorrhi::TextureHandle normalTexture() const { return resources().normalTexture(); }
     noorrhi::TextureHandle positionTexture() const { return resources().positionTexture(); }
     noorrhi::TextureHandle cryptomatteTexture() const { return resources().cryptomatteTexture(); }
+    const RendererExtensions& extensions() const { return resources().extensions(); }
+    noorrhi::TextureHandle extensionAovTexture(std::size_t index) const
+    { return resources().extensionAovTexture(index); }
     noorrhi::Device& device() const { return resources().device(); }
     std::vector<std::byte> readColor() { return resources().readColor(); }
     std::vector<noorrhi::float4> readBeauty() { return resources().readBeauty(); }

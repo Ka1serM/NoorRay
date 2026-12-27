@@ -32,11 +32,8 @@
 #include "glm/gtx/norm.hpp"
 #include "glm/gtx/quaternion.hpp"
 #include "Mesh/Assets/Mesh.h"
-#include "Mesh/Assets/Gaussian.h"
-#include "Scene/Import/GaussianReader.h"
 #include "Mesh/Transform.h"
 #include "Math/CoordinateSystem.h"
-#include "Scene/GaussianCloud.h"
 #include "Scene/Import/AssetPath.h"
 #include "Scene/Import/SceneReader.h"
 #include "Scene/Import/SceneUsd.h"
@@ -1099,15 +1096,46 @@ void SceneImporter::ImportJsonScene(Scene& scene, const std::string& filepath)
     SceneReader::Read(scene, filepath);
 }
 
-bool SceneImporter::IsGaussianFile(const std::string& filepath)
+namespace {
+std::vector<ImportFormat>& importFormats()
+{
+    static std::vector<ImportFormat> formats;
+    return formats;
+}
+
+bool shares(const std::vector<std::string>& left, const std::vector<std::string>& right)
+{
+    return std::ranges::any_of(left, [&](const std::string& name) {
+        return std::ranges::find(right, name) != right.end();
+    });
+}
+}
+
+void SceneImporter::RegisterFormat(ImportFormat format)
+{
+    for (const ImportFormat& existing : importFormats())
+        if (shares(existing.sourceTypes, format.sourceTypes) || shares(existing.extensions, format.extensions))
+            throw std::invalid_argument("An import format with one of these source types or extensions is registered already");
+    importFormats().push_back(std::move(format));
+}
+
+const ImportFormat* SceneImporter::FindFormatByFile(const std::string& filepath)
 {
     const std::string path = lowerPath(filepath);
-    return path.ends_with(".ply")
-        || path.ends_with(".compressed.ply")
-        || path.ends_with(".splat")
-        || path.ends_with(".ksplat")
-        || path.ends_with(".spz")
-        || path.ends_with(".sog");
+    for (const ImportFormat& format : importFormats())
+        if (std::ranges::any_of(format.extensions, [&](const std::string& extension) {
+                return path.ends_with(extension);
+            }))
+            return &format;
+    return nullptr;
+}
+
+const ImportFormat* SceneImporter::FindFormatBySourceType(const std::string& sourceType)
+{
+    for (const ImportFormat& format : importFormats())
+        if (std::ranges::find(format.sourceTypes, sourceType) != format.sourceTypes.end())
+            return &format;
+    return nullptr;
 }
 
 bool SceneImporter::IsSceneFile(const std::string& filepath)
@@ -1125,8 +1153,8 @@ void SceneImporter::ImportFile(Scene& scene, const std::string& filepath)
         ImportPbrtScene(scene, filepath);
     } else if (path.ends_with(".obj")) {
         ImportObjScene(scene, filepath);
-    } else if (IsGaussianFile(filepath)) {
-        ImportGaussianScene(scene, filepath);
+    } else if (const ImportFormat* format = FindFormatByFile(filepath)) {
+        format->importFile(scene, filepath);
     } else if (path.ends_with(".png") || path.ends_with(".jpg") || path.ends_with(".jpeg") ||
                path.ends_with(".bmp") || path.ends_with(".tga") || path.ends_with(".psd") ||
                path.ends_with(".gif") || path.ends_with(".hdr") || path.ends_with(".exr") ||
@@ -1138,16 +1166,4 @@ void SceneImporter::ImportFile(Scene& scene, const std::string& filepath)
     } else {
         throw std::runtime_error("Unsupported import file type: " + filepath);
     }
-}
-
-void SceneImporter::ImportGaussianScene(Scene& scene, const std::string& filepath)
-{
-    const std::filesystem::path filePath = resolveAssetPath(filepath);
-    if (!std::filesystem::exists(filePath))
-        throw std::runtime_error("File not found: " + filepath);
-
-    const std::string name = nameFromPath(filePath.filename().string());
-    auto cloud = std::make_unique<GaussianCloud>(scene, name, GaussianReader::read(filePath.string()));
-    cloud->setSource("gaussian", filePath.string());
-    scene.add(std::move(cloud));
 }

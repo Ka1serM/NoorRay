@@ -257,7 +257,8 @@ noorrhi::InstanceRecord instanceRecord(const glm::mat4& objectToWorld, const uin
 
 RaytracerResources::RaytracerResources(noorrhi::Device& device,
     const uint32_t width, const uint32_t height, const bool exportColorMemory,
-    const FullOutputAovs fullOutputAovs, const bool allocateAccumulationBuffer)
+    const FullOutputAovs fullOutputAovs, const bool allocateAccumulationBuffer,
+    RendererExtensions extensions)
     : renderWidth(std::max(width, 1u))
     , renderHeight(std::max(height, 1u))
     , imageWidth_(roundUpToStep(renderWidth))
@@ -268,7 +269,9 @@ RaytracerResources::RaytracerResources(noorrhi::Device& device,
     , exportColorMemory(exportColorMemory)
     , allocateAccumulationBuffer(allocateAccumulationBuffer)
     , fullOutputAovs_(fullOutputAovs)
+    , extensions_(std::move(extensions))
 {
+    extensions_.validate();
     dispatchTimestamp = gpuDevice->timestamp();
     NR_LOG_INFO("graphics API raytracer: using " << gpuDevice->info().name
         << " (rayQuery=" << gpuDevice->features().ray_query << ", rayTracing="
@@ -321,6 +324,10 @@ void RaytracerResources::createImages()
             noorrhi::ImageFormat::Rgba32Float);
         positionImage = gpuDevice->image<std::byte>(imageWidth_, imageHeight_, storage,
             noorrhi::ImageFormat::Rgba32Float);
+        extensionAovImages_.clear();
+        for (std::size_t aov = 0; aov < extensions_.aovs.size(); ++aov)
+            extensionAovImages_.push_back(gpuDevice->image<std::byte>(imageWidth_, imageHeight_,
+                storage, noorrhi::ImageFormat::Rgba32Float));
     }
     // Per-pixel buffers are indexed with the logical width as the stride, so
     // any logical size up to the image allocation fits inside them.
@@ -346,6 +353,12 @@ void RaytracerResources::updateRoot()
     data.normalImage = normalImage.storage_handle().value;
     data.positionImage = positionImage.storage_handle().value;
     data.cryptomatteImage = cryptomatteImage.storage_handle().value;
+    data.extensionAovMask = 0;
+    for (std::size_t aov = 0; aov < extensionAovImages_.size(); ++aov) {
+        const uint32_t slot = extensions_.aovs[aov]->slot;
+        data.extensionAovMask |= 1u << slot;
+        data.extensionAovImages[slot] = extensionAovImages_[aov].storage_handle().value;
+    }
     data.lens = lens.ptr().address;
     data.scene = sceneBuffers();
     data.materials = address(materials);
@@ -489,19 +502,20 @@ void RaytracerResources::publishScene(Scene& scene)
 
 void RaytracerResources::applyRenderSettings(const RenderSettings& settings)
 {
-    // The SH coefficients splats are shaded with, and above them the flag
-    // for the direct-colour shading mode.
-    data.gaussianShCoefficientCount = sphericalHarmonicsCoefficientCount(
-            settings.gaussianRenderSphericalHarmonics)
-        | (settings.gaussianShadingMode == GaussianShadingMode::DirectColor
-            ? 0x80000000u : 0u);
+    for (const RenderableType* type : extensions_.renderables)
+        for (const RenderSetting& setting : type->settings) {
+            const auto value = settings.custom.find(setting.name);
+            data.extensionSettings[setting.slot] = value == settings.custom.end()
+                ? setting.defaultValue : std::clamp(value->second, setting.min, setting.max);
+        }
+    const int viewedAov = static_cast<int>(settings.bufferVisualization)
+        - static_cast<int>(BufferVisualization::CustomAov);
+    data.primaryRaysOnly = viewedAov >= 0 && viewedAov < static_cast<int>(extensions_.aovs.size())
+        && extensions_.aovs[viewedAov]->primaryRaysOnly ? 1u : 0u;
     data.maxBounces = static_cast<std::uint32_t>(std::max(
         settings.maxBounces, 0));
     data.indirectLightClamp = settings.indirectLightClamp;
     data.transparentBackground = settings.transparentBackground ? 1u : 0u;
-    data.gaussianOverdrawEnabled = rendersProxyOverdraw(settings) ? 1u : 0u;
-    data.gaussianOverdrawMax = static_cast<std::uint32_t>(std::max(
-        settings.gaussianProxyOverdrawMax, 1));
     if (callbacks_.renderSettingsApplied)
         callbacks_.renderSettingsApplied(settings);
 }
@@ -832,11 +846,11 @@ bool RaytracerResources::updateBindingOpacity(const Scene& scene, const uint32_t
         opacity.push_back(!material.shaderProgram.transparent && !needsFacingTest
             && (sectionCastsShadow(scene, binding, section) || !castsShadow));
     }
-    // Gaussian splat proxies take their own mask, which only the renderers
-    // that draw splats trace against.
-    const bool splat = !sections.empty()
-        && materials[binding.materials[sections.front().slot]].kind == MaterialKind::GaussianSplat;
-    const auto mask = static_cast<uint8_t>(splat ? nr::graphics::RaytracingMaskGaussian
+    // Instances of a renderable type take the type's own mask, which only the
+    // renderers that draw the type trace against.
+    const RenderableType* renderable = sections.empty() ? nullptr
+        : materials[binding.materials[sections.front().slot]].renderable;
+    const auto mask = static_cast<uint8_t>(renderable ? renderable->rayMask
         : castsShadow ? nr::graphics::RaytracingMaskMesh
         : nr::graphics::RaytracingMaskMesh & ~nr::graphics::RaytracingMaskShadow);
     const bool facingChanged = binding.doubleSided != doubleSided;
@@ -877,13 +891,11 @@ void RaytracerResources::writeBindingHitRecords(const Scene& scene, const uint32
         const auto found = program.shader
             ? materialShaderIndices_.find(program.shader.get()) : materialShaderIndices_.end();
         const uint32_t shaders = found == materialShaderIndices_.end() ? ~0u : found->second;
-        const HitRecord::Kind kind = material.kind == MaterialKind::GaussianSplat
-            ? HitRecord::Kind::Gaussian : HitRecord::Kind::Section;
         const bool shadowFiltered = castsShadow && !sectionCastsShadow(scene, binding, section);
         for (uint32_t rayType = 0; rayType < nr::graphics::RaytracingRayTypeCount; ++rayType, ++record) {
             const bool needsFacingTest = binding.doubleSided
                 && (material.getData().flags & nr::graphics::MaterialFlagOneSided) != 0;
-            const HitRecord value{kind, rayType, shaders, program.transparent,
+            const HitRecord value{material.renderable, rayType, shaders, program.transparent,
                 needsFacingTest, shadowFiltered};
             if (hitRecords_[record] == value)
                 continue;
@@ -986,7 +998,7 @@ void RaytracerResources::publishInstances(const Scene& scene, std::vector<uint32
         if (!instance.isVisible())
             mask &= (rayTracing.shadowWhileHidden ? nr::graphics::RaytracingMaskShadow : 0)
                 | (rayTracing.indirectWhileHidden ? nr::graphics::RaytracingMaskIndirect : 0);
-        if (mask != nr::graphics::RaytracingMaskGaussian) {
+        if ((mask & nr::graphics::RaytracingMaskMesh) != 0) {
             if (!rayTracing.camera)
                 mask &= ~nr::graphics::RaytracingMaskCamera;
             if (!rayTracing.shadow)

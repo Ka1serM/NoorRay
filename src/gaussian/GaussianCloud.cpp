@@ -1,4 +1,5 @@
-#include "Scene/GaussianCloud.h"
+#include "gaussian/GaussianCloud.h"
+#include "gaussian/GaussianRenderables.h"
 
 #include <algorithm>
 #include <bit>
@@ -157,7 +158,7 @@ void GaussianCloud::onAdded()
     if (proxy)
         return;
     Material splatMaterial;
-    splatMaterial.kind = MaterialKind::GaussianSplat;
+    splatMaterial.renderable = &nr::gaussian::splatRenderable();
     splatMaterial.compiled = true;
     // Acceptance happens in any-hit, so the proxies are never opaque.
     splatMaterial.shaderProgram.transparent = true;

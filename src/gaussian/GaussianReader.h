@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "Mesh/Assets/Gaussian.h"
+#include "gaussian/Gaussian.h"
 
 // Reads a Gaussian splat file (.ply, .compressed.ply, .splat, .ksplat, .spz,
 // .sog) into splats in NoorRay's coordinate space.

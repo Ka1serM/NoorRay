@@ -42,7 +42,8 @@ constexpr noorrhi::RayTracingInterface TraceInterface{sizeof(nr::graphics::Realt
 constexpr uint32_t DefaultMaterialGroup = 0u;
 constexpr uint32_t DefaultFilteredShadowGroup = 1u;
 // No shaders: shadow rays pass opaque materials' records without any work,
-// and Gaussian records, which realtime rays never reach, need some group.
+// and records of renderable types, which realtime rays never reach, need some
+// group.
 constexpr uint32_t EmptyGroup = 2u;
 constexpr uint32_t FirstMaterialGroup = 3u;
 enum MaterialGroup : uint32_t { TransparentSurface, OpaqueSurface, Shadow, MaterialGroupCount };
@@ -452,21 +453,21 @@ void RealtimeRaytracer::assignHitGroups()
     hitGroups.clear();
     transparentMaterials = false;
     for (const HitRecord& record : hitRecords) {
-        const bool compiled = record.kind == HitRecord::Kind::Section
+        const bool compiled = !record.renderable
             && record.materialShaders < linkedMaterialShaderCount
             && record.materialShaders < materialGroupBases.size()
             && materialGroupBases[record.materialShaders] != NoMaterialGroups;
         const uint32_t materialGroups = compiled ? materialGroupBases[record.materialShaders] : 0u;
         transparentMaterials |= compiled && record.transparent;
         if (record.rayType == nr::graphics::RealtimeRayTypeSurface)
-            hitGroups.push_back(!compiled ? (record.kind == HitRecord::Kind::Section
+            hitGroups.push_back(!compiled ? (!record.renderable
                     ? DefaultMaterialGroup : EmptyGroup)
                 : materialGroups + ((record.transparent || record.needsFacingTest)
                     ? TransparentSurface : OpaqueSurface));
         else
             hitGroups.push_back(compiled && (record.transparent || record.shadowFiltered
                     || record.needsFacingTest) ? materialGroups + Shadow
-                : !compiled && record.kind == HitRecord::Kind::Section
+                : !compiled && !record.renderable
                     && (record.shadowFiltered || record.needsFacingTest)
                     ? DefaultFilteredShadowGroup : EmptyGroup);
     }

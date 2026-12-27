@@ -1,6 +1,7 @@
 #include "renderPass.h"
 
 #include "renderBuffer.h"
+#include "renderDelegate.h"
 #include "renderParam.h"
 
 #include "Raytracing/Raytracer.h"
@@ -373,19 +374,15 @@ void HdNoorRayRenderPass::_Render(const HdRenderPassStateSharedPtr& state)
     settings.maxBounces = std::max(1, delegate->GetRenderSetting<int>(TfToken("maxBounces"), 3));
     settings.indirectLightClamp = std::max(0.0f, delegate->GetRenderSetting<float>(TfToken("indirectLightClamp"), 10.0f));
     settings.transparentBackground = delegate->GetRenderSetting<int>(TfToken("transparentBackground"), 0) != 0;
-    settings.gaussianCutoffSigma = std::max(0.1f, delegate->GetRenderSetting<float>(TfToken("gaussianCutoffSigma"), 3.0f));
-    settings.gaussianProxyType = static_cast<GaussianProxyType>(std::clamp(
-        delegate->GetRenderSetting<int>(TfToken("gaussianProxyType"), 3), 0, 3));
-    settings.gaussianShadingMode = static_cast<GaussianShadingMode>(std::clamp(
-        delegate->GetRenderSetting<int>(TfToken("gaussianShadingMode"), 1), 0, 1));
-    settings.gaussianRenderSphericalHarmonics = static_cast<SphericalHarmonicsOrder>(std::clamp(
-        delegate->GetRenderSetting<int>(TfToken("gaussianRenderSphericalHarmonics"), 3), 0, 3));
-    settings.gaussianProxyOverdrawVisualization = delegate->GetRenderSetting<int>(
-        TfToken("gaussianProxyOverdrawVisualization"), 0) != 0;
-    settings.gaussianProxyOverdrawMax = std::max(1, delegate->GetRenderSetting<int>(
-        TfToken("gaussianProxyOverdrawMax"), 1024));
+    const RendererExtensions& extensions =
+        static_cast<HdNoorRayRenderDelegate*>(delegate)->GetRendererExtensions();
+    for (const RenderableType* type : extensions.renderables)
+        for (const RenderSetting& setting : type->settings)
+            settings.custom[setting.name] = delegate->GetRenderSetting<float>(
+                TfToken(setting.name), setting.defaultValue);
     settings.bufferVisualization = static_cast<BufferVisualization>(std::clamp(
-        delegate->GetRenderSetting<int>(TfToken("bufferVisualization"), 0), 0, 5));
+        delegate->GetRenderSetting<int>(TfToken("bufferVisualization"), 0), 0,
+        static_cast<int>(BufferVisualization::CustomAov) + static_cast<int>(extensions.aovs.size()) - 1));
 
     if (reset)
         session.rebuildNativeScene();

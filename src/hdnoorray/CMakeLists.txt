@@ -181,6 +181,7 @@ target_link_libraries(hdnoorray PRIVATE
         libnoorray
         NoorRayIO
         NoorRayImport
+        NoorRayGaussian
         NoorRayHydraUsd
         OpenGL::GL)
 target_include_directories(hdnoorray PRIVATE

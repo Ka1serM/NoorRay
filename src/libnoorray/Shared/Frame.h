@@ -11,6 +11,11 @@
 namespace nr::graphics {
 #endif
 
+// Room for the settings (RenderSetting) and the AOVs (AovType) that renderer
+// extensions register.
+static const uint ExtensionSettingCount = 16u;
+static const uint ExtensionAovCount = 8u;
+
 struct Frame
 {
     Scene scene;
@@ -43,6 +48,11 @@ struct Frame
     uint normalImage;
     uint positionImage;
     uint cryptomatteImage;
+    // Bindless texture slots of the registered AOVs, by the slot each
+    // declares, and a bit for each slot in use. The ray generation stage
+    // clears them and hit stages write them at DispatchRaysIndex().
+    uint extensionAovMask;
+    uint extensionAovImages[ExtensionAovCount];
     uint materialSampler;
     // Added to the mip level of material textures sampled by ray differentials.
     float textureLodBias;
@@ -58,12 +68,14 @@ struct Frame
     uint sampleIndex;
     float shutterOpen;
     float shutterClose;
-    uint gaussianShCoefficientCount;
+    // The values of the registered settings, at the slots they declare.
+    float extensionSettings[ExtensionSettingCount];
     uint maxBounces;
     float indirectLightClamp;
     uint transparentBackground;
-    uint gaussianOverdrawEnabled;
-    uint gaussianOverdrawMax;
+    // The viewed AOV needs a measurement, not a beauty sample: one ray
+    // through the pixel and lens centres, with no bounces.
+    uint primaryRaysOnly;
     Camera camera;
 };
 

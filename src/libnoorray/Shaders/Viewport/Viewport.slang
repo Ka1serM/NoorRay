@@ -473,6 +473,11 @@ void main(uint3 threadId : SV_DispatchThreadID, uint3 groupId : SV_GroupID,
     {
         color = float3(0.0);
         alpha = 1.0;
+        if (pushConstants.bufferVisualization >= 5) // A renderer extension's AOV
+        {
+            RWTexture2D<float4> customImage = ResourceDescriptorHeap[pushConstants.customImage];
+            color = saturate(customImage[pixel].rgb / pushConstants.customRange);
+        }
         break;
     }
     }

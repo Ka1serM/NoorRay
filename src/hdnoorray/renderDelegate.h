@@ -2,6 +2,8 @@
 
 #include "api.h"
 
+#include "Raytracing/RendererExtensions.h"
+
 #include <pxr/imaging/hd/renderDelegate.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -19,6 +21,8 @@ public:
     const TfTokenVector& GetSupportedSprimTypes() const override;
     const TfTokenVector& GetSupportedBprimTypes() const override;
     HdRenderParam* GetRenderParam() const override;
+    // The settings and AOV views the delegate offers on top of its own.
+    const RendererExtensions& GetRendererExtensions() const { return extensions_; }
     HdResourceRegistrySharedPtr GetResourceRegistry() const override;
 
     HdRenderPassSharedPtr CreateRenderPass(
@@ -60,6 +64,7 @@ public:
     TfTokenVector GetMaterialRenderContexts() const override;
 
 private:
+    RendererExtensions extensions_;
     std::unique_ptr<HdNoorRayRenderParam> renderParam_;
     HdResourceRegistrySharedPtr resourceRegistry_;
 };

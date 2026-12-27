@@ -10,8 +10,8 @@ import noorrhi;
 #include "RayOrigin.slang"
 
 // Raygen owns only camera-ray construction, traversal, and output writes.
-// Surface decoding, Gaussian acceptance, and Gaussian shading
-// live in hit stages so the dispatch shader stays small and predictable.
+// Surface decoding and the shading of renderable types live in hit stages so
+// the dispatch shader stays small and predictable.
 [shader("raygeneration")]
 void main()
 {
@@ -28,18 +28,26 @@ void main()
     float4* accumulation = frame.accumulation;
     ByteBuffer spectralTables = byteBuffer(frame.spectralTables);
 
+    for (uint slot = 0u; slot < ExtensionAovCount; ++slot)
+    {
+        if ((frame.extensionAovMask >> slot & 1u) == 0u)
+            continue;
+        RWTexture2D<float4> extensionAov = ResourceDescriptorHeap[frame.extensionAovImages[slot]];
+        extensionAov[dispatchId.xy] = float4(0.0);
+    }
+
     const uint pixel = dispatchId.y * frame.width + dispatchId.x;
-    // Proxy overdraw is a diagnostic, not a beauty sample. Fix its primary
-    // ray at the pixel and lens centres so the displayed counter is stable
-    // across accumulation frames and independent of path-sampling noise.
-    const bool proxyOverdraw = frame.gaussianOverdrawEnabled != 0u;
+    // A viewed AOV that is a measurement, not a beauty sample, fixes the
+    // primary ray at the pixel and lens centres so the displayed value is
+    // stable across accumulation frames and independent of path-sampling noise.
+    const bool primaryRaysOnly = frame.primaryRaysOnly != 0u;
     PathSampler primarySampler;
     primarySampler.sampleIndex = frame.sampleIndex;
     primarySampler.scramble = hashCombine32(frame.frameIndex, pixel);
     Rng pathRng;
     pathRng.state = pcgHash(primarySampler.scramble
         ^ (frame.sampleIndex * 0x9E3779B9u));
-    const float2 pixelSample = proxyOverdraw || frame.sampleIndex == 0u
+    const float2 pixelSample = primaryRaysOnly || frame.sampleIndex == 0u
         ? float2(0.5) : primarySampler.next2D(0u);
     const float2 uv = (float2(dispatchId.xy) + pixelSample)
         / float2(frame.width, frame.height);
@@ -47,7 +55,7 @@ void main()
     SampledWavelengths wavelengths = sampleWavelengthsVisible(
         wavelengthSample);
     const CameraRay cameraRay = generateCameraRay(frame, uv,
-        proxyOverdraw ? float2(0.5) : primarySampler.next2D(3u),
+        primaryRaysOnly ? float2(0.5) : primarySampler.next2D(3u),
         wavelengths.lambda.x);
     // The sequential lens refracted the ray at the hero wavelength only.
     if (cameraRay.lensTraced)
@@ -70,9 +78,9 @@ void main()
     bool recordedFirstHit = false;
     float lastBsdfPdf = 0.0;
 
-    // No indirect rays belong in a screen-space proxy-overdraw measurement.
+    // No indirect rays belong in a screen-space measurement.
     const uint bounceCount = cameraRayValid
-        ? (proxyOverdraw ? 1u : max(frame.maxBounces, 1u)) : 0u;
+        ? (primaryRaysOnly ? 1u : max(frame.maxBounces, 1u)) : 0u;
     [loop]
     for (uint depth = 0u; depth < bounceCount; ++depth)
     {
@@ -83,7 +91,7 @@ void main()
         ray.TMax = 1.0e30;
 
         RayPayload payload = {};
-        payload.splatInstance = 0xFFFFFFFFu;
+        payload.scatterInstance = 0xFFFFFFFFu;
         payload.seed = pathRng.state;
         payload.wavelengthSample = wavelengthSample;
         payload.depth = depth;
@@ -212,8 +220,8 @@ void main()
             shadowPayload.hit = payload.shadowValid == 2u ? 0u : 1u;
             shadowPayload.instance = payload.shadowInstance;
             shadowPayload.primitive = payload.shadowPrimitive;
-            shadowPayload.splatInstance = payload.hit == 3u
-                ? payload.splatInstance : 0xFFFFFFFFu;
+            shadowPayload.scatterInstance = payload.hit == 3u
+                ? payload.scatterInstance : 0xFFFFFFFFu;
             shadowPayload.seed = pathRng.state;
             shadowPayload.wavelengthSample = wavelengthSample;
             shadowPayload.depth = depth;

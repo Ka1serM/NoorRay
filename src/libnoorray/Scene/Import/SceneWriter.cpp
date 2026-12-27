@@ -21,7 +21,7 @@
 #include "Camera/FisheyeCamera.h"
 #include "Camera/ThinLensCamera.h"
 #include "Mesh/Assets/Mesh.h"
-#include "Scene/GaussianCloud.h"
+#include "Scene/Import/SceneImporter.h"
 #include "Scene/LightInstance.h"
 #include "Lights/DirectionalLightInstance.h"
 #include "Lights/PointLightInstance.h"
@@ -77,8 +77,7 @@ nr::sceneio::RenderSettingsFile makeRenderSettingsFile(const RenderSettings& set
     return {
         .max_samples = settings.maxSamples,
         .indirect_light_clamp = settings.indirectLightClamp,
-        .gaussian_shading_mode = static_cast<int>(settings.gaussianShadingMode),
-        .gaussian_render_sh_degree = static_cast<int>(settings.gaussianRenderSphericalHarmonics),
+        .custom_settings = settings.custom,
     };
 }
 
@@ -135,9 +134,6 @@ std::optional<nr::sceneio::ObjectFile> makeObjectFile(
     if (const auto camera = std::dynamic_pointer_cast<CameraInstance>(object)) {
         file.type = "camera";
         file.camera = makeCameraFile(*camera, camera.get() == activeCamera);
-    } else if (std::dynamic_pointer_cast<GaussianCloud>(object)) {
-        if (file.type.empty())
-            file.type = "gaussian";
     } else if (const auto mesh = std::dynamic_pointer_cast<MeshInstance>(object)) {
         if (file.type.empty()) {
             file.type = primitiveTypeForMesh(mesh->getMesh());
@@ -417,9 +413,9 @@ void writePbrtObject(std::ostream& out, const Scene& scene,
     if (!object) return;
     if (const auto mesh = std::dynamic_pointer_cast<MeshInstance>(object))
         writePbrtMesh(out, scene, *mesh, outputPath);
-    else if (std::dynamic_pointer_cast<GaussianCloud>(object)) {
-        // Its children are its splats.
-        out << "# NoorRay: Gaussian splat objects are not representable in PBRT and were skipped: "
+    else if (SceneImporter::FindFormatBySourceType(object->getSourceType())) {
+        // Its children are what the format generated.
+        out << "# NoorRay: Objects of imported formats are not representable in PBRT and were skipped: "
             << pbrtQuote(object->getName()) << "\n";
         return;
     }

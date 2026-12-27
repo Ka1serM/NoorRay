@@ -34,7 +34,9 @@ set(NR_APP_DIR "${PROJECT_SOURCE_DIR}/src/app")
 # NoorRay::Core renders scenes a host builds in memory. The other libraries
 # are optional: a host that does not link one can turn it off, and then none
 # of its dependencies are configured or fetched.
-option(NR_BUILD_IMPORT "Build NoorRay::Import (scene files, glTF, OBJ, PBRT, Gaussian splats)"
+option(NR_BUILD_IMPORT "Build NoorRay::Import (scene files, glTF, OBJ, PBRT)"
+    ${PROJECT_IS_TOP_LEVEL})
+option(NR_BUILD_GAUSSIAN "Build NoorRay::Gaussian (Gaussian splats: renderable type, AOV and importer)"
     ${PROJECT_IS_TOP_LEVEL})
 option(NR_BUILD_SPECTRAL "Build NoorRay::Spectral (spectral reference path tracer)"
     ${PROJECT_IS_TOP_LEVEL})
@@ -128,7 +130,10 @@ add_subdirectory(external/tbb)
 # GaussForge (gaussian splat readers)
 # ---------------------------------------------------------------------------
 include(FetchContent)
-if(NR_BUILD_IMPORT)
+if(NR_BUILD_GAUSSIAN)
+    if(NOT NR_BUILD_IMPORT)
+        message(FATAL_ERROR "NR_BUILD_GAUSSIAN needs NR_BUILD_IMPORT")
+    endif()
     include(external/GaussForge/cmakes/zlib.cmake)
     if(TARGET zlibstatic)
         set_target_properties(zlibstatic PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -377,7 +382,7 @@ if(NR_BUILD_IMPORT)
     set_target_properties(NoorRayImport PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(NoorRayImport
         PUBLIC libnoorray NoorRayIO
-        PRIVATE tinygltf tinyobjloader tinyply gauss_forge_readers glaze TBB::tbb MaterialXFormat)
+        PRIVATE tinygltf tinyobjloader tinyply glaze TBB::tbb MaterialXFormat)
     if(NR_ENABLE_USD)
         target_link_libraries(NoorRayImport PUBLIC NoorRayUsd)
     endif()
@@ -556,15 +561,11 @@ set(NR_SHADER_SRC "${NOORRHI_SHADER_DIR}/noorrhi.slang"
     "${NR_SHADER_DIR}/Raytracer/RaytracingHit.slang"
     "${NR_SHADER_DIR}/Raytracer/EmissionHit.slang"
     "${NR_SHADER_DIR}/Raytracer/OpacityAnyHit.slang"
-    "${NR_SHADER_DIR}/Raytracer/GaussianAnyHit.slang"
-    "${NR_SHADER_DIR}/Raytracer/GaussianHit.slang"
-    "${NR_SHADER_DIR}/Raytracer/GaussianSplat.slang"
     "${NR_SHADER_DIR}/Raytracer/SceneSurface.slang"
     "${NR_SHADER_DIR}/Raytracer/Environment.slang"
     "${NR_SHADER_DIR}/Raytracer/Sampling.slang"
     ${NR_RAYTRACER_SHADER_INCLUDES}
     ${NR_REALTIME_SHADER_INCLUDES}
-    "${NR_SHADER_DIR}/Gaussian/Gaussian.slang"
     "${NR_SHADER_DIR}/Mesh/SplineMesh.slang"
     "${NR_SHADER_DIR}/Mesh/LandscapeMesh.slang")
 set(NR_SHADER_OUT "${NR_SHADER_BUILD_DIR}/Viewport/Viewport.spv" "${NR_SHADER_BUILD_DIR}/Viewport/ViewportBillboards.spv"
@@ -761,8 +762,7 @@ add_custom_command(OUTPUT "${NR_MATERIAL_HIT_SOURCE}"
 # Spectral path tracer shaders, compiled only for NoorRay::Spectral.
 if(NR_BUILD_SPECTRAL)
     set(NR_SPECTRAL_SHADER_OUT)
-    foreach(_shader Raytracer RaytracingMiss RaytracingHit EmissionHit OpacityAnyHit
-            GaussianAnyHit GaussianHit)
+    foreach(_shader Raytracer RaytracingMiss RaytracingHit EmissionHit OpacityAnyHit)
         list(APPEND NR_SPECTRAL_SHADER_OUT "${NR_SHADER_BUILD_DIR}/Raytracer/${_shader}.spv")
     endforeach()
     set(NR_SPECTRAL_SHADER_VALIDATE_COMMANDS)
@@ -799,20 +799,63 @@ if(NR_BUILD_SPECTRAL)
             -profile spirv_1_5+spvRayTracingKHR
             ${NR_SLANG_FLAGS}
             -o "${NR_SHADER_BUILD_DIR}/Raytracer/OpacityAnyHit.spv"
-        COMMAND "${NR_SLANGC_EXECUTABLE}" "${NR_SHADER_DIR}/Raytracer/GaussianAnyHit.slang"
-            -entry main -stage anyhit -target spirv
-            -profile spirv_1_5+spvRayTracingKHR
-            ${NR_SLANG_FLAGS}
-            -o "${NR_SHADER_BUILD_DIR}/Raytracer/GaussianAnyHit.spv"
-        COMMAND "${NR_SLANGC_EXECUTABLE}" "${NR_SHADER_DIR}/Raytracer/GaussianHit.slang"
-            -entry main -stage closesthit -target spirv
-            -profile spirv_1_5+spvRayTracingKHR
-            ${NR_SLANG_FLAGS}
-            -o "${NR_SHADER_BUILD_DIR}/Raytracer/GaussianHit.spv"
         ${NR_SPECTRAL_SHADER_VALIDATE_COMMANDS}
         DEPENDS ${NR_SHADER_SRC} ${NR_SHARED_SHADER_ABI}
         COMMENT "Compiling spectral path tracer shaders" VERBATIM)
     add_custom_target(NoorRaySpectralShaders DEPENDS ${NR_SPECTRAL_SHADER_OUT})
+endif()
+
+# ---------------------------------------------------------------------------
+# NoorRay::Gaussian - Gaussian splats as a renderable type, an AOV and an
+# import format. libnoorray knows none of it: a host passes
+# nr::gaussian::rendererExtensions() to its renderer and calls
+# nr::gaussian::registerImportFormat().
+# ---------------------------------------------------------------------------
+if(NR_BUILD_GAUSSIAN)
+    set(NR_GAUSSIAN_DIR "${PROJECT_SOURCE_DIR}/src/gaussian")
+    set(NR_GAUSSIAN_SHADER_BUILD_DIR "${PROJECT_BINARY_DIR}/gaussian_shaders")
+    set(NR_GAUSSIAN_SHADER_OUT
+        "${NR_GAUSSIAN_SHADER_BUILD_DIR}/Gaussian/GaussianAnyHit.spv"
+        "${NR_GAUSSIAN_SHADER_BUILD_DIR}/Gaussian/GaussianHit.spv")
+    set(NR_GAUSSIAN_SHADER_VALIDATE_COMMANDS)
+    if(NR_SPIRV_VAL_EXECUTABLE)
+        foreach(_spv IN LISTS NR_GAUSSIAN_SHADER_OUT)
+            list(APPEND NR_GAUSSIAN_SHADER_VALIDATE_COMMANDS
+                COMMAND "${NR_SPIRV_VAL_EXECUTABLE}" ${NR_SPIRV_VAL_FLAGS} "${_spv}")
+        endforeach()
+    endif()
+    file(GLOB NR_GAUSSIAN_SHADER_SRC CONFIGURE_DEPENDS
+        "${NR_GAUSSIAN_DIR}/Shaders/*.slang" "${NR_GAUSSIAN_DIR}/GaussianAbi.h")
+    add_custom_command(OUTPUT ${NR_GAUSSIAN_SHADER_OUT}
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${NR_GAUSSIAN_SHADER_BUILD_DIR}/Gaussian"
+        COMMAND "${NR_SLANGC_EXECUTABLE}" "${NR_GAUSSIAN_DIR}/Shaders/GaussianAnyHit.slang"
+            -entry main -stage anyhit -target spirv
+            -profile spirv_1_5+spvRayTracingKHR
+            ${NR_SLANG_FLAGS} -I "${NR_SHADER_DIR}/Raytracer"
+            -o "${NR_GAUSSIAN_SHADER_BUILD_DIR}/Gaussian/GaussianAnyHit.spv"
+        COMMAND "${NR_SLANGC_EXECUTABLE}" "${NR_GAUSSIAN_DIR}/Shaders/GaussianHit.slang"
+            -entry main -stage closesthit -target spirv
+            -profile spirv_1_5+spvRayTracingKHR
+            ${NR_SLANG_FLAGS} -I "${NR_SHADER_DIR}/Raytracer"
+            -o "${NR_GAUSSIAN_SHADER_BUILD_DIR}/Gaussian/GaussianHit.spv"
+        ${NR_GAUSSIAN_SHADER_VALIDATE_COMMANDS}
+        DEPENDS ${NR_GAUSSIAN_SHADER_SRC} ${NR_SHADER_SRC} ${NR_SHARED_SHADER_ABI}
+        COMMENT "Compiling Gaussian splat shaders" VERBATIM)
+    cmrc_add_resource_library(NoorRayGaussianShaders NAMESPACE noorray_gaussian_shaders
+        WHENCE "${NR_GAUSSIAN_SHADER_BUILD_DIR}" ${NR_GAUSSIAN_SHADER_OUT})
+    set_target_properties(NoorRayGaussianShaders PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    add_library(NoorRayGaussian STATIC
+        src/gaussian/GaussianCloud.cpp
+        src/gaussian/GaussianReader.cpp
+        src/gaussian/GaussianRenderables.cpp)
+    add_library(NoorRay::Gaussian ALIAS NoorRayGaussian)
+    set_target_properties(NoorRayGaussian PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    # Its headers are included as "gaussian/...".
+    target_include_directories(NoorRayGaussian PUBLIC "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(NoorRayGaussian
+        PUBLIC libnoorray NoorRayImport
+        PRIVATE gauss_forge_readers TBB::tbb NoorRayGaussianShaders)
 endif()
 
 # Every compiled shader, the Slang sources the material compiler builds on, and
@@ -845,6 +888,9 @@ if(NR_BUILD_APPLICATION)
     if(NOT NR_BUILD_IMPORT)
         message(FATAL_ERROR "NR_BUILD_APPLICATION needs NR_BUILD_IMPORT")
     endif()
+    if(NOT NR_BUILD_GAUSSIAN)
+        message(FATAL_ERROR "NR_BUILD_APPLICATION needs NR_BUILD_GAUSSIAN")
+    endif()
     file(GLOB_RECURSE NR_APP_FILES CONFIGURE_DEPENDS "${NR_APP_DIR}/*.cpp" "${NR_APP_DIR}/*.h")
     add_executable(NoorRay ${NR_APP_FILES})
     set_target_properties(NoorRay PROPERTIES
@@ -852,7 +898,7 @@ if(NR_BUILD_APPLICATION)
     target_include_directories(NoorRay PRIVATE
         "${NR_APP_DIR}" "${NR_CORE_DIR}" "${PROJECT_SOURCE_DIR}/external/materialx/source")
     target_link_libraries(NoorRay PRIVATE
-        libnoorray NoorRayIO NoorRayImport portable_file_dialogs glm imgui imnodeflow
+        libnoorray NoorRayIO NoorRayImport NoorRayGaussian portable_file_dialogs glm imgui imnodeflow
         Vulkan::Vulkan SDL3::SDL3-static ImViewGuizmo TBB::tbb NoorRayMaterialX)
     if(NR_ENABLE_USD)
         target_link_libraries(NoorRay PRIVATE NoorRayUsdStandalone)
@@ -875,6 +921,9 @@ option(NR_BUILD_HYDRA "Build the hdnoorray Hydra render delegate" OFF)
 if(NR_BUILD_HYDRA)
     if(NOT NR_BUILD_IMPORT)
         message(FATAL_ERROR "NR_BUILD_HYDRA needs NR_BUILD_IMPORT")
+    endif()
+    if(NOT NR_BUILD_GAUSSIAN)
+        message(FATAL_ERROR "NR_BUILD_HYDRA needs NR_BUILD_GAUSSIAN")
     endif()
     add_subdirectory(src/hdnoorray)
 endif()

@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "Mesh/Assets/Gaussian.h"
+#include "gaussian/Gaussian.h"
 #include "Scene/SceneObject.h"
 
 struct Material;

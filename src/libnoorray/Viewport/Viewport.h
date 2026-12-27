@@ -28,6 +28,13 @@ using ViewportBillboard = nr::graphics::ViewportBillboard;
 // Fixed 80 cm square; the icon fills about three quarters of its texture.
 constexpr float ViewportBillboardHalfSize = 40.0f;
 
+// An AOV a renderer extension registered (AovType) and its display range.
+struct ViewportCustomAov
+{
+    noorrhi::TextureHandle texture{};
+    float displayRange{1.0f};
+};
+
 // The AOV images the composite pass reads. These are bindless handles of
 // images the raytracer created through noorrhi::Device; nothing here is a
 // descriptor or an index.
@@ -44,6 +51,8 @@ struct ViewportInputs
     noorrhi::TextureHandle depth{};
     // The render samples' offset in render pixels, for `depth` and `crypto`.
     glm::vec2 depthJitter{};
+    // In the order of BufferVisualization::CustomAov + n.
+    std::vector<ViewportCustomAov> custom;
 
     // What every view needs.
     explicit operator bool() const noexcept

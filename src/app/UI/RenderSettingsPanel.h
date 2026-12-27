@@ -1,21 +1,21 @@
 #pragma once
 
-#include <optional>
 #include <string>
 
 #include "UI/ImGuiComponent.h"
-#include "Shared/RenderSettings.h"
+#include "Raytracing/RendererExtensions.h"
 
 class Scene;
 
 class RenderSettingsPanel : public ImGuiComponent
 {
 public:
-    RenderSettingsPanel(std::string name, Scene& scene);
+    // Offers the settings and AOV views of the extensions, which must outlive it.
+    RenderSettingsPanel(std::string name, Scene& scene, const RendererExtensions& extensions);
 
     void renderUi() override;
 
 private:
     Scene& scene;
-    std::optional<BufferVisualization> previousProxyOverdrawBuffer;
+    const RendererExtensions& extensions;
 };

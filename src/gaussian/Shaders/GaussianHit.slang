@@ -20,7 +20,7 @@ void main(inout RayPayload payload)
     ByteBuffer records = splat.records;
     const uint gaussianId = splat.id;
     payload.hit = 2u;
-    payload.splatInstance = InstanceID();
+    payload.scatterInstance = InstanceID();
     payload.cryptomatte = InstanceID();
     // Recompute for the committed instance: traversal may visit accepted
     // candidates out of distance order, so payload state from any-hit is not
@@ -50,8 +50,9 @@ void main(inout RayPayload payload)
         }
     }
 
+    const uint renderDegree = uint(frame.extensionSettings[GaussianShDegreeSetting] + 0.5);
     const uint coefficientCount = min(gaussianUint(records, gaussianId,
-        GaussianShCountOffset), frame.gaussianShCoefficientCount & 0xFFu);
+        GaussianShCountOffset), (renderDegree + 1u) * (renderDegree + 1u));
     const uint order = coefficientCount >= 16u ? 3u
         : coefficientCount >= 9u ? 2u
         : coefficientCount >= 4u ? 1u : 0u;
@@ -85,7 +86,8 @@ void main(inout RayPayload payload)
     // Direct colour reproduces 3DGS display semantics and terminates. GI
     // mirrors the renderer path: SH is isotropic spectral albedo, direct light
     // evaluates albedo/(4*pi), and continuation samples the sphere uniformly.
-    if ((frame.gaussianShCoefficientCount & 0x80000000u) != 0u)
+    if (uint(frame.extensionSettings[GaussianShadingModeSetting] + 0.5)
+        == GaussianShadingDirectColor)
         return;
 
     payload.hit = 3u;

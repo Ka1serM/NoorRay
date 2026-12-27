@@ -1,3 +1,5 @@
+import noorrhi;
+
 #include "GaussianSplat.slang"
 
 // Gaussian proxy geometry is non-opaque. Any-hit normally performs stochastic
@@ -7,7 +9,15 @@
 void main(inout RayPayload payload)
 {
     const Frame frame = *root.arguments;
-    if (InstanceID() == payload.splatInstance)
+    // Proxy overdraw: every proxy triangle a camera ray crosses, accepted or not.
+    if (frame.primaryRaysOnly != 0u && payload.depth == 0u && payload.shadowValid == 0u
+        && (frame.extensionAovMask >> GaussianOverdrawAov & 1u) != 0u)
+    {
+        RWTexture2D<float4> overdraw = ResourceDescriptorHeap[
+            frame.extensionAovImages[GaussianOverdrawAov]];
+        overdraw[DispatchRaysIndex().xy] += float4(1.0, 1.0, 1.0, 0.0);
+    }
+    if (InstanceID() == payload.scatterInstance)
     {
         IgnoreHit();
         return;
@@ -27,8 +37,6 @@ void main(inout RayPayload payload)
         return;
     }
     payload.hit = 2u;
-    payload.splatInstance = InstanceID();
-    payload.gaussianOpacity = gaussianFloat(splat.records, splat.id,
-        GaussianOpacityOffset);
+    payload.scatterInstance = InstanceID();
     payload.t = accepted.t;
 }

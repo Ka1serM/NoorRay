@@ -256,7 +256,7 @@ Mesh* Scene::add(Mesh mesh, const bool reuseExisting) {
 Material* Scene::add(Material material) {
     synchronizeBeforeMutation();
     materials.push_back(std::move(material));
-    if (materials.back().kind == MaterialKind::Surface) {
+    if (materials.back().isSurface()) {
         ++surfaceMaterialCount_;
         if (materials.back().compiled)
             ++compiledSurfaceMaterialCount_;
@@ -986,7 +986,7 @@ std::shared_ptr<SceneObject> Scene::findObjectPtr(const SceneObjectHandle handle
 const Material* Scene::firstPendingSurfaceMaterial() {
     while (pendingMaterialCursor_ < materials.size()) {
         const Material& material = materials[pendingMaterialCursor_];
-        if (material.kind == MaterialKind::Surface && !material.compiled)
+        if (material.isSurface() && !material.compiled)
             return &material;
         ++pendingMaterialCursor_;
     }
@@ -1000,7 +1000,7 @@ void Scene::setMaterialProgram(const std::size_t materialIndex,
     Material& material = materials[materialIndex];
     material.releaseGpu();
     material.shaderProgram = std::move(shaderProgram);
-    if (material.kind == MaterialKind::Surface && !material.compiled)
+    if (material.isSurface() && !material.compiled)
         ++compiledSurfaceMaterialCount_;
     material.compiled = true;
     markMaterialChanged(static_cast<uint32_t>(materialIndex));

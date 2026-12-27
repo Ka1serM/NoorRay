@@ -1,7 +1,10 @@
 #include "UI/RenderSettingsPanel.h"
 
+#include <algorithm>
 #include <cfloat>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <imgui.h>
 
@@ -10,23 +13,9 @@
 #include "UI/ImGuiManager.h"
 #include "UI/MathInput.h"
 
-namespace
-{
-BufferVisualization restoreBuffer(
-    const std::optional<BufferVisualization> previous,
-    const RenderSettings& settings)
-{
-    const BufferVisualization candidate =
-        previous.value_or(BufferVisualization::Beauty);
-    if (candidate == BufferVisualization::ProxyOverdraw
-        && !settings.gaussianProxyOverdrawVisualization)
-        return BufferVisualization::Beauty;
-    return candidate;
-}
-}
-
-RenderSettingsPanel::RenderSettingsPanel(std::string name, Scene& scene)
-    : ImGuiComponent(std::move(name)), scene(scene)
+RenderSettingsPanel::RenderSettingsPanel(std::string name, Scene& scene,
+    const RendererExtensions& extensions)
+    : ImGuiComponent(std::move(name)), scene(scene), extensions(extensions)
 {
 }
 
@@ -106,100 +95,42 @@ void RenderSettingsPanel::renderUi()
         stageCombo("Lighting Resolution", "##LightingResolution", settings.lightingResolution,
             kLightingResolutionNames);
 
-        static constexpr const char* kProxyNames[] =
-            { "Icosphere", "Octahedron", "Icosahedron", "Icosphere (Level 2)" };
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Gaussian Proxy");
-        ImGui::TableSetColumnIndex(1);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        int proxyType = static_cast<int>(settings.gaussianProxyType);
-        if (ImGui::Combo("##GaussianProxy", &proxyType, kProxyNames, IM_ARRAYSIZE(kProxyNames)))
-        {
-            settings.gaussianProxyType = static_cast<GaussianProxyType>(proxyType);
-            changed = true;
-            scene.setDirtyFlag(TLAS);
-        }
-
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Cutoff Sigma");
-        ImGui::TableSetColumnIndex(1);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (MathInput::SliderFloat("##CutoffSigma", &settings.gaussianCutoffSigma, 1.0f, 6.0f, "%.1f"))
-        {
-            changed = true;
-            scene.setDirtyFlag(TLAS);
-        }
-
-        static constexpr const char* kGaussianShadingNames[] =
-            { "Global Illumination", "Direct Color" };
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Gaussian Shading");
-        ImGui::TableSetColumnIndex(1);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        int gaussianShading = static_cast<int>(settings.gaussianShadingMode);
-        if (ImGui::Combo(
-            "##GaussianShading", &gaussianShading,
-            kGaussianShadingNames, IM_ARRAYSIZE(kGaussianShadingNames)))
-        {
-            settings.gaussianShadingMode =
-                static_cast<GaussianShadingMode>(gaussianShading);
-            changed = true;
-        }
-
-        static constexpr const char* kSphericalHarmonicsNames[] =
-            { "Degree 0", "Degree 1", "Degree 2", "Degree 3" };
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("SH Render Limit");
-        ImGui::TableSetColumnIndex(1);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        int renderOrder = static_cast<int>(settings.gaussianRenderSphericalHarmonics);
-        if (ImGui::Combo("##GaussianShRender", &renderOrder, kSphericalHarmonicsNames,
-            IM_ARRAYSIZE(kSphericalHarmonicsNames)))
-        {
-            settings.gaussianRenderSphericalHarmonics = static_cast<SphericalHarmonicsOrder>(renderOrder);
-            changed = true;
-            scene.setDirtyFlag(GaussianData);
-        }
-
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted("Proxy Overdraw");
-        ImGui::TableSetColumnIndex(1);
-        if (ImGui::Checkbox("##ProxyOverdraw",
-                &settings.gaussianProxyOverdrawVisualization))
-        {
-            if (settings.gaussianProxyOverdrawVisualization) {
-                previousProxyOverdrawBuffer =
-                    settings.bufferVisualization
-                        == BufferVisualization::ProxyOverdraw
-                    ? BufferVisualization::Beauty
-                    : settings.bufferVisualization;
-                settings.bufferVisualization =
-                    BufferVisualization::ProxyOverdraw;
-            } else {
-                if (settings.bufferVisualization
-                    == BufferVisualization::ProxyOverdraw)
-                    settings.bufferVisualization = restoreBuffer(
-                        previousProxyOverdrawBuffer, settings);
-                previousProxyOverdrawBuffer.reset();
+        for (const RenderableType* type : extensions.renderables)
+            for (const RenderSetting& setting : type->settings)
+            {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(setting.name.c_str());
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                const std::string id = "##" + setting.name;
+                const auto found = settings.custom.find(setting.name);
+                float value = found == settings.custom.end() ? setting.defaultValue : found->second;
+                bool edited = false;
+                if (setting.options.empty())
+                    edited = MathInput::SliderFloat(id.c_str(), &value, setting.min, setting.max, "%.2f");
+                else
+                {
+                    int option = static_cast<int>(value);
+                    const std::string& preview = setting.options[
+                        std::clamp(option, 0, static_cast<int>(setting.options.size()) - 1)];
+                    if (ImGui::BeginCombo(id.c_str(), preview.c_str()))
+                    {
+                        for (int i = 0; i < static_cast<int>(setting.options.size()); ++i)
+                            if (ImGui::Selectable(setting.options[i].c_str(), i == option))
+                            {
+                                value = static_cast<float>(i);
+                                edited = true;
+                            }
+                        ImGui::EndCombo();
+                    }
+                }
+                if (edited)
+                {
+                    settings.custom[setting.name] = value;
+                    changed = true;
+                }
             }
-            changed = true;
-        }
-
-        if (settings.gaussianProxyOverdrawVisualization)
-        {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted("Overdraw Range");
-            ImGui::TableSetColumnIndex(1);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= MathInput::SliderInt(
-                "##ProxyOverdrawMax", &settings.gaussianProxyOverdrawMax, 1, 1024);
-        }
 
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
@@ -207,17 +138,19 @@ void RenderSettingsPanel::renderUi()
         ImGui::TableSetColumnIndex(1);
         changed |= ImGui::Checkbox("##TransparentBg", &settings.transparentBackground);
 
-        static constexpr const char* kBufferVisNames[] = {
-            "Beauty", "Albedo", "Normal", "Cryptomatte", "Position",
-            "Proxy Overdraw"
+        std::vector<const char*> bufferViewNames = {
+            "Beauty", "Albedo", "Normal", "Cryptomatte", "Position"
         };
+        for (const AovType* aov : extensions.aovs)
+            bufferViewNames.push_back(aov->name.c_str());
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         ImGui::TextUnformatted("Buffer View");
         ImGui::TableSetColumnIndex(1);
         ImGui::SetNextItemWidth(-FLT_MIN);
         int bufVis = static_cast<int>(settings.bufferVisualization);
-        if (ImGui::Combo("##BufferVis", &bufVis, kBufferVisNames, IM_ARRAYSIZE(kBufferVisNames)))
+        if (ImGui::Combo("##BufferVis", &bufVis, bufferViewNames.data(),
+                static_cast<int>(bufferViewNames.size())))
         {
             settings.bufferVisualization = static_cast<BufferVisualization>(bufVis);
             changed = true;

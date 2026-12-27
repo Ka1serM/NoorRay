@@ -137,9 +137,8 @@ void addObject(Scene& scene, const nr::sceneio::ObjectFile& object)
         SceneImporter::ImportGltfScene(scene, object.path);
         if (SceneObject* root = scene.getActiveObject())
             root->setLocalTransform(transform);
-    } else if (object.type == "ply" || object.type == "splat" || object.type == "ksplat"
-        || object.type == "spz" || object.type == "sog") {
-        SceneImporter::ImportGaussianScene(scene, object.path);
+    } else if (const ImportFormat* format = SceneImporter::FindFormatBySourceType(object.type)) {
+        format->importFile(scene, object.path);
         if (SceneObject* root = scene.getActiveObject())
             root->setLocalTransform(transform);
     } else if (object.type == "obj") {
@@ -270,12 +269,7 @@ void SceneReader::Read(Scene& scene, const std::string& filepath)
         scene.getRenderSettings().maxSamples = file.render_settings->max_samples;
         scene.getRenderSettings().indirectLightClamp = std::max(
             file.render_settings->indirect_light_clamp, 0.0f);
-        scene.getRenderSettings().gaussianShadingMode =
-            file.render_settings->gaussian_shading_mode == static_cast<int>(GaussianShadingMode::DirectColor)
-                ? GaussianShadingMode::DirectColor
-                : GaussianShadingMode::GlobalIllumination;
-        scene.getRenderSettings().gaussianRenderSphericalHarmonics =
-            clampSphericalHarmonicsOrder(file.render_settings->gaussian_render_sh_degree);
+        scene.getRenderSettings().custom = file.render_settings->custom_settings;
     }
 
     const size_t activeCameraCount = std::ranges::count_if(file.objects,

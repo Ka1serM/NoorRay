@@ -384,8 +384,15 @@ void Viewport::dispatch(
     // invalid-view case, which draws black.
     const noorrhi::TextureHandle viewed[] = {inputs.color, inputs.albedo, inputs.normal,
         inputs.crypto, inputs.position};
+    const int customIndex = bufferVisualization - static_cast<int>(BufferVisualization::CustomAov);
+    const ViewportCustomAov custom = customIndex >= 0
+        && customIndex < static_cast<int>(inputs.custom.size())
+        ? inputs.custom[customIndex] : ViewportCustomAov{};
     const bool unavailable = bufferVisualization >= 0
-        && bufferVisualization < static_cast<int>(std::size(viewed)) && !viewed[bufferVisualization];
+        && (bufferVisualization < static_cast<int>(std::size(viewed))
+            ? !viewed[bufferVisualization]
+            : bufferVisualization >= static_cast<int>(BufferVisualization::CustomAov)
+                && !custom.texture);
     const int shownVisualization = unavailable ? -1 : bufferVisualization;
 
     // The distance field is screen-space, so it restarts when the camera or
@@ -411,7 +418,8 @@ void Viewport::dispatch(
         selectionSdfImage.storage_handle().value,
         outlineSampleCount_,
         static_cast<float>(traceWidth_), static_cast<float>(traceHeight_),
-        inputs.depthJitter.x, inputs.depthJitter.y};
+        inputs.depthJitter.x, inputs.depthJitter.y,
+        custom.texture.value, custom.displayRange};
     if (selectedCryptomatteId != ~0u)
         ++outlineSampleCount_;
     // One texel past the logical edge carries a copy of the edge; see the shader.

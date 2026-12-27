@@ -22,10 +22,9 @@ struct RayPayload
     float2 barycentrics;
     float t;
     uint seed;
-    // The Gaussian splat instance the path last scattered from, which its
-    // next rays must not hit again.
-    uint splatInstance;
-    float gaussianOpacity;
+    // The instance a renderable without a surface (hit kind 3) last scattered
+    // the path from, which its next rays must not hit again.
+    uint scatterInstance;
     float3 radiance;
     float3 albedo;
     float3 normal;
@@ -97,10 +96,9 @@ static const uint RealtimeMissShadow = 1u;
 // TLAS instance visibility masks. A mesh instance carries the ray kinds that
 // find it (MeshInstance::RayVisibility), as Unreal's path tracer masks
 // primitives: camera rays, shadow rays and the rays of later bounces. The
-// spectral renderer traces meshes of any visibility, and Gaussian splats;
-// the realtime renderer traces meshes only.
+// bits outside RaytracingMaskMesh belong to renderable types (RenderableType);
+// the spectral renderer traces all of them, the realtime renderer meshes only.
 static const uint RaytracingMaskCamera = 0x01u;
-static const uint RaytracingMaskGaussian = 0x02u;
 static const uint RaytracingMaskShadow = 0x04u;
 static const uint RaytracingMaskIndirect = 0x08u;
 static const uint RaytracingMaskMesh = RaytracingMaskCamera | RaytracingMaskShadow | RaytracingMaskIndirect;

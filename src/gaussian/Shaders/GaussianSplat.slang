@@ -2,7 +2,8 @@
 
 #include "ByteBuffer.slang"
 #include "RaytracingAbi.slang"
-#include "../Gaussian/Gaussian.slang"
+#include "Gaussian.slang"
+#include "../GaussianAbi.h"
 
 // The splat a hit on a Gaussian proxy instance belongs to: the parameters of
 // its cloud's splat material and its entry in them.

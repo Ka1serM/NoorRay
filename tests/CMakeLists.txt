@@ -140,6 +140,11 @@ if(NR_ENABLE_USD)
     target_link_libraries(scene_usd_test PRIVATE NoorRayImport NoorRayMaterialX NoorRayUsdStandalone)
 endif()
 
+if(NR_BUILD_GAUSSIAN)
+    add_noorray_test(renderer_extensions_test unit/scene/RendererExtensionsTest.cpp scene)
+    target_link_libraries(renderer_extensions_test PRIVATE NoorRayGaussian)
+endif()
+
 add_noorray_test(scene_pbrt_test unit/scene/ScenePbrtTest.cpp scene)
 target_link_libraries(scene_pbrt_test PRIVATE NoorRayImport)
 

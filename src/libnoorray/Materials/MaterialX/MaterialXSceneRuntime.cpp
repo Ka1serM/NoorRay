@@ -392,9 +392,10 @@ bool MaterialXSceneRuntime::processPending(Scene& scene, const std::string& scen
     // Every texture of the scene is indexed, so only when a material needs it.
     std::optional<SceneTextureLookup> textureLookup;
     for (const std::size_t i : candidates) {
-        // Splat materials are drawn by built-in stages and have nothing to compile.
+        // Renderable-type materials are drawn by their type's stages and have
+        // nothing to compile.
         if (i >= materials.size() || materials[i].compiled || readyIndices.contains(i)
-            || materials[i].kind != MaterialKind::Surface)
+            || !materials[i].isSurface())
             continue;
         {
             std::lock_guard lock(impl_->mutex);

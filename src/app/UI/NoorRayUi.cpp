@@ -22,8 +22,10 @@
 #include "Camera/CameraInstance.h"
 
 NoorRayUi::NoorRayUi(std::string scenePath,
-    const uint32_t windowWidth, const uint32_t windowHeight)
-    : window(windowWidth, windowHeight)
+    const uint32_t windowWidth, const uint32_t windowHeight,
+    RendererExtensions extensions)
+    : extensions(std::move(extensions))
+    , window(windowWidth, windowHeight)
     , device(noorrhi::DeviceConfig{.presentation = &window})
     , swapchain(device, window)
     , session(device, window.width(), window.height())
@@ -41,7 +43,7 @@ NoorRayUi::NoorRayUi(std::string scenePath,
     imGuiManager->addComponent<EnvironmentPanel>("Environment", session.scene());
     imGuiManager->addComponent<SceneGraphPanel>("Scene Graph", session.scene());
     imGuiManager->addComponent<DetailsPanel>("Details", session.scene());
-    imGuiManager->addComponent<RenderSettingsPanel>("Render Settings", session.scene());
+    imGuiManager->addComponent<RenderSettingsPanel>("Render Settings", session.scene(), this->extensions);
     imGuiManager->addComponent<LensViewerPanel>("Lens Viewer", session.scene());
     imGuiManager->addComponent<MaterialXNodeEditorPanel>(
         "MaterialX Node Editor", session.scene());

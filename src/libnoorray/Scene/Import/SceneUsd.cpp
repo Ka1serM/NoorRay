@@ -72,7 +72,6 @@
 #include "Scene/Import/SceneFile.h"
 #include "Scene/Import/SceneImporter.h"
 #include "Scene/SceneObject.h"
-#include "Scene/Objects/GaussianInstance.h"
 
 namespace pxr = PXR_NS;
 namespace mx = MaterialX;
@@ -473,11 +472,11 @@ void writeObject(const Scene& scene, const std::shared_ptr<SceneObject>& object,
         writeCamera(*camera, stage, path, camera.get() == activeCamera);
     else if (const auto light = std::dynamic_pointer_cast<LightInstance>(object))
         writeLight(*light, stage, path);
-    else if (const auto gaussian = std::dynamic_pointer_cast<GaussianInstance>(object)) {
+    else if (SceneImporter::FindFormatBySourceType(object->getSourceType())) {
         const UsdPrim prim = stage->DefinePrim(path);
-        writeTransform(pxr::UsdGeomXformable(prim), *gaussian);
-        setAttr(prim, "nr:sourceType", pxr::SdfValueTypeNames->String, "gaussian");
-        setAttr(prim, "nr:sourcePath", pxr::SdfValueTypeNames->String, gaussian->getGaussianAsset().getPath());
+        writeTransform(pxr::UsdGeomXformable(prim), *object);
+        setAttr(prim, "nr:sourceType", pxr::SdfValueTypeNames->String, object->getSourceType());
+        setAttr(prim, "nr:sourcePath", pxr::SdfValueTypeNames->String, object->getSourcePath());
     } else {
         const UsdPrim prim = stage->DefinePrim(path);
         writeTransform(pxr::UsdGeomXformable(prim), *object);
@@ -728,8 +727,9 @@ void readObject(Scene& scene, const UsdPrim& prim, const UsdStageRefPtr& stage,
     std::string sourceType, sourcePath;
     getAttr(prim, "nr:sourceType", &sourceType);
     getAttr(prim, "nr:sourcePath", &sourcePath);
-    if (sourceType == "gaussian" && !sourcePath.empty()) {
-        SceneImporter::ImportGaussianScene(scene, sourcePath);
+    if (const ImportFormat* format = SceneImporter::FindFormatBySourceType(sourceType);
+        format && !sourcePath.empty()) {
+        format->importFile(scene, sourcePath);
         if (SceneObject* root = scene.getActiveObject()) root->setLocalTransform(transform);
     }
 }

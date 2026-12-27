@@ -10,6 +10,7 @@
 
 #include "Shared/Material.h"
 #include "Materials/MaterialX/SlangMaterialCompiler.h"
+#include "Raytracing/RendererExtensions.h"
 
 // A parameter-block word that holds a scene texture's descriptor handle.
 struct MaterialTextureWord
@@ -30,11 +31,6 @@ struct MaterialShaderProgram
     bool transparent{};
 };
 
-// What draws a material: a MaterialX surface compiled to hit shaders, or the
-// renderer's built-in Gaussian splat stages, for which the parameters hold
-// the splats of one cloud (GaussianCloud).
-enum class MaterialKind { Surface, GaussianSplat };
-
 // Host-side material resource. The shader record from Shared/Material.h is
 // reached through the inherited `data` member; this object owns the published
 // buffer and the compiled realtime program that feeds it.
@@ -43,7 +39,10 @@ struct Material : noorrhi::Shared<nr::graphics::Material>
     // Asset name for inspectors, independent of the editable MaterialX file.
     std::string name;
     MaterialShaderProgram shaderProgram;
-    MaterialKind kind{MaterialKind::Surface};
+    // What draws the material: its MaterialX surface compiled to hit shaders,
+    // or, when set, the hit stages of this renderable type, for which the
+    // program's parameters are whatever the type reads.
+    const RenderableType* renderable{};
     // Set once the material runtime published its program.
     bool compiled{};
     // Index into the owning scene's materials.
@@ -54,6 +53,7 @@ struct Material : noorrhi::Shared<nr::graphics::Material>
 
     void upload(noorrhi::Device& device,
         const std::function<std::uint32_t(std::uint32_t)>& resolveTexture);
+    bool isSurface() const { return !renderable; }
     void releaseGpu() { shaderParameters = {}; release(); }
 
     noorrhi::Buffer<std::uint32_t> shaderParameters;

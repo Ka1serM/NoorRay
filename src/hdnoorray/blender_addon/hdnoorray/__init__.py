@@ -218,24 +218,6 @@ class NoorRaySettings(PropertyGroup):
         description="Render the background as transparent instead of solid color",
         default=False,
     )
-    gaussian_cutoff_sigma: FloatProperty(
-        name="Gaussian Cutoff",
-        description="Gaussian splat cutoff in standard deviations",
-        default=3.0,
-        min=0.1,
-        max=10.0,
-    )
-    gaussian_proxy_type: EnumProperty(
-        name="Gaussian Proxy",
-        description="Gaussian proxy mesh type for Vulkan ray intersection",
-        items=[
-            ("ICOSPHERE", "Icosphere", ""),
-            ("OCTAHEDRON", "Octahedron", ""),
-            ("ICOSAHEDRON", "Icosahedron", ""),
-            ("ICOSPHERE_L2", "Icosphere L2", ""),
-        ],
-        default="ICOSPHERE_L2",
-    )
     gaussian_shading_mode: EnumProperty(
         name="Gaussian Shading",
         description="Shading mode for Gaussian splats",
@@ -244,18 +226,6 @@ class NoorRaySettings(PropertyGroup):
             ("DIRECT", "Direct Color", "Direct color only"),
         ],
         default="DIRECT",
-    )
-    gaussian_proxy_overdraw: BoolProperty(
-        name="Proxy Overdraw",
-        description="Visualize Gaussian proxy overdraw count",
-        default=False,
-    )
-    gaussian_proxy_overdraw_max: IntProperty(
-        name="Proxy Overdraw Range",
-        description="Count mapped to the brightest proxy-overdraw colour",
-        default=1024,
-        min=1,
-        max=1024,
     )
     buffer_visualization: EnumProperty(
         name="Buffer View",
@@ -333,7 +303,6 @@ class NoorRayHydraRenderEngine(bpy.types.HydraRenderEngine):
         # management, which the panels below expose unmodified.
         scene = bpy.context.scene
         settings = scene.hdnoorray
-        gauss = settings.gaussian_proxy_type
         shading = settings.gaussian_shading_mode
         view_mode = settings.buffer_visualization
         result = {
@@ -341,16 +310,12 @@ class NoorRayHydraRenderEngine(bpy.types.HydraRenderEngine):
             "maxBounces": settings.max_bounces,
             "indirectLightClamp": settings.indirect_light_clamp,
             "transparentBackground": int(settings.transparent_background),
-            "gaussianCutoffSigma": settings.gaussian_cutoff_sigma,
-            "gaussianProxyType": ["ICOSPHERE", "OCTAHEDRON", "ICOSAHEDRON", "ICOSPHERE_L2"].index(gauss),
-            "gaussianShadingMode": ["GI", "DIRECT"].index(shading),
-            "gaussianProxyOverdrawVisualization": int(settings.gaussian_proxy_overdraw),
-            "gaussianProxyOverdrawMax": settings.gaussian_proxy_overdraw_max,
+            "gaussian.shadingMode": ["GI", "DIRECT"].index(shading),
             "bufferVisualization": {
                 "BEAUTY": 0,
-                "PROXY_OVERDRAW": 6,
+                "PROXY_OVERDRAW": 5,
             }[view_mode],
-            "gaussianRenderSphericalHarmonics": int(settings.gaussian_sh_degree),
+            "gaussian.shDegree": int(settings.gaussian_sh_degree),
         }
         depsgraph = self._settings_depsgraph
         if depsgraph is not None:
@@ -512,13 +477,7 @@ class NOORRAY_PT_gaussians(Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         settings = context.scene.hdnoorray
-        layout.prop(settings, "gaussian_cutoff_sigma")
-        layout.prop(settings, "gaussian_proxy_type")
         layout.prop(settings, "gaussian_shading_mode")
-        layout.prop(settings, "gaussian_proxy_overdraw")
-        row = layout.row()
-        row.enabled = settings.gaussian_proxy_overdraw or settings.buffer_visualization == "PROXY_OVERDRAW"
-        row.prop(settings, "gaussian_proxy_overdraw_max")
         layout.prop(settings, "gaussian_sh_degree")
 
 

@@ -11,6 +11,7 @@
 #include "renderBuffer.h"
 #include "renderParam.h"
 #include "renderPass.h"
+#include "gaussian/GaussianRenderables.h"
 
 #include <pxr/imaging/hd/bprim.h>
 #include <pxr/imaging/hd/camera.h>
@@ -69,7 +70,8 @@ bool StoreMaterialXSetting(HdNoorRayRenderParam& param,
 }
 
 HdNoorRayRenderDelegate::HdNoorRayRenderDelegate()
-    : renderParam_(std::make_unique<HdNoorRayRenderParam>())
+    : extensions_(nr::gaussian::rendererExtensions())
+    , renderParam_(std::make_unique<HdNoorRayRenderParam>())
     , resourceRegistry_(std::make_shared<HdResourceRegistry>())
 {
 }
@@ -77,6 +79,7 @@ HdNoorRayRenderDelegate::HdNoorRayRenderDelegate()
 HdNoorRayRenderDelegate::HdNoorRayRenderDelegate(
     const HdRenderSettingsMap& settingsMap)
     : HdRenderDelegate(settingsMap)
+    , extensions_(nr::gaussian::rendererExtensions())
     , renderParam_(std::make_unique<HdNoorRayRenderParam>())
     , resourceRegistry_(std::make_shared<HdResourceRegistry>())
 {
@@ -241,19 +244,17 @@ void HdNoorRayRenderDelegate::CommitResources(HdChangeTracker*)
 HdRenderSettingDescriptorList
 HdNoorRayRenderDelegate::GetRenderSettingDescriptors() const
 {
-    return {
+    HdRenderSettingDescriptorList descriptors{
         {"Samples", TfToken("samples"), VtValue(64)},
         {"Maximum Bounces", TfToken("maxBounces"), VtValue(3)},
         {"Indirect Light Clamp", TfToken("indirectLightClamp"), VtValue(10.0f)},
         {"Transparent Background", TfToken("transparentBackground"), VtValue(0)},
-        {"Gaussian Cutoff Sigma", TfToken("gaussianCutoffSigma"), VtValue(3.0f)},
-        {"Gaussian Proxy Type", TfToken("gaussianProxyType"), VtValue(3)},
-        {"Gaussian Shading Mode", TfToken("gaussianShadingMode"), VtValue(1)},
-        {"Gaussian SH Degree", TfToken("gaussianRenderSphericalHarmonics"), VtValue(3)},
         {"Buffer View", TfToken("bufferVisualization"), VtValue(0)},
-        {"Gaussian Proxy Overdraw", TfToken("gaussianProxyOverdrawVisualization"), VtValue(0)},
-        {"Gaussian Proxy Overdraw Range", TfToken("gaussianProxyOverdrawMax"), VtValue(1024)},
     };
+    for (const RenderableType* type : extensions_.renderables)
+        for (const RenderSetting& setting : type->settings)
+            descriptors.push_back({setting.name, TfToken(setting.name), VtValue(setting.defaultValue)});
+    return descriptors;
 }
 
 HdAovDescriptor HdNoorRayRenderDelegate::GetDefaultAovDescriptor(

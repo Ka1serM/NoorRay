@@ -6,6 +6,8 @@
 
 #ifdef __cplusplus
 #include <cstdint>
+#include <map>
+#include <string>
 #endif
 
 // Which renderer draws the scene. Spectral is the reference path tracer;
@@ -16,14 +18,6 @@ enum class RaytracerType : int
     Realtime,
 };
 
-enum class SphericalHarmonicsOrder : int
-{
-    Degree0 = 0,
-    Degree1 = 1,
-    Degree2 = 2,
-    Degree3 = 3,
-};
-
 enum class BufferVisualization : int
 {
     Beauty,
@@ -31,7 +25,8 @@ enum class BufferVisualization : int
     Normal,
     Cryptomatte,
     Position,
-    ProxyOverdraw,
+    // CustomAov + n shows the nth AOV a renderer registered (AovType).
+    CustomAov,
 };
 
 // Stages of the realtime renderer. Each has an Off mode, in which the frame
@@ -72,12 +67,6 @@ enum class DenoiserMode : int
     Relax,
 };
 
-enum class GaussianShadingMode : int
-{
-    GlobalIllumination,
-    DirectColor,
-};
-
 struct RenderSettings
 {
     int samples;
@@ -87,10 +76,6 @@ struct RenderSettings
     bool tonemappingEnabled;
     bool transparentBackground;
     float cameraExposure;
-    GaussianShadingMode gaussianShadingMode;
-    SphericalHarmonicsOrder gaussianRenderSphericalHarmonics;
-    bool gaussianProxyOverdrawVisualization;
-    int gaussianProxyOverdrawMax;
     BufferVisualization bufferVisualization;
     RaytracerType raytracer;
     // Realtime renderer stages.
@@ -102,6 +87,10 @@ struct RenderSettings
     LightingResolution lightingResolution;
 
 #ifdef __cplusplus
+    // Values of the settings renderable types declare (RenderSetting), by
+    // name. A setting without an entry has its declared default.
+    std::map<std::string, float> custom;
+
     // Slang reads this record through Frame.h and has no member initializers,
     // so the defaults live in a C++-only constructor.
     RenderSettings()
@@ -112,10 +101,6 @@ struct RenderSettings
         , tonemappingEnabled(false)
         , transparentBackground(true)
         , cameraExposure(0.0f)
-        , gaussianShadingMode(GaussianShadingMode::DirectColor)
-        , gaussianRenderSphericalHarmonics(SphericalHarmonicsOrder::Degree3)
-        , gaussianProxyOverdrawVisualization(false)
-        , gaussianProxyOverdrawMax(1024)
         , bufferVisualization(BufferVisualization::Beauty)
         , raytracer(RaytracerType::Realtime)
         , denoiserMode(DenoiserMode::Relax)
@@ -155,26 +140,5 @@ inline constexpr float lightingScale(const LightingResolution resolution)
     case LightingResolution::ThreeQuarter: return 4.0f / 3.0f;
     }
     return 1.0f;
-}
-
-inline bool rendersProxyOverdraw(const RenderSettings& settings)
-{
-    return settings.gaussianProxyOverdrawVisualization;
-}
-
-inline constexpr uint32_t sphericalHarmonicsCoefficientCount(
-    const SphericalHarmonicsOrder order)
-{
-    const uint32_t degree = static_cast<uint32_t>(order);
-    return (degree + 1) * (degree + 1);
-}
-
-inline constexpr SphericalHarmonicsOrder clampSphericalHarmonicsOrder(
-    const int degree)
-{
-    return degree <= 0 ? SphericalHarmonicsOrder::Degree0
-        : degree == 1 ? SphericalHarmonicsOrder::Degree1
-        : degree == 2 ? SphericalHarmonicsOrder::Degree2
-                      : SphericalHarmonicsOrder::Degree3;
 }
 #endif

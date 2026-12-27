@@ -17,14 +17,18 @@ CMRC_DECLARE(noorray_shaders);
 
 // CMakeRC stores files as unaligned chars while Vulkan reads SPIR-V as 32-bit
 // words, so the words are copied out.
-inline std::vector<std::uint32_t> embeddedSpirv(const std::string& path)
+inline std::vector<std::uint32_t> spirvWords(const cmrc::file& file, const std::string& path)
 {
-    const cmrc::file file = cmrc::noorray_shaders::get_filesystem().open(path);
     if (file.size() % sizeof(std::uint32_t) != 0)
         throw std::runtime_error("embedded SPIR-V is not a whole number of words: " + path);
     std::vector<std::uint32_t> words(file.size() / sizeof(std::uint32_t));
     std::memcpy(words.data(), file.begin(), file.size());
     return words;
+}
+
+inline std::vector<std::uint32_t> embeddedSpirv(const std::string& path)
+{
+    return spirvWords(cmrc::noorray_shaders::get_filesystem().open(path), path);
 }
 
 // Any other embedded file, such as an icon texture, by its path under the

@@ -380,13 +380,17 @@ bool NoorRaySession::prepareViewport()
     }
 
     auto* realtime = dynamic_cast<RealtimeRaytracer*>(raytracer_.get());
+    std::vector<ViewportCustomAov> customAovs;
+    const RendererExtensions& extensions = raytracer_->extensions();
+    for (std::size_t aov = 0; aov < extensions.aovs.size(); ++aov)
+        customAovs.push_back({raytracer_->extensionAovTexture(aov), extensions.aovs[aov]->displayRange});
     const ViewportInputs inputs{
         raytracer_->outputTexture(), raytracer_->albedoTexture(),
         raytracer_->normalTexture(),
         realtime ? realtime->viewportCryptomatteTexture() : raytracer_->cryptomatteTexture(),
         raytracer_->positionTexture(),
         realtime ? realtime->viewportDepthTexture() : noorrhi::TextureHandle{},
-        realtime ? realtime->viewportDepthJitter() : glm::vec2{}};
+        realtime ? realtime->viewportDepthJitter() : glm::vec2{}, customAovs};
     if (!viewport_)
         viewport_.emplace(*device_, raytracer_->width(), raytracer_->height(),
             raytracer_->traceWidth(), raytracer_->traceHeight(),

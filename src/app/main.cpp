@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -19,6 +20,7 @@
 #include "Scene/Import/SceneImporter.h"
 #include "IO/BitmapWriter.h"
 #include "IO/Bitmap.h"
+#include "gaussian/GaussianRenderables.h"
 
 namespace
 {
@@ -58,8 +60,7 @@ struct CliOptions
     int height{};
     int windowWidth{};
     int windowHeight{};
-    std::optional<GaussianShadingMode> gaussianShadingMode;
-    std::optional<GaussianProxyType> gaussianProxyType;
+    std::map<std::string, float> customSettings;
     std::optional<DenoiserMode> denoiserMode;
     bool statsEnabled{};
     bool cliMode{};
@@ -73,6 +74,8 @@ void applyStageOptions(RenderSettings& settings, const CliOptions& options)
         settings.denoiserMode = *options.denoiserMode;
     if (options.upscalerMode)
         settings.upscalerMode = *options.upscalerMode;
+    for (const auto& [name, value] : options.customSettings)
+        settings.custom[name] = value;
 }
 
 void printUsage()
@@ -96,10 +99,9 @@ void printUsage()
         << "                       Realtime NRD denoiser\n"
         << "  --no-nrd             Composite the noisy radiance without NRD\n"
         << "  --no-fsr             Trace at the output resolution without FSR\n"
-        << "  --gaussian-shading <direct|gi>\n"
-        << "                       Override the scene's Gaussian shading mode\n"
-        << "  --gaussian-proxy <icosphere|octahedron|icosahedron|icosphere2>\n"
-        << "                       Override the Gaussian tracing proxy geometry\n"
+        << "  --setting <name>=<value>\n"
+        << "                       Override a setting a renderer extension declares\n"
+        << "                       (repeatable, e.g. gaussian.shDegree=2)\n"
         << "  --stats              Print a per-kernel GPU timing breakdown after rendering\n"
         << "  --vulkan-raytracer-smoke  Run one native Vulkan raytracer dispatch and save it\n";
 }
@@ -174,31 +176,14 @@ CliOptions parseOptions(const int argc, char* argv[])
             options.denoiserMode = DenoiserMode::Off;
         else if (arg == "--no-fsr")
             options.upscalerMode = UpscalerMode::Off;
-        else if (arg == "--gaussian-shading")
+        else if (arg == "--setting")
         {
-            const std::string mode = requireValue(argc, argv, i);
-            if (mode == "direct")
-                options.gaussianShadingMode = GaussianShadingMode::DirectColor;
-            else if (mode == "gi")
-                options.gaussianShadingMode = GaussianShadingMode::GlobalIllumination;
-            else
-                throw std::invalid_argument(
-                    "--gaussian-shading must be either 'direct' or 'gi'");
-        }
-        else if (arg == "--gaussian-proxy")
-        {
-            const std::string type = requireValue(argc, argv, i);
-            if (type == "icosphere")
-                options.gaussianProxyType = GaussianProxyType::Icosphere;
-            else if (type == "octahedron")
-                options.gaussianProxyType = GaussianProxyType::Octahedron;
-            else if (type == "icosahedron")
-                options.gaussianProxyType = GaussianProxyType::Icosahedron;
-            else if (type == "icosphere2")
-                options.gaussianProxyType = GaussianProxyType::IcosphereLevel2;
-            else
-                throw std::invalid_argument(
-                    "--gaussian-proxy must be 'icosphere', 'octahedron', 'icosahedron', or 'icosphere2'");
+            const std::string assignment = requireValue(argc, argv, i);
+            const std::size_t separator = assignment.find('=');
+            if (separator == std::string::npos)
+                throw std::invalid_argument("--setting must be <name>=<value>");
+            options.customSettings[assignment.substr(0, separator)] =
+                std::stof(assignment.substr(separator + 1));
         }
         else if (arg == "--stats")
             options.statsEnabled = true;
@@ -239,13 +224,7 @@ void runCli(const CliOptions& options)
         {
             nativeScene = std::make_unique<Scene>();
             SceneImporter::Load(*nativeScene, options.scenePath);
-            if (options.gaussianShadingMode)
-                nativeScene->getRenderSettings().gaussianShadingMode =
-                    *options.gaussianShadingMode;
             applyStageOptions(nativeScene->getRenderSettings(), options);
-            if (options.gaussianProxyType)
-                nativeScene->getRenderSettings().gaussianProxyType =
-                    *options.gaussianProxyType;
             renderer->uploadScene(*nativeScene);
             uploadCompiledMaterials(*renderer, *nativeScene, options.scenePath);
             renderer->updateCamera(*nativeScene);
@@ -267,11 +246,7 @@ void runCli(const CliOptions& options)
     noorrhi::Device device;
     Scene scene;
     SceneImporter::Load(scene, options.scenePath);
-    if (options.gaussianShadingMode)
-        scene.getRenderSettings().gaussianShadingMode = *options.gaussianShadingMode;
     applyStageOptions(scene.getRenderSettings(), options);
-    if (options.gaussianProxyType)
-        scene.getRenderSettings().gaussianProxyType = *options.gaussianProxyType;
     scene.getRenderSettings().raytracer = RaytracerType::Realtime;
     if (options.maxBounces > 0)
         scene.getRenderSettings().maxBounces = options.maxBounces;
@@ -339,13 +314,15 @@ int main(const int argc, char* argv[])
             return 0;
         }
         noorray::setAssetDirectory(NOORRAY_ASSET_DIR);
+        nr::gaussian::registerImportFormat();
         if (options.cliMode)
             runCli(options);
         else
         {
             NoorRayUi ui(options.scenePath,
                 static_cast<uint32_t>(options.windowWidth),
-                static_cast<uint32_t>(options.windowHeight));
+                static_cast<uint32_t>(options.windowHeight),
+                nr::gaussian::rendererExtensions());
             ui.run();
         }
         return 0;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../Raytracer/ByteBuffer.slang"
+#include "ByteBuffer.slang"
 
 
 

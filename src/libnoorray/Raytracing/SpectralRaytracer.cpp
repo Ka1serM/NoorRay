@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "Materials/Shading/ShadingTables.h"
@@ -14,28 +15,41 @@ constexpr const char* missSpv = "Raytracer/RaytracingMiss.spv";
 constexpr const char* hitSpv = "Raytracer/RaytracingHit.spv";
 constexpr const char* emissionHitSpv = "Raytracer/EmissionHit.spv";
 constexpr const char* opacityAnyHitSpv = "Raytracer/OpacityAnyHit.spv";
-constexpr const char* gaussianAnyHitSpv = "Raytracer/GaussianAnyHit.spv";
-constexpr const char* gaussianHitSpv = "Raytracer/GaussianHit.spv";
+constexpr std::uint32_t SurfaceGroupCount = 2u;
+
+noorrhi::Shader createShader(noorrhi::Device& device, const std::vector<std::uint32_t>& words)
+{
+    return device.create_shader(std::as_bytes(std::span(words)), "main");
+}
 }
 
 SpectralRaytracer::SpectralRaytracer(noorrhi::Device& device,
-    const uint32_t width, const uint32_t height, const bool exportColorMemory)
+    const uint32_t width, const uint32_t height, const bool exportColorMemory,
+    RendererExtensions extensions)
     : common(device, width, height, exportColorMemory,
-        RaytracerResources::FullOutputAovs::Written, true)
+        RaytracerResources::FullOutputAovs::Written, true, std::move(extensions))
 {
     raygen = loadShader(device, raygenSpv);
     const noorrhi::Shader miss = loadShader(device, missSpv);
     const noorrhi::Shader hit = loadShader(device, hitSpv);
     const noorrhi::Shader emissionHit = loadShader(device, emissionHitSpv);
     const noorrhi::Shader opacityAnyHit = loadShader(device, opacityAnyHitSpv);
-    const noorrhi::Shader gaussianAnyHit = loadShader(device, gaussianAnyHitSpv);
-    const noorrhi::Shader gaussianHit = loadShader(device, gaussianHitSpv);
 
-    // Two ray types per geometry: primary/shadow and emission lookup. Gaussian
-    // instances use SBT offset 2, matching the shared TLAS construction.
-    library = device.ray_tracing_library({{raygen}, {miss},
-        {hit, emissionHit, gaussianHit, gaussianHit},
-        {opacityAnyHit, opacityAnyHit, gaussianAnyHit, gaussianAnyHit}, {}},
+    // Two ray types per geometry: primary/shadow and emission lookup. Each
+    // renderable type adds its own pair of groups after the surface's, in the
+    // order the extensions list them.
+    std::vector<noorrhi::Shader> closestHits{hit, emissionHit};
+    std::vector<noorrhi::Shader> anyHits{opacityAnyHit, opacityAnyHit};
+    for (const RenderableType* type : common.extensions().renderables) {
+        renderableGroups.emplace(type, static_cast<std::uint32_t>(closestHits.size()));
+        const noorrhi::Shader typeClosestHit = createShader(device, type->closestHit);
+        const noorrhi::Shader typeAnyHit = createShader(device, type->anyHit);
+        for (std::uint32_t rayType = 0; rayType < SurfaceGroupCount; ++rayType) {
+            closestHits.push_back(typeClosestHit);
+            anyHits.push_back(typeAnyHit);
+        }
+    }
+    library = device.ray_tracing_library({{raygen}, {miss}, closestHits, anyHits, {}},
         {sizeof(nr::graphics::RayPayload)});
     pipeline = device.ray_tracing(std::span(&library, 1), {});
 
@@ -59,13 +73,23 @@ void SpectralRaytracer::render(const uint32_t frameIndex, const uint32_t sampleI
     common.dispatch(frameIndex, sampleIndex, [this] { renderImpl(); });
 }
 
-// Every section's records use the two mesh groups, whatever the material.
+// A section's records use the two surface groups, or the pair of its
+// renderable type, whatever the material.
 void SpectralRaytracer::onHitRecordsChanged(const std::span<const HitRecord> records)
 {
     std::vector<std::uint32_t> groups;
     groups.reserve(records.size());
-    for (const HitRecord& record : records)
-        groups.push_back(record.rayType + (record.kind == HitRecord::Kind::Gaussian ? 2u : 0u));
+    for (const HitRecord& record : records) {
+        if (!record.renderable) {
+            groups.push_back(record.rayType);
+            continue;
+        }
+        const auto found = renderableGroups.find(record.renderable);
+        if (found == renderableGroups.end())
+            throw std::runtime_error("The scene uses renderable type " + record.renderable->name
+                + ", which this renderer was not given");
+        groups.push_back(found->second + record.rayType);
+    }
     pipeline = common.device().ray_tracing(std::span(&library, 1), groups);
 }
 

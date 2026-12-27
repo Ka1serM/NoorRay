@@ -56,6 +56,10 @@ struct ViewportCompositePushConstants
     float cryptomatteHeight;
     float cryptomatteJitterX;
     float cryptomatteJitterY;
+    // A renderer extension's AOV, shown when bufferVisualization selects one:
+    // its bindless slot and the value that displays as white.
+    uint customImage;
+    float customRange;
 };
 
 struct ViewportCompositeRoot

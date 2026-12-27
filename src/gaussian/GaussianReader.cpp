@@ -1,4 +1,4 @@
-#include "Scene/Import/GaussianReader.h"
+#include "gaussian/GaussianReader.h"
 
 #include <algorithm>
 #include <array>

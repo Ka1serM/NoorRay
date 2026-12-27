@@ -7,7 +7,6 @@
 
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
 #include "NoorRay.App/UI/Controls/ViewportElement.h"
-#include "NoorRay.App/UI/Models/AppModel.h"
 #include "NoorRay/Gpu/GaussianAccelerationStructure.h"
 #include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Render/Upscale/DlssRr.h"
@@ -38,21 +37,22 @@ Enum valueOf(const std::array<std::string_view, count>& names, const Rml::String
 
 }
 
-RenderSettingsController::RenderSettingsController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports)
-    : model(model), app(app), session(session), viewports(viewports) {
+RenderSettingsController::RenderSettingsController(RmlKit::UI::Model& model, RenderSettingsModel& settings, Session::Session& session,
+                                                   ViewportElementInstancer& viewports)
+    : model(model), settingsModel(settings), session(session), viewports(viewports) {
     model.bindEvent("renderMode", &RenderSettingsController::onApply, this);
     model.bindEvent("renderApply", &RenderSettingsController::onApply, this);
     model.bindEvent("renderRestart", &RenderSettingsController::onRestart, this);
-    app.renderSettings.openDlssRrBuilt = Render::DlssRr::isBuilt();
-    if (!app.renderSettings.openDlssRrBuilt)
-        app.renderSettings.denoiser = "nrd";
-    app.renderSettings.gaussianTracingBuilt = Gpu::GaussianAccelerationStructure::isAvailable();
+    settingsModel.openDlssRrBuilt = Render::DlssRr::isBuilt();
+    if (!settingsModel.openDlssRrBuilt)
+        settingsModel.denoiser = "nrd";
+    settingsModel.gaussianTracingBuilt = Gpu::GaussianAccelerationStructure::isAvailable();
     //! The editor starts with the defaults of the Blender add-on and of Cycles.
     apply(read());
 }
 
 Render::RenderOptions RenderSettingsController::readOptions() const {
-    const RenderSettingsModel& shown = app.renderSettings;
+    const RenderSettingsModel& shown = settingsModel;
     Render::RenderOptions options;
     options.samples = static_cast<std::uint32_t>(std::max(shown.maxFrames, 0));
     options.denoiser = valueOf<Render::Denoiser>(denoiserNames, shown.denoiser);
@@ -84,7 +84,7 @@ Render::RenderOptions RenderSettingsController::readOptions() const {
 Render::RendererSettings RenderSettingsController::read() const {
     Render::RendererSettings settings = readOptions().toRendererSettings();
     settings.display = session.getRenderer().getSettings().display;
-    if (app.renderSettings.mode == "raster")
+    if (settingsModel.mode == "raster")
         settings.shading = Render::Shading::Raster;
     return settings;
 }
@@ -93,7 +93,7 @@ void RenderSettingsController::apply(const Render::RendererSettings& settings) {
     //! RELAX and FSR keep their history over camera moves, so a smaller viewport while moving only discards it.
     const Render::RendererSettings validated = settings.validated(false);
     const bool temporal = validated.temporal && (validated.denoiser != Render::Denoiser::Off || validated.upscaler != Render::Upscaler::Off);
-    viewports.setMotionDivisor(temporal ? 1 : app.renderSettings.motionDivisor);
+    viewports.setMotionDivisor(temporal ? 1 : settingsModel.motionDivisor);
     session.getRenderer().setSettings(settings);
     model.dirty("renderSettings");
     viewports.invalidate();

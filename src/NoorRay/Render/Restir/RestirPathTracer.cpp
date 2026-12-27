@@ -47,7 +47,8 @@ std::expected<void, Core::Error> RestirPathTracer::reserve(NoorRHI::Device& devi
     if (!frameBuffer) {
         if (auto opened = Core::check(frameBuffer.open(device, 1)); !opened)
             return opened;
-        if (auto opened = Core::check(counters.open(device, Shaders::restirStages)); !opened)
+        //! Resample stage 1 reads its count from counters[0] before an earlier sweep has cleared it, so the counters start at zero.
+        if (auto opened = Gpu::openZeroed(device, counters, Shaders::restirStages); !opened)
             return opened;
         const std::vector<NoorRHI::float2> offsets = makeNeighborOffsets();
         if (auto opened = Gpu::uploadValues(device, neighborOffsets, std::span<const NoorRHI::float2>(offsets), false); !opened)

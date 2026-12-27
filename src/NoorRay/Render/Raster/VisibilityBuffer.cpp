@@ -12,7 +12,7 @@ std::expected<void, Core::Error> VisibilityBuffer::resize(NoorRHI::Device& devic
         .width = width,
         .height = height,
         .format = NoorRHI::ImageFormat::R32Uint,
-        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Sampled,
+        .usage = NoorRHI::ImageUsage::ColorAttachment | NoorRHI::ImageUsage::Bindless,
         .name = "NoorRay visibility",
     };
     if (auto opened = Core::check(ids.open(device, idDesc)); !opened)
@@ -31,11 +31,14 @@ std::expected<void, Core::Error> VisibilityBuffer::record(NoorRHI::Device& devic
                                                           const Shaders::CameraRecord& camera, const NoorRHI::float2 jitter) {
     if (!ids)
         return Core::fail(Core::ErrorCode::InvalidState, "the visibility buffer has no size");
-    if (!pipeline) {
+    for (const Gpu::RasterDraw& draw : scene.getRasterDraws()) {
+        NoorRHI::GraphicsPipeline& pipeline = pipelines[static_cast<std::size_t>(draw.cull)];
+        if (pipeline)
+            continue;
         const NoorRHI::GraphicsPipelineDesc desc{
             .vertex = *Shaders::visibilityVertex[0],
             .fragment = *Shaders::visibilityFragment[0],
-            .state = {.cull = NoorRHI::CullMode::None, .depthCompare = NoorRHI::CompareOp::Less, .depthTest = true, .depthWrite = true},
+            .state = {.cull = draw.cull, .depthCompare = NoorRHI::CompareOp::Less, .depthTest = true, .depthWrite = true},
             .colorFormat = NoorRHI::ImageFormat::R32Uint,
             .depthFormat = NoorRHI::ImageFormat::D32Float,
         };
@@ -49,7 +52,7 @@ std::expected<void, Core::Error> VisibilityBuffer::record(NoorRHI::Device& devic
     list.pushLabel("VisibilityBuffer");
     list.beginRender({.color = &ids, .depth = &depth, .clear = true, .clearColor = {0.0f, 0.0f, 0.0f, 0.0f}, .clearDepth = 1.0f});
     for (const Gpu::RasterDraw& draw : scene.getRasterDraws())
-        list.draw(pipeline, draw.vertexCount, 1,
+        list.draw(pipelines[static_cast<std::size_t>(draw.cull)], draw.vertexCount, 1,
                   Shaders::VisibilityArguments{scene.getRecord(), cameraBuffer.getPtr(), jitter, draw.instance, draw.firstTriangle});
     list.endRender();
     list.popLabel();

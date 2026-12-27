@@ -4,6 +4,7 @@
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/Types.h>
 
+#include "NoorRay.App/UI/Models/RenderSettingsModel.h"
 #include "NoorRay/Render/RenderOptions.h"
 #include "NoorRay/Session/Session.h"
 
@@ -13,12 +14,11 @@ class Model;
 
 namespace NoorRay::App {
 
-class AppModel;
 class ViewportElementInstancer;
 
 class RenderSettingsController {
 public:
-    RenderSettingsController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports);
+    RenderSettingsController(RmlKit::UI::Model& model, RenderSettingsModel& settings, Session::Session& session, ViewportElementInstancer& viewports);
     RenderSettingsController(const RenderSettingsController&) = delete;
     RenderSettingsController& operator=(const RenderSettingsController&) = delete;
 
@@ -31,7 +31,7 @@ private:
     void apply(const Render::RendererSettings& settings);
 
     RmlKit::UI::Model& model;
-    AppModel& app;
+    RenderSettingsModel& settingsModel;
     Session::Session& session;
     ViewportElementInstancer& viewports;
 };

@@ -24,7 +24,8 @@ public:
     const NoorRHI::Image& getDepth() const { return depth; }
 
 private:
-    NoorRHI::GraphicsPipeline pipeline;
+    //! One pipeline for each cull mode, at the index of the mode.
+    NoorRHI::GraphicsPipeline pipelines[3];
     NoorRHI::Image ids;
     NoorRHI::Image depth;
     NoorRHI::Buffer<Shaders::CameraRecord> cameraBuffer;

@@ -87,7 +87,11 @@ std::expected<void, Core::Error> GpuScene::uploadRasterDraws(const Scene::Scene&
         const std::uint32_t triangles = mesh < sceneMeshes.size() ? sceneMeshes[mesh].getTriangleCount() : 0;
         if (triangles == 0)
             continue;
-        rasterDraws.push_back({index, firstTriangle, triangles * 3});
+        //! A mirroring transform reverses the winding on screen, while the front face stays the one of the object.
+        const NoorRHI::CullMode cull = !Scene::hasFlag(instance.flags, Scene::InstanceFlags::CullBackFaces) ? NoorRHI::CullMode::None
+                                       : instance.transform.determinant() < 0.0f                          ? NoorRHI::CullMode::Front
+                                                                                                           : NoorRHI::CullMode::Back;
+        rasterDraws.push_back({index, firstTriangle, triangles * 3, cull});
         records.push_back({firstTriangle, index});
         firstTriangle += triangles;
     }

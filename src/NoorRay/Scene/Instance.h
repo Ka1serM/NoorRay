@@ -22,6 +22,8 @@ enum class InstanceFlags : std::uint32_t {
     NoTransmissionRays = 1u << 6,
     NoVolumeScatterRays = 1u << 7,
     Holdout = 1u << 8,
+    //! The camera sees only the front faces, as a rasterizer that culls the back faces of a single-sided material.
+    CullBackFaces = 1u << 9,
 };
 
 constexpr InstanceFlags operator|(const InstanceFlags a, const InstanceFlags b) {

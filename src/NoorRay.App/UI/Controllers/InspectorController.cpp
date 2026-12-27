@@ -11,7 +11,6 @@
 #include "NoorRay.App/UI/Controls/FieldCommit.h"
 #include "NoorRay.App/UI/Controls/ViewportElement.h"
 #include "NoorRay.App/UI/Controls/ViewportOverlay.h"
-#include "NoorRay.App/UI/Models/AppModel.h"
 #include "NoorRay/Materials/NodeCatalog.h"
 #include "NoorRay/Materials/NodeCompiler.h"
 #include "RmlKit/UI/Models/Model.h"
@@ -74,8 +73,9 @@ Rml::String formatCount(const std::uint64_t count) {
 
 }
 
-InspectorController::InspectorController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports)
-    : model(model), app(app), session(session), viewports(viewports) {
+InspectorController::InspectorController(RmlKit::UI::Model& model, InspectorModel& inspector, EnvironmentModel& environment, Session::Session& session,
+                                         ViewportElementInstancer& viewports)
+    : model(model), inspectorModel(inspector), environmentModel(environment), session(session), viewports(viewports) {
     model.bindEvent("inspectorApply", &InspectorController::onApply, this);
     model.bindEvent("environmentApply", &InspectorController::onApplyEnvironment, this);
     model.bindEvent("inspectorColor", &InspectorController::onColor, this);
@@ -86,7 +86,7 @@ InspectorController::InspectorController(RmlKit::UI::Model& model, AppModel& app
 
 void InspectorController::showTransform(const Core::Transform& transform) {
     const Trs trs = decompose(transform);
-    InspectorModel& inspector = app.inspector;
+    InspectorModel& inspector = inspectorModel;
     inspector.positionX = trs.translation.x;
     inspector.positionY = trs.translation.y;
     inspector.positionZ = trs.translation.z;
@@ -99,7 +99,7 @@ void InspectorController::showTransform(const Core::Transform& transform) {
 }
 
 Core::Transform InspectorController::readTransform() const {
-    const InspectorModel& inspector = app.inspector;
+    const InspectorModel& inspector = inspectorModel;
     const Core::float3 euler{inspector.rotationX / degrees, inspector.rotationY / degrees, inspector.rotationZ / degrees};
     return Core::Transform::fromTrs({inspector.positionX, inspector.positionY, inspector.positionZ}, fromEuler(euler),
                                     {inspector.scaleX, inspector.scaleY, inspector.scaleZ});
@@ -107,7 +107,7 @@ Core::Transform InspectorController::readTransform() const {
 
 void InspectorController::showMaterials(const Scene::Instance& instance, const Scene::Mesh* mesh) {
     const Scene::Scene& scene = session.getScene();
-    std::vector<MaterialLink>& links = app.inspector.materials;
+    std::vector<MaterialLink>& links = inspectorModel.materials;
     const auto add = [&](Rml::String label, const Scene::MaterialHandle handle) {
         const Scene::Material* material = scene.find(handle);
         if (!material) {
@@ -116,8 +116,8 @@ void InspectorController::showMaterials(const Scene::Instance& instance, const S
         }
         links.push_back({std::move(label), material->name, static_cast<int>(scene.getMaterials().denseIndex(handle))});
     };
-    app.inspector.materialOverride = scene.find(instance.material) != nullptr;
-    if (app.inspector.materialOverride) {
+    inspectorModel.materialOverride = scene.find(instance.material) != nullptr;
+    if (inspectorModel.materialOverride) {
         add("Object", instance.material);
         return;
     }
@@ -148,7 +148,7 @@ void InspectorController::showSelectedTransform() {
 
 void InspectorController::show(const Selection& selected) {
     selection = selected;
-    InspectorModel& inspector = app.inspector;
+    InspectorModel& inspector = inspectorModel;
     inspector.kind.clear();
     inspector.heading.clear();
     inspector.materials.clear();
@@ -232,7 +232,7 @@ void InspectorController::show(const Selection& selected) {
 void InspectorController::showEnvironment() {
     const Scene::Environment& environment = session.getScene().getEnvironment();
     const Scene::Texture* texture = session.getScene().find(environment.texture);
-    EnvironmentModel& shown = app.environment;
+    EnvironmentModel& shown = environmentModel;
     shown.textureName = texture ? Rml::String(texture->name) : Rml::String();
     shown.color = hexOf(environment.color);
     shown.strength = environment.strength;
@@ -251,7 +251,7 @@ void InspectorController::onApply(Rml::DataModelHandle, Rml::Event& event, const
         return;
     RmlKit::UI::Model::requireNoArguments(arguments, "inspectorApply");
     Scene::Scene& scene = session.getScene();
-    const InspectorModel& inspector = app.inspector;
+    const InspectorModel& inspector = inspectorModel;
     if (const auto* handle = std::get_if<Scene::InstanceHandle>(&selection)) {
         const Scene::Instance* instance = scene.find(*handle);
         if (!instance)
@@ -320,7 +320,7 @@ void InspectorController::onApplyEnvironment(Rml::DataModelHandle, Rml::Event& e
         return;
     RmlKit::UI::Model::requireNoArguments(arguments, "environmentApply");
     Scene::Environment environment = session.getScene().getEnvironment();
-    const EnvironmentModel& shown = app.environment;
+    const EnvironmentModel& shown = environmentModel;
     environment.strength = std::max<float>(shown.strength, 0.0f);
     environment.rotation = shown.rotation / degrees;
     environment.visibleToCamera = shown.visibleToCamera;
@@ -375,8 +375,8 @@ void InspectorController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::
     RmlKit::UI::Model::requireNoArguments(arguments, "inspectorColor");
     const auto* handle = std::get_if<Scene::LightHandle>(&selection);
     const Scene::Light* current = handle ? session.getScene().find(*handle) : nullptr;
-    const std::optional<Core::float3> color = colorOfHex(app.inspector.color);
-    if (!current || !color || hexOf(current->color) == app.inspector.color)
+    const std::optional<Core::float3> color = colorOfHex(inspectorModel.color);
+    if (!current || !color || hexOf(current->color) == inspectorModel.color)
         return;
     Scene::Light light = *current;
     light.color = *color;
@@ -387,8 +387,8 @@ void InspectorController::onColor(Rml::DataModelHandle, Rml::Event&, const Rml::
 void InspectorController::onEnvironmentColor(Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
     RmlKit::UI::Model::requireNoArguments(arguments, "environmentColor");
     Scene::Environment environment = session.getScene().getEnvironment();
-    const std::optional<Core::float3> color = colorOfHex(app.environment.color);
-    if (!color || hexOf(environment.color) == app.environment.color)
+    const std::optional<Core::float3> color = colorOfHex(environmentModel.color);
+    if (!color || hexOf(environment.color) == environmentModel.color)
         return;
     environment.color = *color;
     storeEnvironment(environment);
@@ -418,7 +418,7 @@ void InspectorController::onMakeActiveCamera(Rml::DataModelHandle, Rml::Event&, 
     session.getScene().setActiveCamera(*handle);
     session.getRenderer().resetHistory();
     viewports.followActiveCamera();
-    app.inspector.activeCamera = true;
+    inspectorModel.activeCamera = true;
     changed();
 }
 

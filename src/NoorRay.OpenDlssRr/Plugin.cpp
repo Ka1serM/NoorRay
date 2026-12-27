@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 
 #include <OpenDlssRr/EmbeddedShaders.h>
 #include <OpenDlssRr/RayReconstruction.h>
@@ -42,11 +43,11 @@ public:
     std::string getLibrary() const override { return library; }
 
 private:
-    //! The runtime frees its resources at once, so the GPU must finish the frames that use them first.
+    //! The runtime frees its resources at once, and a list that still records may use them, so the device frees them after its open lists.
     void release() {
         if (!reconstruction)
             return;
-        static_cast<void>(device.waitIdle());
+        NoorRHI::Interop::retire(device, [retired = std::make_shared<::OpenDlssRr::RayReconstruction>(std::move(reconstruction))] {});
         reconstruction = {};
     }
 

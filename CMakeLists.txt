@@ -47,6 +47,9 @@ endif()
 
 if(NOT NOORRAY_BUILD_APP)
     include(external/NoorRHI/cmake/CompilerOptions.cmake)
+endif()
+#! A project that brings its own NoorRHI already added its shader rules, and the shaders must include the NoorRHI that the library links.
+if(NOT COMMAND noorrhi_add_shaders)
     include(external/NoorRHI/cmake/NoorRHIShaders.cmake)
 endif()
 include(cmake/NoorRayShaders.cmake)

@@ -12,6 +12,9 @@ constexpr float pi = 3.14159265f;
 constexpr float pitchLimit = 0.5f * pi;
 constexpr float minDistance = 1e-4f;
 constexpr float snapSeconds = 0.35f;
+constexpr float flySpeedStep = 1.25f;
+constexpr float minFlySpeed = 0.01f;
+constexpr float maxFlySpeed = 10000.0f;
 //! Inside the bounds the pivot stays within this part of their radius, so that it is close ahead of the camera.
 constexpr float insidePivotFraction = 0.25f;
 
@@ -23,7 +26,6 @@ void OrbitCamera::frame(const Core::Bounds& bounds, const float verticalFov) {
     target = (bounds.min + bounds.max) * 0.5f;
     const float radius = std::max(Core::length(bounds.max - bounds.min) * 0.5f, 1e-3f);
     distance = radius / std::sin(0.5f * verticalFov);
-    flySpeed = radius;
     snapping = false;
 }
 
@@ -93,6 +95,10 @@ void OrbitCamera::zoom(const float steps) {
 void OrbitCamera::fly(const Core::float3 localDirection, const float seconds) {
     const Core::float3 moved = getTransform().transformVector(localDirection) * (flySpeed * seconds);
     target = target + moved;
+}
+
+void OrbitCamera::changeFlySpeed(const float steps) {
+    flySpeed = std::clamp(flySpeed * std::pow(flySpeedStep, steps), minFlySpeed, maxFlySpeed);
 }
 
 void OrbitCamera::snap(const int axis) {

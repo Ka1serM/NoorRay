@@ -76,7 +76,7 @@ std::expected<void, Core::Error> Renderer::openDisplay() {
         .width = (*pendingDisplay)[0],
         .height = (*pendingDisplay)[1],
         .format = ToneMap::displayFormat,
-        .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::ColorAttachment,
+        .usage = NoorRHI::ImageUsage::Sampled | NoorRHI::ImageUsage::Bindless | NoorRHI::ImageUsage::ColorAttachment,
         .name = "NoorRay display",
     };
     pendingDisplay.reset();

@@ -23,9 +23,9 @@ const Render::DlssRrExtensions dlssRrExtensions;
 Application::Application()
     : RmlKit::UI::Application({.id = "dev.marcelk.noorray", .comment = "A spectral path tracer", .categories = "Graphics;3DGraphics;"},
                               {.extensions = &dlssRrExtensions, .textSelection = false}),
-      model(getModel()), app(model), inspector(model, app, session, viewports),
+      model(getModel()), app(model), inspector(model, app.inspector, app.environment, session, viewports),
       materials(model, app, getWindow(), session, viewports), nodeGraph(model, app, session, viewports, nodeGraphs),
-      scene(model, app, getWindow(), session, viewports, inspector, materials, nodeGraph), renderSettings(model, app, session, viewports),
+      scene(model, app, getWindow(), session, viewports, inspector, materials, nodeGraph), renderSettings(model, app.renderSettings, session, viewports),
       status(model, app, session, viewports), timeline(model, app, *getContext().GetRootElement(), session, viewports) {
     Render::prepareDenoiserPlugins();
     Rml::Factory::RegisterElementInstancer("viewport", &viewports);

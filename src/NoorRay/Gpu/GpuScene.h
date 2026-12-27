@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "NoorRHI/Pipelines/Pipeline.h"
 #include "NoorRHI/Resources/Buffer.h"
 #include "NoorRay/Core/Error.h"
 #include "NoorRay/Gpu/AccelerationStructures.h"
@@ -40,6 +41,7 @@ struct RasterDraw {
     std::uint32_t instance = 0;
     std::uint32_t firstTriangle = 0;
     std::uint32_t vertexCount = 0;
+    NoorRHI::CullMode cull = NoorRHI::CullMode::None;
 };
 
 struct GpuSceneStats {

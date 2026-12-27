@@ -112,6 +112,7 @@ noorrhi_add_shaders(NoorRayPostShaders ${nrd_entries} ${fsr_entries}
 
 add_library(NoorRay STATIC ${noorray_sources} $<TARGET_OBJECTS:NoorRayShaders> $<TARGET_OBJECTS:NoorRayPostShaders>)
 add_library(NoorRay::NoorRay ALIAS NoorRay)
+target_compile_definitions(NoorRay PRIVATE NOORRAY_WEBGPU=$<STREQUAL:${NOORRHI_BACKEND},WebGpu>)
 add_dependencies(NoorRay NoorRayShaders NoorRayPostShaders)
 noorray_code_options(NoorRay)
 target_compile_features(NoorRay PUBLIC cxx_std_23)

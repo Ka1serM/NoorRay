@@ -176,11 +176,19 @@ void ViewportElement::processMouse(Rml::Event& event) {
         if (target == this && !overlay.getDragged() && std::exchange(hovered, std::nullopt))
             requestDraw();
         return;
-    case Rml::EventId::Mousescroll:
-        instancer.getCamera().zoom(event.GetParameter<float>("wheel_delta_y", 0));
+    case Rml::EventId::Mousescroll: {
+        const float wheel = event.GetParameter<float>("wheel_delta_y", 0);
+        //! While flying, or with shift held, the wheel sets the fly speed as in Unreal's viewport; a wheel turned with shift held can arrive as horizontal.
+        if (instancer.getDrag() == ViewDrag::Look || event.GetParameter<int>("shift_key", 0) != 0) {
+            instancer.getCamera().changeFlySpeed(-(wheel != 0.0f ? wheel : event.GetParameter<float>("wheel_delta_x", 0)));
+            event.StopPropagation();
+            return;
+        }
+        instancer.getCamera().zoom(wheel);
         instancer.applyCamera();
         event.StopPropagation();
         return;
+    }
     case Rml::EventId::Dblclick:
         if (target == this)
             instancer.frameScene();
@@ -351,9 +359,9 @@ const NoorRHI::Image& ViewportElement::getDisplay() {
 
 void ViewportElement::showDisplay(Rml::RenderManager& renderManager) {
     const NoorRHI::Image& display = getDisplay();
-    if (!display || display.getBackend() == shownDisplay)
+    if (!display || display == shownDisplay)
         return;
-    shownDisplay = display.getBackend();
+    shownDisplay = display;
     geometryDirty = true;
     RmlKit::UI::Renderer& renderer = instancer.getRenderer();
     texture = renderManager.MakeCallbackTexture(

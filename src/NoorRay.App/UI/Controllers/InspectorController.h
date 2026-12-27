@@ -8,6 +8,7 @@
 #include <RmlUi/Core/Types.h>
 
 #include "NoorRay.App/UI/Controllers/Selection.h"
+#include "NoorRay.App/UI/Models/InspectorModel.h"
 #include "NoorRay/Session/Session.h"
 
 namespace RmlKit::UI {
@@ -16,12 +17,11 @@ class Model;
 
 namespace NoorRay::App {
 
-class AppModel;
 class ViewportElementInstancer;
 
 class InspectorController {
 public:
-    InspectorController(RmlKit::UI::Model& model, AppModel& app, Session::Session& session, ViewportElementInstancer& viewports);
+    InspectorController(RmlKit::UI::Model& model, InspectorModel& inspector, EnvironmentModel& environment, Session::Session& session, ViewportElementInstancer& viewports);
     InspectorController(const InspectorController&) = delete;
     InspectorController& operator=(const InspectorController&) = delete;
 
@@ -47,7 +47,8 @@ private:
     void storeEnvironment(const Scene::Environment& environment);
 
     RmlKit::UI::Model& model;
-    AppModel& app;
+    InspectorModel& inspectorModel;
+    EnvironmentModel& environmentModel;
     Session::Session& session;
     ViewportElementInstancer& viewports;
     Selection selection;

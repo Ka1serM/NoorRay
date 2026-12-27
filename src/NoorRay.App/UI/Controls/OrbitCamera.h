@@ -19,6 +19,8 @@ public:
     void pan(float right, float up);
     void zoom(float steps);
     void fly(Core::float3 localDirection, float seconds);
+    //! Scales the fly speed by a factor per step; framing a scene keeps it, so the speed is the user's alone.
+    void changeFlySpeed(float steps);
     //! Turns the view to look at the target from one axis: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
     void snap(int axis);
     //! Moves a running snap on; returns whether the view changed.
@@ -27,6 +29,8 @@ public:
 
     Core::Transform getTransform() const;
     float getDistance() const { return distance; }
+    //! Metres per second.
+    float getFlySpeed() const { return flySpeed; }
 
 private:
     Core::float3 getOffset() const;
@@ -37,7 +41,7 @@ private:
     float yaw = Scene::defaultViewYaw;
     float pitch = Scene::defaultViewPitch;
     float distance = 5.0f;
-    float flySpeed = 1.0f;
+    float flySpeed = 4.0f;
     bool snapping = false;
     float snapFromYaw = 0.0f;
     float snapFromPitch = 0.0f;
